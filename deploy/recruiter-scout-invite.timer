@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily LinkedIn invitation run for recruiters
+
+[Timer]
+OnCalendar=*-*-* 11:00:00 Europe/Bucharest
+Persistent=true
+
+[Install]
+WantedBy=timers.target

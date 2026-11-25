@@ -1,0 +1,14 @@
+[Unit]
+Description=Send LinkedIn recruiter invitations from the logged-in browser session
+ConditionPathExists=/var/lib/recruiter-scout/profile.local.md
+
+[Service]
+Type=oneshot
+User=recruiter-scout
+Group=recruiter-scout
+WorkingDirectory=/opt/recruiter-scout
+Environment=HOME=/var/lib/recruiter-scout
+Environment=TZ=Europe/Bucharest
+ExecStart=/usr/bin/python3 -B /opt/recruiter-scout/recruiter_scout.py --db /var/lib/recruiter-scout/data/scout.sqlite3 invite --profile /var/lib/recruiter-scout/profile.local.md --limit 30
+UMask=0077
+TimeoutStartSec=7200

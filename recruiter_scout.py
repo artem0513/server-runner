@@ -8,6 +8,7 @@ from scout_codex import discover as discover_with_codex
 from scout_deepseek import discover as discover_with_deepseek
 from scout_demo import demo_candidates, serve_demo
 from scout_harvest import discover as discover_profiles
+from scout_linkedin import InviteStore, run as run_invites
 from scout_store import ScoutStore
 
 
@@ -30,12 +31,28 @@ def main():
     search_auth.add_argument("--deepseek-key-file", type=Path, help="File containing a DeepSeek API key")
     search_auth.add_argument("--codex", help="Use the specified Codex CLI executable")
     commands.add_parser("list", help="Show saved shortlists as JSON")
+    invite = commands.add_parser("invite", help="Send LinkedIn invitations from the logged-in browser session")
+    invite.add_argument("--profile", type=Path, required=True, help="UTF-8 search brief")
+    invite.add_argument("--limit", type=int, default=30, help="Maximum invitations in this run")
+    invite.add_argument("--dry-run", action="store_true", help="Only list candidates, never click Connect")
+    invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
     browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
     browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)
     args = parser.parse_args()
     today = date.today()
     try:
+        if args.command == "invite":
+            profile = args.profile.read_text(encoding="utf-8-sig").strip()
+            if not profile:
+                raise ValueError("The search brief is empty")
+            invite_store = InviteStore((args.db or LIVE_DB).parent / "invites.sqlite3")
+            result = run_invites(
+                invite_store, profile,
+                limit=max(1, args.limit), dry_run=args.dry_run, pause=not args.no_pause,
+            )
+            print(json.dumps(result, ensure_ascii=True, indent=2))
+            return
         default_database = DEMO_DB if args.command.startswith("demo-") else LIVE_DB
         store = ScoutStore(args.db or default_database)
         if args.command == "list":
