@@ -1,0 +1,79 @@
+import argparse
+import json
+import sqlite3
+from datetime import date
+from pathlib import Path
+
+from scout_codex import discover as discover_with_codex
+from scout_deepseek import discover as discover_with_deepseek
+from scout_demo import demo_candidates, serve_demo
+from scout_harvest import discover as discover_profiles
+from scout_store import ScoutStore
+
+
+ROOT = Path(__file__).resolve().parent
+LIVE_DB = ROOT / "data" / "scout.sqlite3"
+DEMO_DB = ROOT / "data" / "demo.sqlite3"
+DEFAULT_DEMO_PORT = 8765
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Find and cache relevant recruiters from public sources.")
+    parser.add_argument("--db", type=Path, help="Use a specified SQLite file")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", help="Search for recruiters and save a new shortlist when due")
+    run.add_argument("--profile", type=Path, required=True, help="UTF-8 search brief")
+    run.add_argument("--provider", choices=("deepseek", "codex"), help="Search provider (default: deepseek)")
+    run.add_argument("--mode", choices=("brief", "profiles"), default="brief",
+                     help="brief: job listings with hiring evidence; profiles: LinkedIn recruiter profiles")
+    search_auth = run.add_mutually_exclusive_group()
+    search_auth.add_argument("--deepseek-key-file", type=Path, help="File containing a DeepSeek API key")
+    search_auth.add_argument("--codex", help="Use the specified Codex CLI executable")
+    commands.add_parser("list", help="Show saved shortlists as JSON")
+    commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
+    browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
+    browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)
+    args = parser.parse_args()
+    today = date.today()
+    try:
+        default_database = DEMO_DB if args.command.startswith("demo-") else LIVE_DB
+        store = ScoutStore(args.db or default_database)
+        if args.command == "list":
+            result = store.records()
+        elif args.command == "demo-serve":
+            serve_demo(store, args.port)
+            return
+        elif not store.is_due(today):
+            result = {"status": "not_due", "added": 0}
+        else:
+            if args.command == "demo-seed":
+                candidates = demo_candidates()
+            else:
+                profile = args.profile.read_text(encoding="utf-8-sig").strip()
+                if not profile:
+                    raise ValueError("The search brief is empty")
+                seen = [row["profile_url"] for row in store.records()]
+                provider = args.provider or ("codex" if args.codex else "deepseek")
+                if args.mode == "profiles":
+                    if provider != "deepseek":
+                        raise ValueError("--mode profiles requires the DeepSeek provider.")
+                    candidates = discover_profiles(args.deepseek_key_file, profile, seen)
+                elif provider == "codex":
+                    if args.deepseek_key_file is not None:
+                        raise ValueError("--deepseek-key-file requires the DeepSeek provider.")
+                    candidates = discover_with_codex(args.codex or "codex", profile, seen)
+                else:
+                    if args.codex is not None:
+                        raise ValueError("--codex requires the Codex provider.")
+                    candidates = discover_with_deepseek(args.deepseek_key_file, profile, seen)
+            added = store.add_batch(candidates, today)
+            result = {"status": "prepared" if added else "no_new_profiles", "added": len(added)}
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    except KeyboardInterrupt:
+        return
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        parser.exit(1, f"RecruiterScout: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

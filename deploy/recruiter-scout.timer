@@ -1,0 +1,9 @@
+[Unit]
+Description=Check daily whether a new recruiter shortlist is due
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Europe/Bucharest
+Persistent=true
+
+[Install]
+WantedBy=timers.target
