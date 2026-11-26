@@ -5,6 +5,7 @@ import random
 import sqlite3
 import time
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,13 +21,26 @@ GEO_TERMS = (
     "Germany remote", "Netherlands remote", "United States remote", "worldwide remote",
     "European Union remote", "Czech remote", "Spain remote", "Portugal remote",
 )
-MIN_DELAY_SECONDS = 45
-MAX_DELAY_SECONDS = 110
+RUN_INTERVAL = timedelta(days=2)
+PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
+QUERY_PAUSE_SECONDS = (20, 70)
 NOTE_LIMIT = 300
 DEFAULT_NOTE = (
     "Hi {name}, I am a Senior/Lead .NET engineer (C#, Angular, Azure) looking for fully remote roles. "
     "Your .NET openings look like a fit, so I would be glad to connect."
 )
+
+
+def next_pause_seconds(rng: random.Random | None = None) -> float:
+    """Pick a human-looking pause: mostly short, sometimes long."""
+    generator = rng or random
+    roll = generator.random()
+    cumulative = 0.0
+    for weight, low, high in PAUSE_BUCKETS:
+        cumulative += weight
+        if roll <= cumulative:
+            return generator.uniform(low, high)
+    return generator.uniform(PAUSE_BUCKETS[0][1], PAUSE_BUCKETS[0][2])
 
 
 class InviteStore:
@@ -40,6 +54,12 @@ class InviteStore:
                     name TEXT NOT NULL,
                     outcome TEXT NOT NULL,
                     attempted_at TEXT NOT NULL
+                )
+                """)
+            database.execute("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    ran_on TEXT NOT NULL
                 )
                 """)
 
@@ -68,6 +88,23 @@ class InviteStore:
                 (time.strftime("%Y-%m-%d") + "%",),
             ).fetchone()
             return int(row[0])
+
+    def last_run(self) -> date | None:
+        with closing(self.connect()) as database:
+            row = database.execute("SELECT ran_on FROM runs WHERE id = 1").fetchone()
+        return date.fromisoformat(row[0]) if row else None
+
+    def is_due(self, today: date, interval: timedelta = RUN_INTERVAL) -> bool:
+        previous = self.last_run()
+        return previous is None or today - previous >= interval
+
+    def mark_run(self, today: date) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute(
+                "INSERT INTO runs (id, ran_on) VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET ran_on = excluded.ran_on",
+                (today.isoformat(),),
+            )
 
 
 def search_queries(profile: str, limit: int = 8) -> list[str]:
@@ -172,8 +209,13 @@ def run(
     limit: int,
     dry_run: bool = False,
     pause: bool = True,
+    force: bool = False,
     note_template: str = DEFAULT_NOTE,
+    today: date | None = None,
 ) -> dict:
+    current_day = today or date.today()
+    if not dry_run and not force and not store.is_due(current_day):
+        return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
     session = scout_browser.attach()
     try:
         session.call("Page.enable")
@@ -208,8 +250,10 @@ def run(
                 if sent >= limit:
                     break
                 if pause and outcome == "sent":
-                    time.sleep(random.uniform(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS))
-            time.sleep(random.uniform(3.0, 6.0))
+                    time.sleep(next_pause_seconds())
+            time.sleep(random.uniform(*QUERY_PAUSE_SECONDS))
+        if sent and not dry_run:
+            store.mark_run(current_day)
         return {"status": "ok", "sent": sent, "dry_run": dry_run, "results": results}
     finally:
         session.close()

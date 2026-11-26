@@ -36,6 +36,7 @@ def main():
     invite.add_argument("--limit", type=int, default=30, help="Maximum invitations in this run")
     invite.add_argument("--dry-run", action="store_true", help="Only list candidates, never click Connect")
     invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
+    invite.add_argument("--force", action="store_true", help="Run even when the previous run is too recent")
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
     browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
     browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)
@@ -50,6 +51,7 @@ def main():
             result = run_invites(
                 invite_store, profile,
                 limit=max(1, args.limit), dry_run=args.dry_run, pause=not args.no_pause,
+                force=args.force,
             )
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return

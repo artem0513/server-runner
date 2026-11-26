@@ -1,8 +1,10 @@
 [Unit]
-Description=Daily LinkedIn invitation run for recruiters
+Description=Check every day whether an invitation run is due, at a random morning-to-evening time
 
 [Timer]
-OnCalendar=*-*-* 11:00:00 Europe/Bucharest
+OnCalendar=*-*-* 09:00:00 Europe/Bucharest
+RandomizedDelaySec=10h
+AccuracySec=1min
 Persistent=true
 
 [Install]
