@@ -2,7 +2,9 @@
 
 import json
 import random
+import re
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from datetime import date, timedelta
@@ -13,34 +15,91 @@ import scout_browser
 
 SEARCH_URL = (
     "https://www.linkedin.com/search/results/people/?keywords={keywords}"
-    "&network=%5B%22S%22%2C%22O%22%5D"
+    "&network=%5B%22S%22%2C%22O%22%5D&page={page}"
 )
-STACK_TERMS = (".NET", "C#", "ASP.NET", "Angular", "React", "TypeScript", "Azure", "Python", "AI")
-GEO_TERMS = (
-    "Ukraine", "Kyiv", "Lviv", "remote Europe", "Poland remote", "Romania remote",
-    "Germany remote", "Netherlands remote", "United States remote", "worldwide remote",
-    "European Union remote", "Czech remote", "Spain remote", "Portugal remote",
-)
+PAGES_PER_QUERY = 2
 RUN_INTERVAL = timedelta(days=2)
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
-QUERY_PAUSE_SECONDS = (20, 70)
+QUERY_PAUSE_SECONDS = (8, 25)
 NOTE_LIMIT = 300
 DEFAULT_NOTE = (
-    "Hi {name}, I am a Senior/Lead .NET engineer (C#, Angular, Azure) looking for fully remote roles. "
-    "Your .NET openings look like a fit, so I would be glad to connect."
+    "Hi {name}, I am a Lead .NET/Angular engineer with Azure, AI and RAG experience, "
+    "looking for a fully remote role. Your openings look like a fit, so I would be glad to connect."
 )
 
-
-def next_pause_seconds(rng: random.Random | None = None) -> float:
-    """Pick a human-looking pause: mostly short, sometimes long."""
-    generator = rng or random
-    roll = generator.random()
-    cumulative = 0.0
-    for weight, low, high in PAUSE_BUCKETS:
-        cumulative += weight
-        if roll <= cumulative:
-            return generator.uniform(low, high)
-    return generator.uniform(PAUSE_BUCKETS[0][1], PAUSE_BUCKETS[0][2])
+RECRUITER_WORDS = re.compile(
+    r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
+    re.IGNORECASE,
+)
+STACK_WORDS = {
+    r"\.net": 3, r"c#": 3, r"csharp": 3, r"asp\.net": 3, r"dotnet": 3,
+    r"azure": 2, r"angular": 2, r"react": 2, r"typescript": 2, r"devops": 2,
+    r"\bai\b": 2, r"\bllm\b": 2, r"\brag\b": 2, r"openai": 2, r"machine learning": 2, r"\bml\b": 1,
+    r"python": 1, r"fastapi": 1, r"kubernetes": 1, r"terraform": 1, r"microservices": 1,
+    r"full[- ]?stack": 1, r"\bit\b": 1, r"\btech(nical)?\b": 1,
+}
+COUNTRY_ALIASES = {
+    "Ukraine": ("ukraine", "ukraina", "україна", "украина", "київ", "киев", "kyiv", "kiev", "lviv", "львів",
+                "odesa", "одеса", "kharkiv", "харків", "харьков", "dnipro", "дніпро", "днепр", "zaporizhzhia"),
+    "Philippines": ("philippines", "pilipinas", "manila", "cebu", "davao", "quezon"),
+    "United States": ("united states", "usa", "u.s.", "california", "new york", "texas", "florida",
+                      "illinois", "washington", "boston", "chicago", "austin", "seattle", "atlanta", "denver"),
+    "Poland": ("poland", "polska", "warsaw", "krakow", "wroclaw", "poznan", "gdansk"),
+    "Romania": ("romania", "bucharest", "cluj", "timisoara", "iasi", "brasov"),
+    "Germany": ("germany", "deutschland", "berlin", "munich", "munchen", "hamburg", "frankfurt", "cologne"),
+    "Netherlands": ("netherlands", "amsterdam", "rotterdam", "utrecht", "eindhoven", "hague"),
+    "Spain": ("spain", "espana", "madrid", "barcelona", "valencia"),
+    "Portugal": ("portugal", "lisbon", "lisboa", "porto"),
+    "Czechia": ("czech", "prague", "brno"),
+    "Bulgaria": ("bulgaria", "sofia", "plovdiv", "varna"),
+    "Hungary": ("hungary", "budapest"),
+    "Serbia": ("serbia", "belgrade", "novi sad"),
+    "Lithuania": ("lithuania", "vilnius", "kaunas"),
+    "Latvia": ("latvia", "riga"),
+    "Estonia": ("estonia", "tallinn"),
+    "Turkey": ("turkey", "turkiye", "istanbul", "ankara", "izmir"),
+    "Georgia": ("georgia", "tbilisi", "batumi"),
+    "Armenia": ("armenia", "yerevan"),
+    "Kazakhstan": ("kazakhstan", "almaty", "astana"),
+    "Israel": ("israel", "tel aviv", "haifa"),
+    "United Arab Emirates": ("united arab emirates", "uae", "dubai", "abu dhabi"),
+    "United Kingdom": ("united kingdom", "uk ", "london", "manchester", "bristol", "edinburgh", "leeds"),
+    "Ireland": ("ireland", "dublin", "cork"),
+    "Canada": ("canada", "toronto", "vancouver", "montreal", "ottawa"),
+    "India": ("india", "bangalore", "bengaluru", "hyderabad", "pune", "noida", "mumbai", "delhi"),
+    "France": ("france", "paris", "lyon", "toulouse"),
+    "Italy": ("italy", "milan", "rome", "turin"),
+    "Austria": ("austria", "vienna", "wien"),
+    "Switzerland": ("switzerland", "zurich", "geneva"),
+    "Sweden": ("sweden", "stockholm", "gothenburg"),
+    "Norway": ("norway", "oslo"),
+    "Denmark": ("denmark", "copenhagen"),
+    "Finland": ("finland", "helsinki"),
+    "Belgium": ("belgium", "brussels", "antwerp"),
+    "Nigeria": ("nigeria", "lagos", "abuja"),
+    "Brazil": ("brazil", "sao paulo", "rio de janeiro"),
+    "Argentina": ("argentina", "buenos aires"),
+    "Mexico": ("mexico", "mexico city", "guadalajara"),
+    "Colombia": ("colombia", "bogota", "medellin"),
+}
+EU_COUNTRIES = {
+    "Poland", "Romania", "Germany", "Netherlands", "Spain", "Portugal", "Czechia", "Bulgaria",
+    "Hungary", "Serbia", "Lithuania", "Latvia", "Estonia", "Ireland", "France", "Italy",
+    "Austria", "Switzerland", "Sweden", "Norway", "Denmark", "Finland", "Belgium", "United Kingdom",
+}
+TIER_LABELS = {
+    1: "Украина, нанимает по профилю",
+    2: "украинец за границей",
+    3: "Филиппины",
+    4: "США",
+    5: "остальные",
+}
+UKRAINIAN_FIRST_NAMES = frozenset("""
+olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii andriy oleksii oleksiy
+dmytro serhii serhiy nadiia nadia svitlana halyna tetiana tetyana maksym bohdan vitalii artem uliana liliia
+mykola pavlo roman taras yana khrystyna lesya ruslana solomiia zoryana ostap yaroslav
+ivan petro vasyl volodymyr denys kyrylo nazar orest myroslava liubov valeriia kseniia
+""".split())
 
 
 class InviteStore:
@@ -53,9 +112,21 @@ class InviteStore:
                     profile_url TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     outcome TEXT NOT NULL,
-                    attempted_at TEXT NOT NULL
+                    attempted_at TEXT NOT NULL,
+                    headline TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    tier INTEGER NOT NULL DEFAULT 0
                 )
                 """)
+            for column, definition in (
+                ("headline", "TEXT NOT NULL DEFAULT ''"),
+                ("location", "TEXT NOT NULL DEFAULT ''"),
+                ("tier", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                try:
+                    database.execute(f"ALTER TABLE invites ADD COLUMN {column} {definition}")
+                except sqlite3.OperationalError:
+                    pass
             database.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -72,14 +143,17 @@ class InviteStore:
         with closing(self.connect()) as database:
             return {row[0] for row in database.execute("SELECT profile_url FROM invites")}
 
-    def record(self, profile_url: str, name: str, outcome: str) -> None:
+    def record(self, person: dict, outcome: str) -> None:
         with closing(self.connect()) as database, database:
             database.execute("""
-                INSERT INTO invites (profile_url, name, outcome, attempted_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO invites (profile_url, name, outcome, attempted_at, headline, location, tier)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(profile_url) DO UPDATE SET outcome = excluded.outcome,
-                    attempted_at = excluded.attempted_at
-                """, (profile_url, name, outcome, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
+                    attempted_at = excluded.attempted_at, headline = excluded.headline,
+                    location = excluded.location, tier = excluded.tier
+                """, (person["profile_url"], person["name"], outcome,
+                      time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                      person.get("headline", ""), person.get("location", ""), person.get("tier", 0)))
 
     def sent_today(self) -> int:
         with closing(self.connect()) as database:
@@ -107,17 +181,136 @@ class InviteStore:
             )
 
 
-def search_queries(profile: str, limit: int = 8) -> list[str]:
-    lowered = profile.casefold()
-    stacks = [term for term in STACK_TERMS if term.casefold() in lowered] or [".NET"]
-    queries = []
-    for index, geo in enumerate(GEO_TERMS):
-        stack = stacks[index % len(stacks)]
-        prefix = "IT recruiter" if index % 2 == 0 else "technical recruiter"
-        queries.append(f"{prefix} {stack} {geo}")
-        if len(queries) >= limit:
+def next_pause_seconds(rng: random.Random | None = None) -> float:
+    """Pick a human-looking pause: mostly short, sometimes long."""
+    generator = rng or random
+    roll = generator.random()
+    cumulative = 0.0
+    for weight, low, high in PAUSE_BUCKETS:
+        cumulative += weight
+        if roll <= cumulative:
+            return generator.uniform(low, high)
+    return generator.uniform(PAUSE_BUCKETS[0][1], PAUSE_BUCKETS[0][2])
+
+
+def country_of(text: str) -> str:
+    lowered = f" {text.casefold()} "
+    for country, aliases in COUNTRY_ALIASES.items():
+        for alias in aliases:
+            if f" {alias}" in lowered or f"{alias} " in lowered:
+                return country
+    return ""
+
+
+def stack_score(text: str) -> int:
+    lowered = text.casefold()
+    score = 0
+    for pattern, weight in STACK_WORDS.items():
+        if re.search(pattern, lowered):
+            score += weight
+    return score
+
+
+def is_recruiter(text: str) -> bool:
+    return bool(RECRUITER_WORDS.search(text))
+
+
+def looks_ukrainian(name: str) -> bool:
+    first = (name or "").split()
+    if not first:
+        return False
+    token = first[0].strip(".,").casefold()
+    return token in UKRAINIAN_FIRST_NAMES
+
+
+def tier_of(location: str, headline: str, summary: str, name: str = "") -> int:
+    combined = f"{headline} {summary}"
+    country = country_of(location) or country_of(headline)
+    ukrainian = "ukrain" in combined.casefold() or looks_ukrainian(name)
+    if country == "Ukraine":
+        return 1
+    if country == "Philippines":
+        return 2 if "ukrain" in combined.casefold() else 3
+    if ukrainian and country:
+        return 2
+    if country == "United States":
+        return 4
+    return 5
+
+
+def card_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.split("\n") if line.strip()]
+
+
+def parse_card(text: str) -> dict:
+    lines = card_lines(text)
+    name = ""
+    degree = ""
+    index = -1
+    for position, line in enumerate(lines):
+        match = re.search(r"•\s*(1st|2nd|3rd\+?)", line)
+        if match:
+            degree = match.group(1)
+            name = re.sub(r"\s*•.*$", "", line).strip()
+            index = position
             break
-    return queries
+    headline = ""
+    location = ""
+    summary = ""
+    if index >= 0:
+        rest = lines[index + 1:]
+        if rest:
+            headline = rest[0]
+            if "·" in headline:
+                parts = [part.strip() for part in headline.split("·") if part.strip()]
+                if len(parts) >= 2:
+                    headline = parts[0]
+                    location = parts[-1]
+        if not location:
+            for line in rest[1:4]:
+                if len(line) <= 70 and ("," in line or country_of(line)):
+                    location = line
+                    break
+        for line in rest[1:]:
+            if line != location and len(line) > 40:
+                summary = line
+                break
+    return {"name": name, "degree": degree, "headline": headline, "location": location, "summary": summary}
+
+
+def candidate_from_card(card: dict) -> dict | None:
+    parsed = parse_card(card["text"])
+    if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
+        return None
+    tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
+    return {
+        "profile_url": "https://www.linkedin.com/in/" + card["slug"],
+        "slug": card["slug"],
+        "name": parsed["name"],
+        "headline": parsed["headline"],
+        "location": parsed["location"],
+        "tier": tier,
+        "stack": stack_score(f'{parsed["headline"]} {parsed["summary"]}'),
+    }
+
+
+def rank(candidates: list[dict]) -> list[dict]:
+    return sorted(candidates, key=lambda item: (item["tier"], -item["stack"], item["name"]))
+
+
+QUERY_PLAN = (
+    ("IT recruiter .NET Ukraine", "technical recruiter C# Kyiv", "IT recruiter Azure Ukraine",
+     "IT recruiter Angular Ukraine", "рекрутер .NET Україна"),
+    ("Ukrainian IT recruiter Europe", "Ukrainian recruiter .NET Germany", "Ukrainian recruiter USA",
+     "Ukrainian IT recruiter Poland"),
+    ("IT recruiter .NET Philippines",),
+    ("IT recruiter .NET United States",),
+)
+
+
+def search_queries(profile: str = "", limit: int = 14) -> list[str]:
+    queries = [query for group in QUERY_PLAN for query in group]
+    return queries[:limit]
 
 
 def cards(session: scout_browser.Session) -> list[dict]:
@@ -125,12 +318,17 @@ def cards(session: scout_browser.Session) -> list[dict]:
         (() => {
           const out = [];
           for (const invite of document.querySelectorAll('a[aria-label^="Invite "]')) {
-            const label = invite.getAttribute('aria-label') || '';
-            const name = label.replace(/^Invite\\s+/, '').replace(/\\s+to connect$/, '');
             const href = invite.getAttribute('href') || '';
             const match = href.match(/vanityName=([^&]+)/);
-            if (!name || !match) continue;
-            out.push({slug: decodeURIComponent(match[1]), name: name});
+            if (!match) continue;
+            let node = invite, card = '';
+            for (let i = 0; i < 8 && node; i++) {
+              const text = (node.innerText || '').trim();
+              if (text.length > 20 && text.length < 500 && /•\\s*(1st|2nd|3rd)/.test(text)) card = text;
+              node = node.parentElement;
+            }
+            if (!card) continue;
+            out.push({slug: decodeURIComponent(match[1]), text: card});
           }
           return out;
         })()
@@ -144,14 +342,52 @@ def invite_visible(session: scout_browser.Session, slug: str) -> bool:
     """ % json.dumps(slug)))
 
 
-def open_search(session: scout_browser.Session, query: str) -> bool:
-    session.navigate(SEARCH_URL.format(keywords=quote(query)))
+def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bool:
+    session.navigate(SEARCH_URL.format(keywords=quote(query), page=page))
     if not session.wait_for("document.querySelectorAll('a[aria-label^=\"Invite \"]').length > 0", timeout=30):
         return False
     for _ in range(3):
         session.evaluate("window.scrollBy(0, 1600)")
         time.sleep(random.uniform(1.2, 2.2))
     return True
+
+
+def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
+    found: dict[str, dict] = {}
+    failures = 0
+    total_steps = len(queries) * PAGES_PER_QUERY
+    step = 0
+    for query in queries:
+        for page in range(1, PAGES_PER_QUERY + 1):
+            step += 1
+            if len(found) >= wanted:
+                return list(found.values())
+            try:
+                if not open_search(session, query, page):
+                    print(f"[{step}/{total_steps}] no results: {query} p{page}", file=sys.stderr, flush=True)
+                    continue
+                for card in cards(session):
+                    candidate = candidate_from_card(card)
+                    if candidate is None:
+                        continue
+                    found.setdefault(candidate["profile_url"], candidate)
+                failures = 0
+                print(f"[{step}/{total_steps}] {query} p{page} -> {len(found)} candidates",
+                      file=sys.stderr, flush=True)
+            except (scout_browser.BrowserError, OSError) as error:
+                failures += 1
+                print(f"[{step}/{total_steps}] browser problem: {error}", file=sys.stderr, flush=True)
+                if failures >= 2:
+                    return list(found.values())
+                continue
+            if pause:
+                time.sleep(random.uniform(*QUERY_PAUSE_SECONDS))
+    return list(found.values())
+
+
+def build_note(person: dict, template: str) -> str:
+    name = (person.get("name") or "there").split()[0]
+    return template.replace("{name}", name)[:NOTE_LIMIT]
 
 
 def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
@@ -186,6 +422,7 @@ def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
             return "no_send_button"
     elif not session.dom_click_text("Send without a note") and not session.dom_click_text("Send"):
         return "no_send_button"
+
     for _ in range(12):
         time.sleep(1.5)
         if not session.deep_contains("Add a note to your invitation"):
@@ -195,11 +432,6 @@ def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
     if invite_visible(session, slug):
         return "unconfirmed"
     return "sent"
-
-
-def build_note(person: dict, template: str) -> str:
-    name = (person.get("name") or "there").split()[0]
-    return template.replace("{name}", name)[:NOTE_LIMIT]
 
 
 def run(
@@ -221,37 +453,44 @@ def run(
         session.call("Page.enable")
         session.call("Runtime.enable")
         attempted = store.attempted()
-        queries = search_queries(profile_text)
+        candidates = [
+            person for person in collect(session, search_queries(profile_text), limit * 4, pause=not dry_run)
+            if person["profile_url"] not in attempted
+        ]
+        ordered = rank(candidates)
         results = []
         sent = 0
-        for query in queries:
+        for person in ordered:
             if sent >= limit:
                 break
-            if not open_search(session, query):
+            if dry_run:
+                results.append({
+                    "name": person["name"], "tier": person["tier"], "stack": person["stack"],
+                    "headline": person["headline"], "location": person["location"], "outcome": "candidate",
+                })
+                sent += 1
                 continue
-            for person in cards(session):
-                profile_url = "https://www.linkedin.com/in/" + person["slug"]
-                if profile_url in attempted:
-                    continue
-                if dry_run:
-                    results.append({"name": person["name"], "url": profile_url, "outcome": "candidate"})
-                    sent += 1
-                    if sent >= limit:
-                        break
-                    continue
+            try:
                 outcome = invite(session, person["slug"], build_note(person, note_template))
-                store.record(profile_url, person["name"], outcome)
-                attempted.add(profile_url)
-                results.append({"name": person["name"], "url": profile_url, "outcome": outcome})
-                if outcome == "sent":
-                    sent += 1
-                if outcome == "limit_reached":
-                    return {"status": "limit_reached", "sent": sent, "results": results}
-                if sent >= limit:
-                    break
-                if pause and outcome == "sent":
-                    time.sleep(next_pause_seconds())
-            time.sleep(random.uniform(*QUERY_PAUSE_SECONDS))
+            except (scout_browser.BrowserError, OSError) as error:
+                print(f"browser problem during invite: {error}", file=sys.stderr, flush=True)
+                store.record(person, "browser_error")
+                results.append({
+                    "name": person["name"], "tier": person["tier"], "stack": person["stack"],
+                    "headline": person["headline"], "location": person["location"], "outcome": "browser_error",
+                })
+                return {"status": "browser_error", "sent": sent, "results": results}
+            store.record(person, outcome)
+            results.append({
+                "name": person["name"], "tier": person["tier"], "stack": person["stack"],
+                "headline": person["headline"], "location": person["location"], "outcome": outcome,
+            })
+            if outcome == "sent":
+                sent += 1
+            if outcome == "limit_reached":
+                return {"status": "limit_reached", "sent": sent, "results": results}
+            if sent < limit and pause and outcome == "sent":
+                time.sleep(next_pause_seconds())
         if sent and not dry_run:
             store.mark_run(current_day)
         return {"status": "ok", "sent": sent, "dry_run": dry_run, "results": results}

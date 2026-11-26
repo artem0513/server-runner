@@ -15,7 +15,7 @@ class BrowserError(RuntimeError):
 
 
 class WebSocket:
-    def __init__(self, url: str, timeout: float = 60.0):
+    def __init__(self, url: str, timeout: float = 180.0):
         if not url.startswith("ws://"):
             raise ValueError("Only ws:// URLs are supported")
         rest = url[len("ws://"):]
@@ -113,7 +113,7 @@ const deepAll = (selector) => {
 
 
 class Session:
-    def __init__(self, ws_url: str, timeout: float = 60.0):
+    def __init__(self, ws_url: str, timeout: float = 180.0):
         self.ws = WebSocket(ws_url, timeout=timeout)
         self._next_id = 0
 
@@ -337,4 +337,13 @@ def attach(port: int = 9222) -> Session:
     pages = page_targets(port)
     if not pages:
         raise BrowserError("The browser has no open page to attach to.")
-    return Session(pages[0]["webSocketDebuggerUrl"])
+    session = Session(pages[0]["webSocketDebuggerUrl"])
+    try:
+        if session.evaluate("1 + 1", ) != 2:
+            raise BrowserError("The browser did not answer the health check.")
+    except (BrowserError, OSError, TimeoutError) as error:
+        session.close()
+        raise BrowserError(
+            "The browser is not answering; restart scout-browser.service and try again."
+        ) from error
+    return session

@@ -3,6 +3,8 @@ Description=Send LinkedIn recruiter invitations from the logged-in browser sessi
 Wants=scout-browser.service
 After=scout-browser.service
 ConditionPathExists=/var/lib/recruiter-scout/profile.local.md
+StartLimitIntervalSec=3600
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -11,6 +13,10 @@ Group=recruiter-scout
 WorkingDirectory=/opt/recruiter-scout
 Environment=HOME=/var/lib/recruiter-scout
 Environment=TZ=Europe/Bucharest
+ExecStartPre=+/usr/bin/systemctl restart scout-browser.service
+ExecStartPre=/usr/bin/sleep 20
 ExecStart=/usr/bin/python3 -B /opt/recruiter-scout/recruiter_scout.py --db /var/lib/recruiter-scout/data/scout.sqlite3 invite --profile /var/lib/recruiter-scout/profile.local.md --limit 30
+Restart=on-failure
+RestartSec=180
 UMask=0077
 TimeoutStartSec=10800
