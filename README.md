@@ -60,6 +60,10 @@ systemctl list-timers recruiter-scout.timer
 
 На Linux сервис запускается с `--mode profiles`. Таймер срабатывает ежедневно в 09:00 по Бухаресту, интервал между непустыми подборками — два календарных дня.
 
+## Кому не пишем
+
+Рекрутеры этих компаний не попадают в подборку вовсе: Avenga, EPAM, 3Shape, Nucleus, Team International. Проверка идёт по тексту карточки, без учёта регистра и пробелов, поэтому `EPAM Anywhere`, `TeamInternational` и `Avenga IT Professions` тоже отсекаются. Список лежит в `EXCLUDED_COMPANIES` в `scout_linkedin.py`.
+
 ## Приоритет рекрутеров
 
 Приглашения уходят не в порядке выдачи LinkedIn, а по четырём уровням из профиля:

@@ -65,6 +65,8 @@ NOTES = {
 }
 
 
+EXCLUDED_COMPANIES = ("avenga", "epam", "3shape", "nucleus", "team international", "teaminternational")
+
 RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
     re.IGNORECASE,
@@ -343,11 +345,22 @@ def build_note(person: dict, template: str = "", rng: random.Random | None = Non
     return generator.choice(variants).replace("{name}", name)[:NOTE_LIMIT]
 
 
+def is_excluded_company(text: str) -> bool:
+    lowered = re.sub(r"[\s\-_]+", " ", text.casefold())
+    compact = lowered.replace(" ", "")
+    return any(
+        company in lowered or company.replace(" ", "") in compact
+        for company in EXCLUDED_COMPANIES
+    )
+
+
 def candidate_from_card(card: dict) -> dict | None:
     parsed = parse_card(card["text"])
     if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
         return None
     text = f'{parsed["headline"]} {parsed["summary"]}'
+    if is_excluded_company(card["text"]):
+        return None
     tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
     return {
         "profile_url": "https://www.linkedin.com/in/" + card["slug"],
