@@ -22,10 +22,48 @@ RUN_INTERVAL = timedelta(days=2)
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
 QUERY_PAUSE_SECONDS = (8, 25)
 NOTE_LIMIT = 300
-DEFAULT_NOTE = (
-    "Hi {name}, I am a Lead .NET/Angular engineer with Azure, AI and RAG experience, "
-    "looking for a fully remote role. Your openings look like a fit, so I would be glad to connect."
+HIRING_WORDS = re.compile(
+    r"\bhiring\b|\bwe are hiring\b|\blooking for\b|\brecruiting for\b|\bopen (?:role|position|vacancy)s?\b"
+    r"|\bvacanc(?:y|ies)\b|\bнайма\w*|\bшука\w*|\bв поиске\b|\bищем\b|\bпідбір\b",
+    re.IGNORECASE,
 )
+AI_WORDS = re.compile(r"\bai\b|\bllm\b|\brag\b|openai|machine learning|generative", re.IGNORECASE)
+AZURE_WORDS = re.compile(r"azure|devops|kubernetes|terraform", re.IGNORECASE)
+DOTNET_WORDS = re.compile(r"\.net|c#|csharp|asp\.net|angular|react|full[- ]?stack", re.IGNORECASE)
+
+NOTES = {
+    "dotnet": (
+        "Hi {name}, I am a Lead Full-Stack engineer in C#/.NET and Angular with Azure experience. "
+        "I am looking for a fully remote role and your openings look like a fit, would you be open to connecting?",
+        "Hi {name}, I saw you are hiring .NET engineers. I build .NET microservices on Azure with Angular on top "
+        "and I am open to fully remote work, so I would be glad to connect.",
+        "Hello {name}, I am a Senior/Lead .NET developer with Azure and microservices background looking for "
+        "a remote role. Would be great to connect if you are still hiring.",
+    ),
+    "ai": (
+        "Hi {name}, I build RAG and LLM features on Azure OpenAI and Azure AI Search, with .NET and Python "
+        "services around them. If you are hiring for AI-adjacent engineering, I would be glad to connect.",
+        "Hi {name}, I am a Lead engineer working on RAG pipelines, embeddings and Azure OpenAI in production. "
+        "Looking for a fully remote role and your AI hiring caught my eye, may I connect?",
+        "Hello {name}, my recent work is LLM integration and vector search over Azure, on top of .NET backends. "
+        "If that matches what you are hiring for, I would be happy to connect.",
+    ),
+    "azure": (
+        "Hi {name}, I am a Lead .NET engineer working mostly on Azure: Functions, Service Bus, Kubernetes "
+        "and CI/CD. Looking for a fully remote role, would be glad to connect if you are hiring.",
+        "Hi {name}, I work with .NET, Azure and Terraform day to day, plus Angular on the front end. "
+        "If you are hiring remote engineers, I would like to connect.",
+        "Hello {name}, I saw your hiring post. I am a Senior .NET engineer with Azure and DevOps experience "
+        "looking for a remote role, happy to connect if it is still relevant.",
+    ),
+    "generic": (
+        "Hi {name}, I am a Lead .NET engineer with Azure, Angular and AI experience looking for a fully remote "
+        "role. Would be glad to connect and hear what you are hiring for.",
+        "Hi {name}, I am exploring fully remote engineering roles: .NET, Azure, Angular and RAG work. "
+        "If you are hiring, I would be happy to connect.",
+    ),
+}
+
 
 RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
@@ -122,6 +160,7 @@ class InviteStore:
                 ("headline", "TEXT NOT NULL DEFAULT ''"),
                 ("location", "TEXT NOT NULL DEFAULT ''"),
                 ("tier", "INTEGER NOT NULL DEFAULT 0"),
+                ("note", "TEXT NOT NULL DEFAULT ''"),
             ):
                 try:
                     database.execute(f"ALTER TABLE invites ADD COLUMN {column} {definition}")
@@ -143,17 +182,17 @@ class InviteStore:
         with closing(self.connect()) as database:
             return {row[0] for row in database.execute("SELECT profile_url FROM invites")}
 
-    def record(self, person: dict, outcome: str) -> None:
+    def record(self, person: dict, outcome: str, note: str = "") -> None:
         with closing(self.connect()) as database, database:
             database.execute("""
-                INSERT INTO invites (profile_url, name, outcome, attempted_at, headline, location, tier)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO invites (profile_url, name, outcome, attempted_at, headline, location, tier, note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(profile_url) DO UPDATE SET outcome = excluded.outcome,
                     attempted_at = excluded.attempted_at, headline = excluded.headline,
-                    location = excluded.location, tier = excluded.tier
+                    location = excluded.location, tier = excluded.tier, note = excluded.note
                 """, (person["profile_url"], person["name"], outcome,
                       time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                      person.get("headline", ""), person.get("location", ""), person.get("tier", 0)))
+                      person.get("headline", ""), person.get("location", ""), person.get("tier", 0), note))
 
     def sent_today(self) -> int:
         with closing(self.connect()) as database:
@@ -278,10 +317,37 @@ def parse_card(text: str) -> dict:
     return {"name": name, "degree": degree, "headline": headline, "location": location, "summary": summary}
 
 
+def is_hiring_for_stack(text: str) -> bool:
+    """True when the card itself says this person is hiring for something in the owner's stack."""
+    return bool(HIRING_WORDS.search(text)) and bool(DOTNET_WORDS.search(text) or AI_WORDS.search(text)
+                                                      or AZURE_WORDS.search(text))
+
+
+def note_focus(text: str) -> str:
+    if AI_WORDS.search(text):
+        return "ai"
+    if AZURE_WORDS.search(text):
+        return "azure"
+    if DOTNET_WORDS.search(text):
+        return "dotnet"
+    return "generic"
+
+
+def build_note(person: dict, template: str = "", rng: random.Random | None = None) -> str:
+    generator = rng or random
+    name = (person.get("name") or "there").split()[0]
+    if template:
+        return template.replace("{name}", name)[:NOTE_LIMIT]
+    focus = person.get("focus") or "generic"
+    variants = NOTES.get(focus) or NOTES["generic"]
+    return generator.choice(variants).replace("{name}", name)[:NOTE_LIMIT]
+
+
 def candidate_from_card(card: dict) -> dict | None:
     parsed = parse_card(card["text"])
     if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
         return None
+    text = f'{parsed["headline"]} {parsed["summary"]}'
     tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
     return {
         "profile_url": "https://www.linkedin.com/in/" + card["slug"],
@@ -290,7 +356,9 @@ def candidate_from_card(card: dict) -> dict | None:
         "headline": parsed["headline"],
         "location": parsed["location"],
         "tier": tier,
-        "stack": stack_score(f'{parsed["headline"]} {parsed["summary"]}'),
+        "stack": stack_score(text),
+        "hiring": is_hiring_for_stack(text),
+        "focus": note_focus(text),
     }
 
 
@@ -385,11 +453,6 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
     return list(found.values())
 
 
-def build_note(person: dict, template: str) -> str:
-    name = (person.get("name") or "there").split()[0]
-    return template.replace("{name}", name)[:NOTE_LIMIT]
-
-
 def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
     if not invite_visible(session, slug):
         return "not_visible"
@@ -442,7 +505,7 @@ def run(
     dry_run: bool = False,
     pause: bool = True,
     force: bool = False,
-    note_template: str = DEFAULT_NOTE,
+    note_template: str = "",
     today: date | None = None,
 ) -> dict:
     current_day = today or date.today()
@@ -466,24 +529,29 @@ def run(
             if dry_run:
                 results.append({
                     "name": person["name"], "tier": person["tier"], "stack": person["stack"],
-                    "headline": person["headline"], "location": person["location"], "outcome": "candidate",
+                    "headline": person["headline"], "location": person["location"],
+                    "hiring": person["hiring"], "outcome": "candidate",
+                    "note": build_note(person, note_template) if person["hiring"] else "",
                 })
                 sent += 1
                 continue
+            note = build_note(person, note_template) if person["hiring"] else ""
             try:
-                outcome = invite(session, person["slug"], build_note(person, note_template))
+                outcome = invite(session, person["slug"], note)
             except (scout_browser.BrowserError, OSError) as error:
                 print(f"browser problem during invite: {error}", file=sys.stderr, flush=True)
-                store.record(person, "browser_error")
+                store.record(person, "browser_error", note)
                 results.append({
                     "name": person["name"], "tier": person["tier"], "stack": person["stack"],
-                    "headline": person["headline"], "location": person["location"], "outcome": "browser_error",
+                    "headline": person["headline"], "location": person["location"],
+                    "hiring": person["hiring"], "note": note, "outcome": "browser_error",
                 })
                 return {"status": "browser_error", "sent": sent, "results": results}
-            store.record(person, outcome)
+            store.record(person, outcome, note)
             results.append({
                 "name": person["name"], "tier": person["tier"], "stack": person["stack"],
-                "headline": person["headline"], "location": person["location"], "outcome": outcome,
+                "headline": person["headline"], "location": person["location"],
+                "hiring": person["hiring"], "note": note, "outcome": outcome,
             })
             if outcome == "sent":
                 sent += 1
