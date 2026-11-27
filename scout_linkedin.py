@@ -1,6 +1,7 @@
 """Drive the logged-in LinkedIn session in the server browser: find recruiters and send invitations."""
 
 import json
+import os
 import random
 import re
 import sqlite3
@@ -65,7 +66,8 @@ NOTES = {
 }
 
 
-EXCLUDED_COMPANIES = ("avenga", "epam", "3shape", "nucleus", "team international", "teaminternational")
+# Empty by default: the real list lives in /etc/recruiter-scout/exclusions.txt.
+EXCLUDED_COMPANIES: tuple[str, ...] = ()
 
 RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
@@ -335,31 +337,59 @@ def note_focus(text: str) -> str:
     return "generic"
 
 
+def config_lines(env_name: str, default_path: str) -> list[str] | None:
+    """Read a config file when it exists, so a fresh install can be tuned without code changes."""
+    path = Path(os.environ.get(env_name, default_path))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return [line.strip() for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def note_variants(focus: str) -> tuple[str, ...]:
+    custom = config_lines("RECRUITER_SCOUT_NOTES", "/etc/recruiter-scout/notes.txt")
+    if custom:
+        return tuple(custom)
+    return NOTES.get(focus) or NOTES["generic"]
+
+
 def build_note(person: dict, template: str = "", rng: random.Random | None = None) -> str:
     generator = rng or random
     name = (person.get("name") or "there").split()[0]
     if template:
         return template.replace("{name}", name)[:NOTE_LIMIT]
-    focus = person.get("focus") or "generic"
-    variants = NOTES.get(focus) or NOTES["generic"]
+    variants = note_variants(person.get("focus") or "generic")
     return generator.choice(variants).replace("{name}", name)[:NOTE_LIMIT]
 
 
-def is_excluded_company(text: str) -> bool:
+def excluded_companies() -> tuple[str, ...]:
+    """Companies to never write to: the config file wins when it exists."""
+    path = Path(os.environ.get("RECRUITER_SCOUT_EXCLUSIONS", "/etc/recruiter-scout/exclusions.txt"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return EXCLUDED_COMPANIES
+    lines = [line.strip().casefold() for line in text.splitlines()]
+    return tuple(line for line in lines if line and not line.startswith("#"))
+
+
+def is_excluded_company(text: str, companies: tuple[str, ...] | None = None) -> bool:
     lowered = re.sub(r"[\s\-_]+", " ", text.casefold())
     compact = lowered.replace(" ", "")
     return any(
         company in lowered or company.replace(" ", "") in compact
-        for company in EXCLUDED_COMPANIES
+        for company in (companies if companies is not None else excluded_companies())
     )
 
 
-def candidate_from_card(card: dict) -> dict | None:
+def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None) -> dict | None:
     parsed = parse_card(card["text"])
     if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
         return None
     text = f'{parsed["headline"]} {parsed["summary"]}'
-    if is_excluded_company(card["text"]):
+    if is_excluded_company(card["text"], companies):
         return None
     tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
     return {
@@ -390,6 +420,9 @@ QUERY_PLAN = (
 
 
 def search_queries(profile: str = "", limit: int = 14) -> list[str]:
+    custom = config_lines("RECRUITER_SCOUT_QUERIES", "/etc/recruiter-scout/queries.txt")
+    if custom:
+        return custom[:limit]
     queries = [query for group in QUERY_PLAN for query in group]
     return queries[:limit]
 
@@ -435,6 +468,7 @@ def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bo
 
 def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
     found: dict[str, dict] = {}
+    companies = excluded_companies()
     failures = 0
     total_steps = len(queries) * PAGES_PER_QUERY
     step = 0
@@ -448,7 +482,7 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
                     print(f"[{step}/{total_steps}] no results: {query} p{page}", file=sys.stderr, flush=True)
                     continue
                 for card in cards(session):
-                    candidate = candidate_from_card(card)
+                    candidate = candidate_from_card(card, companies)
                     if candidate is None:
                         continue
                     found.setdefault(candidate["profile_url"], candidate)
