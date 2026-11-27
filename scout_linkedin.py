@@ -73,12 +73,12 @@ RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
     re.IGNORECASE,
 )
-STACK_WORDS = {
-    r"\.net": 3, r"c#": 3, r"csharp": 3, r"asp\.net": 3, r"dotnet": 3,
-    r"azure": 2, r"angular": 2, r"react": 2, r"typescript": 2, r"devops": 2,
-    r"\bai\b": 2, r"\bllm\b": 2, r"\brag\b": 2, r"openai": 2, r"machine learning": 2, r"\bml\b": 1,
-    r"python": 1, r"fastapi": 1, r"kubernetes": 1, r"terraform": 1, r"microservices": 1,
-    r"full[- ]?stack": 1, r"\bit\b": 1, r"\btech(nical)?\b": 1,
+STACK_TERMS = {
+    ".net": 3, "c#": 3, "csharp": 3, "asp.net": 3, "dotnet": 3,
+    "azure": 2, "angular": 2, "react": 2, "typescript": 2, "devops": 2,
+    "ai": 2, "llm": 2, "rag": 2, "openai": 2, "machine learning": 2, "ml": 1,
+    "python": 1, "fastapi": 1, "kubernetes": 1, "terraform": 1, "microservices": 1,
+    "full-stack": 1, "full stack": 1, "it": 1, "tech": 1,
 }
 COUNTRY_ALIASES = {
     "Ukraine": ("ukraine", "ukraina", "україна", "украина", "київ", "киев", "kyiv", "kiev", "lviv", "львів",
@@ -245,15 +245,6 @@ def country_of(text: str) -> str:
     return ""
 
 
-def stack_score(text: str) -> int:
-    lowered = text.casefold()
-    score = 0
-    for pattern, weight in STACK_WORDS.items():
-        if re.search(pattern, lowered):
-            score += weight
-    return score
-
-
 def is_recruiter(text: str) -> bool:
     return bool(RECRUITER_WORDS.search(text))
 
@@ -321,10 +312,40 @@ def parse_card(text: str) -> dict:
     return {"name": name, "degree": degree, "headline": headline, "location": location, "summary": summary}
 
 
-def is_hiring_for_stack(text: str) -> bool:
+def stack_terms() -> dict[str, int]:
+    """Stack keywords and weights; a config file replaces the built-in set."""
+    custom = config_lines("RECRUITER_SCOUT_STACK", "/etc/recruiter-scout/stack.txt")
+    if not custom:
+        return dict(STACK_TERMS)
+    terms: dict[str, int] = {}
+    for line in custom:
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            terms[parts[1].strip().casefold()] = int(parts[0])
+        else:
+            terms[line.casefold()] = 1
+    return terms
+
+
+def term_pattern(term: str) -> re.Pattern[str]:
+    escaped = re.escape(term)
+    if len(term) <= 4:
+        return re.compile(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])")
+    return re.compile(escaped)
+
+
+def stack_score(text: str, terms: dict[str, int] | None = None) -> int:
+    lowered = text.casefold()
+    return sum(weight for term, weight in (terms or stack_terms()).items()
+               if term_pattern(term).search(lowered))
+
+
+def is_hiring_for_stack(text: str, terms: dict[str, int] | None = None) -> bool:
     """True when the card itself says this person is hiring for something in the owner's stack."""
-    return bool(HIRING_WORDS.search(text)) and bool(DOTNET_WORDS.search(text) or AI_WORDS.search(text)
-                                                      or AZURE_WORDS.search(text))
+    if not HIRING_WORDS.search(text):
+        return False
+    lowered = text.casefold()
+    return any(term_pattern(term).search(lowered) for term in (terms or stack_terms()))
 
 
 def note_focus(text: str) -> str:
@@ -384,7 +405,8 @@ def is_excluded_company(text: str, companies: tuple[str, ...] | None = None) -> 
     )
 
 
-def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None) -> dict | None:
+def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None,
+                        terms: dict[str, int] | None = None) -> dict | None:
     parsed = parse_card(card["text"])
     if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
         return None
@@ -399,8 +421,8 @@ def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None) ->
         "headline": parsed["headline"],
         "location": parsed["location"],
         "tier": tier,
-        "stack": stack_score(text),
-        "hiring": is_hiring_for_stack(text),
+        "stack": stack_score(text, terms),
+        "hiring": is_hiring_for_stack(text, terms),
         "focus": note_focus(text),
     }
 
@@ -469,6 +491,7 @@ def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bo
 def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
     found: dict[str, dict] = {}
     companies = excluded_companies()
+    terms = stack_terms()
     failures = 0
     total_steps = len(queries) * PAGES_PER_QUERY
     step = 0
@@ -482,7 +505,7 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
                     print(f"[{step}/{total_steps}] no results: {query} p{page}", file=sys.stderr, flush=True)
                     continue
                 for card in cards(session):
-                    candidate = candidate_from_card(card, companies)
+                    candidate = candidate_from_card(card, companies, terms)
                     if candidate is None:
                         continue
                     found.setdefault(candidate["profile_url"], candidate)

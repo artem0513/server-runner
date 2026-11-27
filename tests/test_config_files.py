@@ -14,7 +14,7 @@ class ConfigFileTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
         self.saved = {}
-        for name in ("RECRUITER_SCOUT_NOTES", "RECRUITER_SCOUT_QUERIES"):
+        for name in ("RECRUITER_SCOUT_NOTES", "RECRUITER_SCOUT_QUERIES", "RECRUITER_SCOUT_STACK"):
             self.saved[name] = os.environ.get(name)
 
     def tearDown(self):
@@ -48,6 +48,31 @@ class ConfigFileTests(unittest.TestCase):
     def test_missing_queries_file_keeps_the_plan(self):
         os.environ["RECRUITER_SCOUT_QUERIES"] = str(self.root / "missing.txt")
         self.assertTrue(scout_linkedin.search_queries("", 3)[0].startswith("IT recruiter .NET"))
+
+    def test_stack_file_replaces_the_builtin_keywords(self):
+        path = self.root / "stack.txt"
+        path.write_text("# мой стек\n5 java\n2 spring\n", encoding="utf-8")
+        os.environ["RECRUITER_SCOUT_STACK"] = str(path)
+        terms = scout_linkedin.stack_terms()
+        self.assertEqual(terms, {"java": 5, "spring": 2})
+        self.assertEqual(scout_linkedin.stack_score("Java Spring Boot", terms), 7)
+        self.assertEqual(scout_linkedin.stack_score(".NET Azure", terms), 0)
+
+    def test_stack_terms_match_whole_words_only(self):
+        path = self.root / "stack.txt"
+        path.write_text("3 ai\n", encoding="utf-8")
+        os.environ["RECRUITER_SCOUT_STACK"] = str(path)
+        terms = scout_linkedin.stack_terms()
+        self.assertEqual(scout_linkedin.stack_score("AI engineer", terms), 3)
+        self.assertEqual(scout_linkedin.stack_score("Ukraine recruiter", terms), 0)
+
+    def test_hiring_check_follows_the_stack_file(self):
+        path = self.root / "stack.txt"
+        path.write_text("4 go\n", encoding="utf-8")
+        os.environ["RECRUITER_SCOUT_STACK"] = str(path)
+        terms = scout_linkedin.stack_terms()
+        self.assertTrue(scout_linkedin.is_hiring_for_stack("Hiring Go engineers", terms))
+        self.assertFalse(scout_linkedin.is_hiring_for_stack("Hiring sales people", terms))
 
 
 if __name__ == "__main__":
