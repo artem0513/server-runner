@@ -20,6 +20,8 @@ import server_runner  # noqa: E402
 UNIT_DIR = ROOT / "deploy" / "systemd"
 MIGRATION = ROOT / "deploy" / "migrate-from-recruiter-scout.sh"
 BROWSER_LOCK = "/run/lock/linkedin-browser.lock"
+# systemd credential name and the file both jobs share since the migration checks the keys are identical.
+SHARED_KEY_CREDENTIAL = ("deepseek-api-key", "/etc/server-runner/deepseek-api-key")
 OLD_NAMES = re.compile(r"RECRUITER_SCOUT|/etc/recruiter-scout|recruiter_scout\.py")
 
 
@@ -183,7 +185,7 @@ class UnitTest(unittest.TestCase):
             self.assertIn("--profile /var/lib/server-runner/scout/profile.local.md", text)
             self.assertNotIn("recruiter-scout", text)
         scout = unit_values(UNIT_DIR / "server-runner-scout.service")
-        self.assertEqual(scout["LoadCredential"], ["deepseek-api-key:/etc/server-runner/deepseek-api-key"])
+        self.assertEqual(scout["LoadCredential"], [":".join(SHARED_KEY_CREDENTIAL)])
 
     def test_timers_keep_their_schedules(self):
         expected = {
@@ -227,6 +229,7 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertLess(guard, self.position("SWITCHING=1"))
         self.assertLess(guard, self.position("tar -czf"))
         self.assertIn("refusing to overwrite newer data", self.text)
+        self.assertLess(self.position('same_key "$OLD_KEY" "$SHARED_KEY" || fail'), self.position("SWITCHING=1"))
         for service in ("recruiter-scout.service", "recruiter-scout-invite.service",
                         "server-runner-post.service", "server-runner-metrics.service"):
             self.assertIn(service, self.text[:guard])
@@ -277,6 +280,17 @@ class MigrationFunctionsTest(unittest.TestCase):
         self.assertLess(disable_new, enable_old)
         self.assertIn("/opt/server-runner.old-test", hint)
         self.assertIn("/root/backup/desktop-session.sh", hint)
+
+    def test_the_scout_key_must_equal_the_shared_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, shared, other = (Path(directory) / name for name in ("old", "shared", "other"))
+            old.write_text("first value", encoding="utf-8")
+            shared.write_text("first value", encoding="utf-8")
+            other.write_text("second value", encoding="utf-8")
+            check = lambda a, b: self.run_bash(f'same_key "{a.as_posix()}" "{b.as_posix()}"').returncode
+            self.assertEqual(check(old, shared), 0)
+            self.assertEqual(check(old, other), 1)
+            self.assertEqual(check(old, Path(directory) / "missing"), 1)
 
     def test_failure_before_the_switch_prints_no_rollback(self):
         result = self.run_bash('fail "run as root"')

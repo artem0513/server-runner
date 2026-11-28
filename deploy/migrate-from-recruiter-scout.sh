@@ -20,6 +20,9 @@ POSTER_TIMERS=(server-runner-post.timer server-runner-metrics.timer)
 ALL_SERVICES=(recruiter-scout.service recruiter-scout-invite.service server-runner-post.service server-runner-metrics.service)
 
 BROWSER_SCRIPT=/opt/scout-browser/desktop-session.sh
+# Both jobs now read one DeepSeek key; the scout's old key must be the same key, or its account would change.
+SHARED_KEY=/etc/server-runner/deepseek-api-key
+OLD_KEY=/etc/recruiter-scout/deepseek-api-key
 SWITCHING=0
 
 say() { printf '==> %s\n' "$*"; }
@@ -40,6 +43,11 @@ fail() {
     exit 1
 }
 
+# True when the scout's old key file holds exactly the key the shared file holds.
+same_key() {
+    [[ -f "$1" && -f "$2" ]] && cmp -s "$1" "$2"
+}
+
 # A Type=oneshot job is "activating" while it runs and "inactive" afterwards, so `is-active` misses it.
 # Any state other than inactive or failed (activating, deactivating, auto-restart) means work in progress.
 job_in_progress() {
@@ -53,6 +61,7 @@ main() {
     [[ -f "$SOURCE/server_runner.py" && -d "$SOURCE/runner" ]] || fail "run from an unpacked server-runner checkout"
     id server-runner >/dev/null 2>&1 || fail "user server-runner does not exist"
     [[ -d "$OLD_DATA/data" ]] || fail "$OLD_DATA/data not found: nothing to migrate"
+    same_key "$OLD_KEY" "$SHARED_KEY" || fail "$OLD_KEY and $SHARED_KEY differ or are missing; the scout would change its DeepSeek account"
     for target in "$SCOUT_DATA/scout.sqlite3" "$SCOUT_DATA/invites.sqlite3" "$SCOUT_DATA/profile.local.md"; do
         [[ ! -e "$target" ]] || fail "$target already exists; refusing to overwrite newer data"
     done
