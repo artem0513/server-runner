@@ -1,10 +1,12 @@
 import contextlib
 import importlib
 import io
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -18,7 +20,7 @@ import server_runner  # noqa: E402
 UNIT_DIR = ROOT / "deploy" / "systemd"
 MIGRATION = ROOT / "deploy" / "migrate-from-recruiter-scout.sh"
 BROWSER_LOCK = "/run/lock/linkedin-browser.lock"
-OLD_NAMES = re.compile(r"RECRUITER_SCOUT|/etc/recruiter-scout")
+OLD_NAMES = re.compile(r"RECRUITER_SCOUT|/etc/recruiter-scout|recruiter_scout\.py")
 
 
 def unit_values(path: Path) -> dict[str, list[str]]:
@@ -115,6 +117,37 @@ class LeftoverNamesTest(unittest.TestCase):
         self.assertIsNone(OLD_NAMES.search(before_migration))
 
 
+class ScoutConfigDefaultsTest(unittest.TestCase):
+    """Without variables the scout reads exactly the files the migration installs."""
+
+    VARIABLES = ("SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_QUERIES",
+                 "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_NOTES")
+
+    def test_server_config_directory_matches_the_migration_target(self):
+        from runner.scout import scout_linkedin
+
+        self.assertEqual(scout_linkedin.CONFIG_DIR, Path("/etc/server-runner/scout"))
+        self.assertIn('SCOUT_CONFIG=/etc/server-runner/scout', MIGRATION.read_text(encoding="utf-8"))
+
+    def test_each_setting_comes_from_its_file_in_the_config_directory(self):
+        from runner.scout import scout_linkedin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "exclusions.txt").write_text("Example Staffing\n", encoding="utf-8")
+            (root / "queries.txt").write_text("example recruiter query\n", encoding="utf-8")
+            (root / "stack.txt").write_text("9 cobol\n", encoding="utf-8")
+            (root / "notes.txt").write_text("Hi {name}, example note.\n", encoding="utf-8")
+            clean = {name: value for name, value in os.environ.items() if name not in self.VARIABLES}
+            with patch.dict(os.environ, clean, clear=True), patch.object(scout_linkedin, "CONFIG_DIR", root):
+                self.assertEqual(scout_linkedin.excluded_companies(), ("example staffing",))
+                self.assertEqual(scout_linkedin.search_queries("", 1), ["example recruiter query"])
+                self.assertEqual(scout_linkedin.stack_terms(), {"cobol": 9})
+                self.assertEqual(scout_linkedin.note_variants("ai"), ("Hi {name}, example note.",))
+        for name in ("exclusions.txt", "queries.txt", "stack.txt", "notes.txt"):
+            self.assertIn(name, MIGRATION.read_text(encoding="utf-8"))
+
+
 class UnitTest(unittest.TestCase):
     JOBS = {
         "server-runner-scout.service": "server_runner.py scout",
@@ -188,10 +221,19 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertLess(disable, install)
         self.assertLess(install, enable)
 
-    def test_it_refuses_to_run_next_to_an_active_job_or_over_existing_data(self):
-        self.assertIn('systemctl is-active --quiet "$service"', self.text)
+    def test_it_refuses_to_run_next_to_a_running_job_or_over_existing_data(self):
+        guard = self.position('if job_in_progress "$service"; then')
+        self.assertLess(self.position('for service in "${ALL_SERVICES[@]}"; do'), guard)
+        self.assertLess(guard, self.position("SWITCHING=1"))
+        self.assertLess(guard, self.position("tar -czf"))
         self.assertIn("refusing to overwrite newer data", self.text)
-        self.assertLess(self.position("is-active --quiet \"$service\""), self.position("tar -czf"))
+        for service in ("recruiter-scout.service", "recruiter-scout-invite.service",
+                        "server-runner-post.service", "server-runner-metrics.service"):
+            self.assertIn(service, self.text[:guard])
+
+    def test_the_browser_session_script_is_backed_up_and_replaced(self):
+        self.assertLess(self.position('cp -a "$BROWSER_SCRIPT" "$BACKUP_DIR/desktop-session.sh"'),
+                        self.position('deploy/scout-browser/desktop-session.sh" "$BROWSER_SCRIPT"'))
 
     def test_it_checks_exactly_one_active_timer_per_job(self):
         verify = self.text[self.position("Verifying exactly one active timer per job"):]
@@ -204,6 +246,48 @@ class MigrationScriptTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
     def test_script_is_valid_bash(self):
         subprocess.run(["bash", "-n", str(MIGRATION)], check=True)
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+class MigrationFunctionsTest(unittest.TestCase):
+    """Runs the script's own functions in bash with a fake systemctl."""
+
+    def run_bash(self, body: str, state: str = "inactive") -> subprocess.CompletedProcess:
+        script = MIGRATION.as_posix()
+        program = (f'source "{script}"\n'
+                   f'systemctl() {{ echo "{state}"; }}\n'
+                   f'{body}\n')
+        return subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+
+    def test_a_oneshot_job_in_any_running_state_counts_as_in_progress(self):
+        for state in ("activating", "deactivating", "active", "reloading"):
+            with self.subTest(state=state):
+                self.assertEqual(self.run_bash("job_in_progress x.service", state).returncode, 0)
+        for state in ("inactive", "failed"):
+            with self.subTest(state=state):
+                self.assertEqual(self.run_bash("job_in_progress x.service", state).returncode, 1)
+
+    def test_failure_after_the_switch_prints_a_rollback_that_disables_new_timers_first(self):
+        result = self.run_bash('STAMP=test; BACKUP_DIR=/root/backup; SWITCHING=1; fail "verify failed"')
+        self.assertEqual(result.returncode, 1)
+        hint = result.stderr
+        self.assertIn("ERROR: verify failed", hint)
+        disable_new = hint.index("systemctl disable --now server-runner-scout.timer server-runner-invite.timer")
+        enable_old = hint.index("systemctl enable --now recruiter-scout.timer recruiter-scout-invite.timer")
+        self.assertLess(disable_new, enable_old)
+        self.assertIn("/opt/server-runner.old-test", hint)
+        self.assertIn("/root/backup/desktop-session.sh", hint)
+
+    def test_failure_before_the_switch_prints_no_rollback(self):
+        result = self.run_bash('fail "run as root"')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ERROR: run as root", result.stderr)
+        self.assertNotIn("To go back", result.stderr)
+
+    def test_sourcing_the_script_does_not_start_the_migration(self):
+        result = self.run_bash("echo sourced")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "sourced")
 
 
 if __name__ == "__main__":

@@ -39,8 +39,8 @@ PYTHONPATH=/opt/scout-browser/vendor python3 -c 'from websockify.websocketproxy 
     --unix-listen-mode=0600 --unix-target="$XDG_RUNTIME_DIR/rfb.sock" > "$HOME/logs/view.log" 2>&1 &
 pids+=("$!")
 
-python3 -B /opt/scout-browser/fixture/recruiter_scout.py --db "$HOME/data/demo.sqlite3" demo-seed
-python3 -B /opt/scout-browser/fixture/recruiter_scout.py --db "$HOME/data/demo.sqlite3" demo-serve --port 18765 \
+python3 -B /opt/server-runner/server_runner.py scout --db "$HOME/data/demo.sqlite3" demo-seed
+python3 -B /opt/server-runner/server_runner.py scout --db "$HOME/data/demo.sqlite3" demo-serve --port 18765 \
     > "$HOME/logs/fixture.log" 2>&1 &
 pids+=("$!")
 

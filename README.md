@@ -14,9 +14,9 @@
 | `server_runner.py` | единая точка входа: `scout`, `post`, `tidy-tabs` |
 | `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn |
 | `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
-| `runner/browser/` | общая работа с Chrome через DevTools: `cdp.py`, `linkedin_ui.py`, `tidy_tabs.py` |
+| `runner/browser/` | работа с Chrome через DevTools для постера и `tidy-tabs`: `cdp.py`, `linkedin_ui.py`, `tidy_tabs.py`; приглашения пока ходят через свой клиент `runner/scout/scout_browser.py` |
 | `deploy/systemd/` | юниты и таймеры всех задач |
-| `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome (переносится как есть) |
+| `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome; его демо-страница запускается через `/opt/server-runner/server_runner.py scout` |
 | `deploy/migrate-from-recruiter-scout.sh` | разовый перенос сервера со старой установки |
 | `tests/` | тесты |
 
@@ -179,15 +179,15 @@ journalctl -u server-runner-invite.service -n 30
 
 `deploy/migrate-from-recruiter-scout.sh` переводит такой сервер на новую схему за один запуск от root из распакованной копии репозитория:
 
-1. останавливает все таймеры LinkedIn и отказывается продолжать, если какая-то задача сейчас выполняется;
+1. останавливает все таймеры LinkedIn и отказывается продолжать, если какая-то задача сейчас выполняется или ждёт перезапуска (любое состояние юнита, кроме `inactive` и `failed`);
 2. делает архив кода, данных, конфигов и юнитов в `/root/server-runner-migration-<время>/`;
 3. выключает и убирает старые юниты `recruiter-scout*` до установки новых;
-4. ставит новый код в `/opt/server-runner` (старый остаётся в `/opt/server-runner.old-<время>`);
+4. ставит новый код в `/opt/server-runner` (старый остаётся в `/opt/server-runner.old-<время>`) и новый `/opt/scout-browser/desktop-session.sh`, который подхватится при следующем перезапуске браузера;
 5. копирует базы и профиль в `/var/lib/server-runner/scout/`, а `exclusions.txt`, `queries.txt`, `stack.txt`, `notes.txt` — в `/etc/server-runner/scout/`;
 6. ставит юниты, проверяет `scout list` и `post status` от `server-runner`, включает новые таймеры;
 7. проверяет, что на каждую задачу активен ровно один таймер.
 
-Расписание приглашений хранится в `invites.sqlite3`, поэтому после переноса интервал в два дня продолжается с последнего прогона. Старые папки и пользователь `recruiter-scout` скрипт не удаляет. Откат: вернуть юниты из `units/` в архиве, восстановить `/opt/server-runner` из архива и включить старые таймеры — скрипт печатает эти команды при ошибке.
+Расписание приглашений хранится в `invites.sqlite3`, поэтому после переноса интервал в два дня продолжается с последнего прогона. Старые папки и пользователь `recruiter-scout` скрипт не удаляет. Если что-то падает после начала переключения, скрипт печатает команды отката по порядку: выключить новые таймеры, вернуть юниты из `units/`, вернуть `/opt/server-runner.old-<время>` и `desktop-session.sh`, включить старые таймеры. Старые данные в `/var/lib/recruiter-scout` скрипт не меняет.
 
 ## Тесты
 
