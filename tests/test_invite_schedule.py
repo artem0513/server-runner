@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scout_linkedin import InviteStore, next_pause_seconds, run  # noqa: E402
+from runner.scout.scout_linkedin import InviteStore, next_pause_seconds, run  # noqa: E402
 
 
 class PauseTests(unittest.TestCase):

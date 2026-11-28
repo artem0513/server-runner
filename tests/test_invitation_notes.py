@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scout_linkedin import (  # noqa: E402
+from runner.scout.scout_linkedin import (  # noqa: E402
     NOTE_LIMIT, build_note, is_hiring_for_stack, note_focus,
 )
 
@@ -17,13 +17,13 @@ def person(name="Olena Kovalenko", focus="dotnet"):
 
 
 class IsolatedConfig(unittest.TestCase):
-    """Keep tests away from the host's /etc/recruiter-scout files."""
+    """Keep tests away from the host's /etc/server-runner/scout files."""
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.saved = {}
-        for name in ("RECRUITER_SCOUT_NOTES", "RECRUITER_SCOUT_STACK", "RECRUITER_SCOUT_QUERIES",
-                     "RECRUITER_SCOUT_EXCLUSIONS"):
+        for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_QUERIES",
+                     "SERVER_RUNNER_SCOUT_EXCLUSIONS"):
             self.saved[name] = os.environ.get(name)
             os.environ[name] = str(Path(self.directory.name) / "missing.txt")
 

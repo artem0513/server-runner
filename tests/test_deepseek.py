@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import recruiter_scout
-import scout_deepseek
-from scout_store import ScoutStore
+import server_runner
+from runner.scout import scout_deepseek
+from runner.scout.scout_store import ScoutStore
 
 
 PERSON = {
@@ -126,12 +126,12 @@ class DeepSeekSearchTests(unittest.TestCase):
             profile.write_text("Python backend jobs in Example City", encoding="utf-8")
             key_file = root / "api-key.txt"
             key_file.write_text("test-key\n", encoding="utf-8")
-            database = root / "recruiter-scout.sqlite3"
-            argv = ["recruiter_scout.py", "--db", str(database), "run", "--profile", str(profile),
+            database = root / "scout.sqlite3"
+            argv = ["server_runner.py", "scout", "--db", str(database), "run", "--profile", str(profile),
                     "--deepseek-key-file", str(key_file)]
             with patch.object(sys, "argv", argv), patch.object(scout_deepseek, "request_response", return_value=response_for()) as network:
                 with contextlib.redirect_stdout(io.StringIO()) as output:
-                    recruiter_scout.main()
+                    self.assertEqual(server_runner.main(), 0)
             api_key, request = network.call_args.args
             self.assertEqual(api_key, "test-key")
             self.assertIn("Python backend jobs", request["input"])

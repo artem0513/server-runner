@@ -1,12 +1,43 @@
-# RecruiterScout
+# server-runner
 
-Тулза для поиска рекрутеров по вашему профилю. По умолчанию DeepSeek ищет в публичных источниках упоминание рекрутера, ссылку на профиль LinkedIn и отдельное подтверждение активного найма. Тулза сохраняет профиль только тогда, когда обе ссылки вернул веб-поиск. Релевантность вакансии и актуальность найма оценивает модель. [Веб-поиск DeepSeek](https://api-docs.deepseek.com/guides/web_tools/)
+Задачи, которые работают на сервере без включённого ПК. Сейчас их две:
+
+- **scout** — ищет рекрутеров по вашему профилю и отправляет им приглашения в LinkedIn из залогиненного браузера на сервере;
+- **post** — пишет технические посты, подбирает к ним настоящую картинку из веба, публикует по расписанию и учится на реакциях.
+
+Обе задачи используют один и тот же браузер на сервере (`scout-browser.service`) и общую блокировку `/run/lock/linkedin-browser.lock`, поэтому браузером никогда не управляют две задачи одновременно.
+
+## Устройство репозитория
+
+| Путь | Что там |
+|---|---|
+| `server_runner.py` | единая точка входа: `scout`, `post`, `tidy-tabs` |
+| `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn |
+| `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
+| `runner/browser/` | общая работа с Chrome через DevTools: `cdp.py`, `linkedin_ui.py`, `tidy_tabs.py` |
+| `deploy/systemd/` | юниты и таймеры всех задач |
+| `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome (переносится как есть) |
+| `deploy/migrate-from-recruiter-scout.sh` | разовый перенос сервера со старой установки |
+| `tests/` | тесты |
+
+```sh
+python -B server_runner.py --help
+python -B server_runner.py scout --help
+python -B server_runner.py post --help
+python -B server_runner.py tidy-tabs
+```
+
+Нужен Python 3.11+. Задаче `scout` хватает стандартной библиотеки. Задаче `post` нужны `requests` и `Pillow`; на сервере стоят системные пакеты `requests` 2.31.0 и `Pillow` 10.2.0. Модули постера импортируются только при вызове `post`, поэтому `scout` и тесты работают без них.
+
+## scout: поиск рекрутеров
+
+По умолчанию DeepSeek ищет в публичных источниках упоминание рекрутера, ссылку на профиль LinkedIn и отдельное подтверждение активного найма. Профиль сохраняется только тогда, когда обе ссылки вернул веб-поиск. Релевантность вакансии и актуальность найма оценивает модель. [Веб-поиск DeepSeek](https://api-docs.deepseek.com/guides/web_tools/)
 
 В SQLite попадает до 30 новых профилей за запуск. Следующая подборка возможна через два календарных дня после последней непустой подборки по часовому поясу системы. Пустой результат оставляет день доступным для повтора. Повторяющиеся ссылки с региональными доменами, параметрами или разным регистром сводятся к одному профилю. SQLite применяет ограничение на подборку и уникальность в одной транзакции.
 
-## Запуск на Windows
+### Запуск на Windows
 
-Требуются Python 3.11+ и API-ключ DeepSeek. Скопируйте `profile.example.md` в `profile.local.md` и заполните свои роли, навыки, регион и предпочтения. Текст профиля передаётся API для поиска. Сохраните ключ одной строкой в `%LOCALAPPDATA%\RecruiterScout\deepseek-api-key.txt`. [Получение API-ключа](https://api-docs.deepseek.com/en/)
+Требуется API-ключ DeepSeek. Скопируйте `profile.example.md` в `profile.local.md` и заполните свои роли, навыки, регион и предпочтения. Текст профиля передаётся API для поиска. Сохраните ключ одной строкой в файл вне репозитория, например `%LOCALAPPDATA%\ServerRunner\deepseek-api-key.txt`. [Получение API-ключа](https://api-docs.deepseek.com/en/)
 
 CLI также читает переменную `DEEPSEEK_API_KEY`, если не передан `--deepseek-key-file`.
 
@@ -15,56 +46,47 @@ CLI также читает переменную `DEEPSEEK_API_KEY`, если н
 ```powershell
 Copy-Item profile.example.md profile.local.md
 notepad profile.local.md
-python -B recruiter_scout.py run --profile profile.local.md --deepseek-key-file "$env:LOCALAPPDATA\RecruiterScout\deepseek-api-key.txt"
-python -B recruiter_scout.py list
+python -B server_runner.py scout run --profile profile.local.md --deepseek-key-file "$env:LOCALAPPDATA\ServerRunner\deepseek-api-key.txt"
+python -B server_runner.py scout list
 ```
 
-`run` завершается с ошибкой, если DeepSeek не завершил веб-поиск. Если поиск выполнен и подходящих новых профилей нет, команда возвращает `no_new_profiles`. В выводе `list` запись `prepared` означает подготовленный контакт. `data/scout.sqlite3` и `profile.local.md` исключены из Git. DevelopmentFramework установлен локально в `.devframework`, его память живёт отдельно от данных тулзы.
+`run` завершается с ошибкой, если DeepSeek не завершил веб-поиск. Если поиск выполнен и подходящих новых профилей нет, команда возвращает `no_new_profiles`. В выводе `list` запись `prepared` означает подготовленный контакт. Без `--db` данные лежат в `data/scout.sqlite3` рядом с репозиторием; `data/` и `profile.local.md` исключены из Git.
 
-Прежний поиск через LinkedIn-плагин доступен с `run --provider codex --profile profile.local.md` при наличии Codex CLI с входом в ChatGPT.
+Прежний поиск через LinkedIn-плагин доступен с `scout run --provider codex --profile profile.local.md` при наличии Codex CLI с входом в ChatGPT.
 
-## Проверка кликов на тестовой странице
+### Проверка кликов на тестовой странице
 
 ```powershell
-python -B recruiter_scout.py demo-seed
-python -B recruiter_scout.py demo-serve
+python -B server_runner.py scout demo-seed
+python -B server_runner.py scout demo-serve
 ```
 
-Попросите Codex открыть адрес, который напечатает `demo-serve`, и нажать **Connect** у тестового рекрутера. Страница использует только вымышленные контакты. Клик записывает `simulated` в отдельную базу `data/demo.sqlite3`. Состояние можно увидеть после обновления страницы или командой `python -B recruiter_scout.py --db data/demo.sqlite3 list`.
+Попросите Codex открыть адрес, который напечатает `demo-serve`, и нажать **Connect** у тестового рекрутера. Страница использует только вымышленные контакты. Клик записывает `simulated` в отдельную базу `data/demo.sqlite3`. Состояние можно увидеть после обновления страницы или командой `python -B server_runner.py scout --db data/demo.sqlite3 list`.
 
-LinkedIn запрещает автоматическое добавление контактов через браузер. Официальный API для приглашений доступен одобренным партнёрам. В этой версии кнопка **Connect** работает только на тестовой странице. [Правила LinkedIn](https://www.linkedin.com/help/linkedin/answer/a1341387/prohibited-software-and-extensions) · [Invitations API](https://learn.microsoft.com/en-us/linkedin/shared/integrations/communications/invitations)
+### Режим сбора профилей рекрутеров
 
-## Подготовка Linux-сервера
-
-В `deploy/` лежат файлы `systemd` для запуска поиска при выключенном ПК. Приложение размещается в `/opt/recruiter-scout` и запускается от системного пользователя `recruiter-scout`. Его домашний каталог `/var/lib/recruiter-scout` хранит профиль поиска и SQLite. Таймер проверяет расписание ежедневно в 09:00 по времени Бухареста. Приложение проверяет интервал между непустыми подборками в том же часовом поясе.
-
-Поместите заполненный профиль в `/var/lib/recruiter-scout/profile.local.md` с правами чтения для пользователя сервиса. API-ключ хранится в `/etc/recruiter-scout/deepseek-api-key` с владельцем `root` и правами `0600`. Systemd передаёт его процессу как защищённый файл. Для запуска поиска через DeepSeek достаточно этого ключа. [Учётные данные systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
-
-```sh
-systemctl start recruiter-scout.service
-journalctl -u recruiter-scout.service -n 30
-```
-
-Перед пробным запуском установите файлы сервиса и таймера из `deploy/` в `/etc/systemd/system/` и выполните `systemctl daemon-reload`. Таймер можно включить после успешного пробного поиска.
-
-```sh
-systemctl enable --now recruiter-scout.timer
-systemctl list-timers recruiter-scout.timer
-```
-
-## Режим сбора профилей рекрутеров
-
-`run --mode profiles` ищет не вакансии, а самих рекрутеров: до 72 запросов `site:linkedin.com/in` по целевым регионам профиля, затем модель отбирает из найденных профилей до 30 человек и разбирает имя, работодателя, должность и локацию. В SQLite попадает до 30 профилей за запуск.
+`scout run --mode profiles` ищет не вакансии, а самих рекрутеров: до 72 запросов `site:linkedin.com/in` по целевым регионам профиля, затем модель отбирает из найденных профилей до 30 человек и разбирает имя, работодателя, должность и локацию. В SQLite попадает до 30 профилей за запуск.
 
 Подтверждением здесь служит публичный профиль самого рекрутера, а не отдельная вакансия. Поэтому в подборке бывают рекрутеры широкого IT-профиля, а не только те, кто прямо сейчас закрывает .NET-вакансию. Строгая проверка «имя рекрутера + отдельное подтверждение найма» остаётся в режиме по умолчанию: `--mode brief`.
 
-На Linux сервис запускается с `--mode profiles`. Таймер срабатывает ежедневно в 09:00 по Бухаресту, интервал между непустыми подборками — два календарных дня.
+На сервере `server-runner-scout.service` запускается с `--mode profiles`. Таймер срабатывает ежедневно в 09:00 по Бухаресту, интервал между непустыми подборками — два календарных дня.
 
-## Кому не пишем
+### Кому не пишем
 
-Рекрутеры этих компаний не попадают в подборку вовсе: Avenga, EPAM, 3Shape, Nucleus, Team International. Проверка идёт по тексту карточки, без учёта регистра и пробелов, поэтому `EPAM Anywhere`, `TeamInternational` и `Avenga IT Professions` тоже отсекаются. Список лежит в `EXCLUDED_COMPANIES` в `scout_linkedin.py`.
+Рекрутеры компаний из списка исключений не попадают в подборку вовсе. Проверка идёт по тексту карточки, без учёта регистра и пробелов, поэтому варианты названия вроде `EPAM Anywhere` тоже отсекаются. На сервере список лежит в `/etc/server-runner/scout/exclusions.txt`, по строке на компанию; путь можно переопределить переменной `SERVER_RUNNER_SCOUT_EXCLUSIONS`.
 
-## Приоритет рекрутеров
+Так же настраиваются без правки кода:
+
+| Файл в `/etc/server-runner/scout/` | Переменная | Что задаёт |
+|---|---|---|
+| `exclusions.txt` | `SERVER_RUNNER_SCOUT_EXCLUSIONS` | компании, рекрутерам которых не пишем |
+| `queries.txt` | `SERVER_RUNNER_SCOUT_QUERIES` | поисковые запросы People Search |
+| `stack.txt` | `SERVER_RUNNER_SCOUT_STACK` | ключевые слова стека и их вес |
+| `notes.txt` | `SERVER_RUNNER_SCOUT_NOTES` | тексты заметок к приглашениям |
+
+Без файла используются значения по умолчанию из `runner/scout/scout_linkedin.py`. `SERVER_RUNNER_SCOUT_DEBUG=1` включает отладочный вывод поиска.
+
+### Приоритет рекрутеров
 
 Приглашения уходят не в порядке выдачи LinkedIn, а по четырём уровням из профиля:
 
@@ -77,26 +99,95 @@ systemctl list-timers recruiter-scout.timer
 
 Локация и заголовок берутся из карточки поиска. Украинец за границей определяется по слову Ukraine или Ukrainian в заголовке либо по украинскому имени. Совпадение стека считается по ключевым словам резюме: .NET, C#, ASP.NET, Azure, Angular, React, TypeScript, DevOps, AI, LLM, RAG, OpenAI, Python, Kubernetes, Terraform, microservices. Внутри уровня выше те, у кого совпадение по стеку сильнее.
 
-Поиск идёт по одиннадцати запросам (пять украинских, четыре для украинцев за границей, Филиппины, США) и двум страницам выдачи на запрос, поэтому в подборку обычно попадает около тридцати кандидатов.
+### Приглашения из залогиненного браузера
 
-## Приглашения из залогиненного браузера
+`scout invite --limit 30` не использует API поиска: он открывает People Search в браузере на сервере (`scout-browser.service`, профиль `chrome-scout`), ищет рекрутеров по запросам из брифа, оставляет 2-й и 3-й круг и нажимает **Connect**. Приглашения уходят по одному со случайной паузой: 60–160 секунд в 70% случаев, 160–320 в 20%, 320–600 в 10%; между поисковыми запросами 20–70 секунд. За запуск не больше 30, отправленные профили пишутся в `invites.sqlite3` рядом с основной базой.
 
-`invite --limit 30` не использует API поиска: он открывает People Search в браузере на сервере (`scout-browser.service`, профиль `chrome-scout`), ищет рекрутеров по запросам из брифа, оставляет 2-й и 3-й круг и нажимает **Connect**. Приглашения уходят по одному со случайной паузой: 60–160 секунд в 70% случаев, 160–320 в 20%, 320–600 в 10%; между поисковыми запросами 20–70 секунд. За запуск не больше 30, отправленные профили пишутся в `invites.sqlite3` рядом с основной базой.
-
-Расписание тоже случайное. Таймер срабатывает ежедневно в 09:00 по Бухаресту со случайной задержкой до десяти часов, поэтому прогон попадает в случайное время между 09:00 и 19:00. Приложение само решает, пора ли начинать: между двумя непустыми прогонами выдерживается два календарных дня, а в промежуточный день запуск завершается сразу со статусом `not_due`. Ручной запуск в обход расписания: `--force`.
+Расписание тоже случайное. Таймер `server-runner-invite.timer` срабатывает ежедневно в 09:00 по Бухаресту со случайной задержкой до десяти часов, поэтому прогон попадает в случайное время между 09:00 и 19:00. Приложение само решает, пора ли начинать: между двумя непустыми прогонами выдерживается два календарных дня, а в промежуточный день запуск завершается сразу со статусом `not_due`. Ручной запуск в обход расписания: `--force`.
 
 Что важно знать перед включением таймера:
 
-- LinkedIn запрещает автоматические приглашения. Аккаунт может получить ограничение или блокировку, и это единственный реальный риск всей схемы.
+- LinkedIn запрещает автоматические приглашения. Аккаунт может получить ограничение или блокировку, и это единственный реальный риск всей схемы. [Правила LinkedIn](https://www.linkedin.com/help/linkedin/answer/a1341387/prohibited-software-and-extensions)
 - Кнопка **Connect** в результатах поиска открывает окно приглашения. Заметку получают только те, у кого в карточке видно, что человек нанимает под этот стек: рядом со словами hiring, looking for, vacancy стоят .NET, C#, Azure, Angular, AI или RAG. Остальным уходит приглашение без текста, чтобы не рассылать одно и то же всем подряд.
-- Тексты разные: под .NET, Azure и AI-стек лежат свои варианты в `NOTES` в `scout_linkedin.py`, вариант выбирается случайно, имя подставляется в начало. Отправленный текст сохраняется в колонке `note` таблицы `invites`.
+- Тексты разные: под .NET, Azure и AI-стек лежат свои варианты, вариант выбирается случайно, имя подставляется в начало. Отправленный текст сохраняется в колонке `note` таблицы `invites`.
 - Отправленное приглашение нельзя отредактировать, но можно отозвать: My Network → Manage invitations → Sent → Withdraw.
 
+## post: технические посты в LinkedIn
+
+1. **Тема** — `/etc/server-runner/topics.txt`, по строке на пост: `формат | тема | фраза для поиска картинки`. Уже опубликованные темы пропускаются; формат выбирается с перевесом в пользу тех, что собирали реакции и комментарии.
+2. **Текст** — DeepSeek (450–850 символов, по-английски) со стилем из `/etc/server-runner/style.md`, недавними и лучшими постами и выученной заметкой о том, что работает.
+3. **Картинка** — ищется на Wikimedia Commons и Openverse, скачивается и пережимается в JPEG. Каждого кандидата проверяет vision-модель на соответствие теме; сгенерированные картинки не используются. Для CC BY / CC BY-SA в alt-текст картинки добавляется атрибуция.
+4. **Публикация** — залогиненный Chrome через `/sharing/compose`: текст, картинка, `Post`.
+5. **Метрики** — по странице активности находится URL поста, реакции, комментарии и репосты сохраняются с отметкой времени, а сводка того, что работает, возвращается в шаг 2.
+
+| Путь на сервере | Назначение |
+|---|---|
+| `/etc/server-runner/topics.txt` | очередь тем |
+| `/etc/server-runner/style.md` | голос и правила |
+| `/etc/server-runner/deepseek-api-key` | ключ API, только для root, передаётся как credential systemd |
+| `/var/lib/server-runner/posts.sqlite3` | посты, метрики, выводы, неудачные темы |
+| `/var/lib/server-runner/images/`, `drafts/` | скачанные картинки и скриншоты пробных запусков |
+
+Переменные `POSTER_CONFIG` и `POSTER_DATA` переопределяют эти каталоги.
+
 ```sh
-systemctl start recruiter-scout-invite.service
-journalctl -u recruiter-scout-invite.service -n 30
-systemctl enable --now recruiter-scout-invite.timer
+systemctl start server-runner-post.service                       # опубликовать сейчас
+systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key \
+    /usr/bin/python3 -B /opt/server-runner/server_runner.py post publish --dry-run
+runuser -u server-runner -- python3 -B /opt/server-runner/server_runner.py post status
+journalctl -u server-runner-post.service -n 50 --no-pager
 ```
+
+- Wikimedia жёстко ограничивает частоту запросов: поиск картинок идёт примерно раз в 3 секунды и отступает при HTTP 429. Прогон занимает 3–8 минут.
+- Если подходящей картинки для темы нет, тема откладывается на 14 дней и пробуется следующая (до трёх за прогон). Пост без картинки не публикуется.
+- Заметка о закономерностях появляется после трёх опубликованных постов с метриками.
+
+## Сервер
+
+Код лежит в `/opt/server-runner` (владелец root), все задачи работают от системного пользователя `server-runner`, браузер — от `scout-browser`.
+
+| Таймер | Когда | Что |
+|---|---|---|
+| `server-runner-scout.timer` | ежедневно 09:00 Europe/Bucharest | новая подборка рекрутеров, если пора |
+| `server-runner-invite.timer` | ежедневно 09:00 Europe/Bucharest + до 10 ч | приглашения, если пора |
+| `server-runner-post.timer` | пн, вт, чт 12:00 Europe/Kyiv | один пост |
+| `server-runner-metrics.timer` | ежедневно 19:00 Europe/Kyiv | метрики и пересборка выводов |
+
+Данные scout лежат в `/var/lib/server-runner/scout/` (каталог `0700`): `profile.local.md`, `scout.sqlite3`, `invites.sqlite3`. Ключ DeepSeek у задач общий: `/etc/server-runner/deepseek-api-key` с владельцем root и правами `0600`; systemd передаёт его процессу как защищённый файл. [Учётные данные systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
+
+Установка или обновление кода:
+
+```sh
+install -d /opt/server-runner
+cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/
+install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
+systemctl list-timers 'server-runner-*'
+```
+
+```sh
+systemctl start server-runner-scout.service
+journalctl -u server-runner-scout.service -n 30
+systemctl start server-runner-invite.service
+journalctl -u server-runner-invite.service -n 30
+```
+
+## Migration
+
+Раньше поиск рекрутеров стоял отдельно: код в `/opt/recruiter-scout`, пользователь `recruiter-scout`, данные в `/var/lib/recruiter-scout`, конфиги и ключ в `/etc/recruiter-scout`, переменные `RECRUITER_SCOUT_*`, юниты `recruiter-scout.*` и `recruiter-scout-invite.*`. Постер лежал плоскими файлами в `/opt/server-runner`.
+
+`deploy/migrate-from-recruiter-scout.sh` переводит такой сервер на новую схему за один запуск от root из распакованной копии репозитория:
+
+1. останавливает все таймеры LinkedIn и отказывается продолжать, если какая-то задача сейчас выполняется;
+2. делает архив кода, данных, конфигов и юнитов в `/root/server-runner-migration-<время>/`;
+3. выключает и убирает старые юниты `recruiter-scout*` до установки новых;
+4. ставит новый код в `/opt/server-runner` (старый остаётся в `/opt/server-runner.old-<время>`);
+5. копирует базы и профиль в `/var/lib/server-runner/scout/`, а `exclusions.txt`, `queries.txt`, `stack.txt`, `notes.txt` — в `/etc/server-runner/scout/`;
+6. ставит юниты, проверяет `scout list` и `post status` от `server-runner`, включает новые таймеры;
+7. проверяет, что на каждую задачу активен ровно один таймер.
+
+Расписание приглашений хранится в `invites.sqlite3`, поэтому после переноса интервал в два дня продолжается с последнего прогона. Старые папки и пользователь `recruiter-scout` скрипт не удаляет. Откат: вернуть юниты из `units/` в архиве, восстановить `/opt/server-runner` из архива и включить старые таймеры — скрипт печатает эти команды при ошибке.
 
 ## Тесты
 

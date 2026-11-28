@@ -7,8 +7,8 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from scout_codex import candidates_from_codex
-from scout_store import ScoutStore, canonical_profile, parse_candidates
+from runner.scout.scout_codex import candidates_from_codex
+from runner.scout.scout_store import ScoutStore, canonical_profile, parse_candidates
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,7 +168,7 @@ class StoreTests(unittest.TestCase):
 
     def test_cli_fixture_works_without_codex_or_credentials(self):
         result = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "recruiter_scout.py"), "--db", str(self.database),
+            [sys.executable, "-B", str(ROOT / "server_runner.py"), "scout", "--db", str(self.database),
              "demo-seed"], capture_output=True, text=True, check=True, cwd=ROOT,
         )
         self.assertEqual(json.loads(result.stdout)["added"], 30)

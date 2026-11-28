@@ -1,0 +1,18 @@
+[Unit]
+Description=Virtual desktop with Chrome for browser work
+After=network-online.target
+
+[Service]
+User=scout-browser
+Group=scout-browser
+RuntimeDirectory=scout-browser
+RuntimeDirectoryMode=0700
+UMask=0077
+MemoryMax=5368709120
+Environment=HOME=/var/lib/scout-browser
+Environment=XDG_RUNTIME_DIR=/run/scout-browser
+ExecStart=/usr/bin/dbus-run-session -- /bin/bash /opt/scout-browser/desktop-session.sh
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

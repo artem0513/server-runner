@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scout_linkedin import candidate_from_card, excluded_companies, is_excluded_company  # noqa: E402
+from runner.scout.scout_linkedin import candidate_from_card, excluded_companies, is_excluded_company  # noqa: E402
 
 
 def card(name, headline, location, summary=""):
@@ -18,14 +18,14 @@ class ExclusionFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name) / "exclusions.txt"
-        self.previous = os.environ.get("RECRUITER_SCOUT_EXCLUSIONS")
-        os.environ["RECRUITER_SCOUT_EXCLUSIONS"] = str(self.path)
+        self.previous = os.environ.get("SERVER_RUNNER_SCOUT_EXCLUSIONS")
+        os.environ["SERVER_RUNNER_SCOUT_EXCLUSIONS"] = str(self.path)
 
     def tearDown(self):
         if self.previous is None:
-            os.environ.pop("RECRUITER_SCOUT_EXCLUSIONS", None)
+            os.environ.pop("SERVER_RUNNER_SCOUT_EXCLUSIONS", None)
         else:
-            os.environ["RECRUITER_SCOUT_EXCLUSIONS"] = self.previous
+            os.environ["SERVER_RUNNER_SCOUT_EXCLUSIONS"] = self.previous
         self.directory.cleanup()
 
     def test_missing_file_falls_back_to_the_builtin_empty_list(self):

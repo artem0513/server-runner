@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily LinkedIn post metrics refresh
+
+[Timer]
+OnCalendar=*-*-* 19:00:00 Europe/Kyiv
+Persistent=true
+AccuracySec=1min
+Unit=server-runner-metrics.service
+
+[Install]
+WantedBy=timers.target

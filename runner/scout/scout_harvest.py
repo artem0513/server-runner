@@ -5,7 +5,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from scout_deepseek import (
+from runner.scout.scout_deepseek import (
     CHAT_ENDPOINT,
     MAX_QUERY_LENGTH,
     SEARCH_ENDPOINT,
@@ -15,7 +15,7 @@ from scout_deepseek import (
     read_api_key,
     request_json,
 )
-from scout_store import BATCH_LIMIT, Candidate, canonical_profile
+from runner.scout.scout_store import BATCH_LIMIT, Candidate, canonical_profile
 
 
 STACK_TERMS = (".NET", "C#", "ASP.NET", "Angular", "React", "TypeScript", "Azure", "Python", "AI", "LLM")
@@ -47,8 +47,8 @@ MAX_HARVEST_QUERIES = 72
 
 
 def debug(message: str) -> None:
-    if os.environ.get("RECRUITER_SCOUT_DEBUG"):
-        print(f"RecruiterScout: {message}", file=sys.stderr)
+    if os.environ.get("SERVER_RUNNER_SCOUT_DEBUG"):
+        print(f"server-runner scout: {message}", file=sys.stderr)
 
 
 def stacks(profile: str) -> list[str]:

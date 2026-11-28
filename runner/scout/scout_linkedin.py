@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-import scout_browser
+from runner.scout import scout_browser
 
 SEARCH_URL = (
     "https://www.linkedin.com/search/results/people/?keywords={keywords}"
@@ -70,7 +70,10 @@ NOTES = {
 }
 
 
-# Empty by default: the real list lives in /etc/recruiter-scout/exclusions.txt.
+# Server config of the scout feature; each file can be pointed elsewhere by its own variable.
+CONFIG_DIR = Path("/etc/server-runner/scout")
+
+# Empty by default: the real list lives in CONFIG_DIR / "exclusions.txt".
 EXCLUDED_COMPANIES: tuple[str, ...] = ()
 
 RECRUITER_WORDS = re.compile(
@@ -324,7 +327,7 @@ def parse_card(text: str) -> dict:
 
 def stack_terms() -> dict[str, int]:
     """Stack keywords and weights; a config file replaces the built-in set."""
-    custom = config_lines("RECRUITER_SCOUT_STACK", "/etc/recruiter-scout/stack.txt")
+    custom = config_lines("SERVER_RUNNER_SCOUT_STACK", CONFIG_DIR / "stack.txt")
     if not custom:
         return dict(STACK_TERMS)
     terms: dict[str, int] = {}
@@ -368,7 +371,7 @@ def note_focus(text: str) -> str:
     return "generic"
 
 
-def config_lines(env_name: str, default_path: str) -> list[str] | None:
+def config_lines(env_name: str, default_path: Path) -> list[str] | None:
     """Read a config file when it exists, so a fresh install can be tuned without code changes."""
     path = Path(os.environ.get(env_name, default_path))
     try:
@@ -380,7 +383,7 @@ def config_lines(env_name: str, default_path: str) -> list[str] | None:
 
 
 def note_variants(focus: str) -> tuple[str, ...]:
-    custom = config_lines("RECRUITER_SCOUT_NOTES", "/etc/recruiter-scout/notes.txt")
+    custom = config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
     if custom:
         return tuple(custom)
     return NOTES.get(focus) or NOTES["generic"]
@@ -397,7 +400,7 @@ def build_note(person: dict, template: str = "", rng: random.Random | None = Non
 
 def excluded_companies() -> tuple[str, ...]:
     """Companies to never write to: the config file wins when it exists."""
-    path = Path(os.environ.get("RECRUITER_SCOUT_EXCLUSIONS", "/etc/recruiter-scout/exclusions.txt"))
+    path = Path(os.environ.get("SERVER_RUNNER_SCOUT_EXCLUSIONS", CONFIG_DIR / "exclusions.txt"))
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -452,7 +455,7 @@ QUERY_PLAN = (
 
 
 def search_queries(profile: str = "", limit: int = 14) -> list[str]:
-    custom = config_lines("RECRUITER_SCOUT_QUERIES", "/etc/recruiter-scout/queries.txt")
+    custom = config_lines("SERVER_RUNNER_SCOUT_QUERIES", CONFIG_DIR / "queries.txt")
     if custom:
         return custom[:limit]
     queries = [query for group in QUERY_PLAN for query in group]

@@ -1,0 +1,18 @@
+[Unit]
+Description=Publish one technical post to LinkedIn
+After=network-online.target scout-browser.service
+Wants=network-online.target scout-browser.service
+
+[Service]
+Type=oneshot
+User=server-runner
+Group=server-runner
+WorkingDirectory=/opt/server-runner
+Environment=HOME=/var/lib/server-runner
+Environment=PYTHONUNBUFFERED=1
+LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+ExecStartPre=+/usr/bin/systemctl start scout-browser.service
+ExecStartPre=/usr/bin/python3 -B /opt/server-runner/server_runner.py tidy-tabs
+ExecStart=/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py post publish
+TimeoutStartSec=2400
+UMask=0022

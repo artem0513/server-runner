@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scout_linkedin import (  # noqa: E402
+from runner.scout.scout_linkedin import (  # noqa: E402
     EXCLUDED_COMPANIES, candidate_from_card, excluded_companies, is_excluded_company,
 )
 
@@ -21,14 +21,14 @@ def card(name, headline, location, summary=""):
 class ExcludedCompanyTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.previous = os.environ.get("RECRUITER_SCOUT_EXCLUSIONS")
-        os.environ["RECRUITER_SCOUT_EXCLUSIONS"] = str(Path(self.directory.name) / "missing.txt")
+        self.previous = os.environ.get("SERVER_RUNNER_SCOUT_EXCLUSIONS")
+        os.environ["SERVER_RUNNER_SCOUT_EXCLUSIONS"] = str(Path(self.directory.name) / "missing.txt")
 
     def tearDown(self):
         if self.previous is None:
-            os.environ.pop("RECRUITER_SCOUT_EXCLUSIONS", None)
+            os.environ.pop("SERVER_RUNNER_SCOUT_EXCLUSIONS", None)
         else:
-            os.environ["RECRUITER_SCOUT_EXCLUSIONS"] = self.previous
+            os.environ["SERVER_RUNNER_SCOUT_EXCLUSIONS"] = self.previous
         self.directory.cleanup()
 
     def test_each_listed_company_is_detected(self):

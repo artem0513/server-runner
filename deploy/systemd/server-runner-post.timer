@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish technical posts on Monday, Tuesday and Thursday at 12:00 Kyiv
+
+[Timer]
+OnCalendar=Mon,Tue,Thu *-*-* 12:00:00 Europe/Kyiv
+Persistent=true
+AccuracySec=1min
+Unit=server-runner-post.service
+
+[Install]
+WantedBy=timers.target

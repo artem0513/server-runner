@@ -4,22 +4,23 @@ import sqlite3
 from datetime import date
 from pathlib import Path
 
-from scout_codex import discover as discover_with_codex
-from scout_deepseek import discover as discover_with_deepseek
-from scout_demo import demo_candidates, serve_demo
-from scout_harvest import discover as discover_profiles
-from scout_linkedin import InviteStore, run as run_invites
-from scout_store import ScoutStore
+from runner.scout.scout_codex import discover as discover_with_codex
+from runner.scout.scout_deepseek import discover as discover_with_deepseek
+from runner.scout.scout_demo import demo_candidates, serve_demo
+from runner.scout.scout_harvest import discover as discover_profiles
+from runner.scout.scout_linkedin import InviteStore, run as run_invites
+from runner.scout.scout_store import ScoutStore
 
 
-ROOT = Path(__file__).resolve().parent
+# Repository root: local runs keep their data next to the checkout, as before the move.
+ROOT = Path(__file__).resolve().parents[2]
 LIVE_DB = ROOT / "data" / "scout.sqlite3"
 DEMO_DB = ROOT / "data" / "demo.sqlite3"
 DEFAULT_DEMO_PORT = 8765
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Find and cache relevant recruiters from public sources.")
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="server_runner.py scout", description="Find and cache relevant recruiters from public sources.")
     parser.add_argument("--db", type=Path, help="Use a specified SQLite file")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Search for recruiters and save a new shortlist when due")
@@ -40,7 +41,7 @@ def main():
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
     browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
     browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     today = date.today()
     try:
         if args.command == "invite":
@@ -91,7 +92,7 @@ def main():
     except KeyboardInterrupt:
         return
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-        parser.exit(1, f"RecruiterScout: {error}\n")
+        parser.exit(1, f"server-runner scout: {error}\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,254 @@
+"""LinkedIn technical posting pipeline: topic -> text -> found image -> publish -> metrics.
+
+Usage:
+  poster.py publish [--dry-run] [--topic TEXT] [--format NAME]
+  poster.py metrics
+  poster.py insights
+  poster.py status
+"""
+
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+from runner.browser import cdp
+from runner.poster import content
+from runner.poster import images
+from runner.browser import linkedin_ui
+from runner.poster.store import Store, engagement
+
+CONFIG_DIR = Path(os.environ.get("POSTER_CONFIG", "/etc/server-runner"))
+DATA_DIR = Path(os.environ.get("POSTER_DATA", "/var/lib/server-runner"))
+STYLE_FILE = CONFIG_DIR / "style.md"
+TOPICS_FILE = CONFIG_DIR / "topics.txt"
+KEY_FILE = CONFIG_DIR / "deepseek-api-key"
+DB_FILE = DATA_DIR / "posts.sqlite3"
+IMAGE_DIR = DATA_DIR / "images"
+DRAFT_DIR = DATA_DIR / "drafts"
+
+
+def log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def key_file() -> Path | None:
+    """systemd hands the key over as a credential; fall back to the config file."""
+    credential_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if credential_dir:
+        candidate = Path(credential_dir) / "deepseek-api-key"
+        if candidate.exists():
+            return candidate
+    return KEY_FILE if KEY_FILE.exists() else None
+
+
+def load_style() -> str:
+    try:
+        return STYLE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def load_topics() -> list[tuple[str, str, str]]:
+    """Lines look like: format | topic | image query. The query is optional."""
+    try:
+        raw = TOPICS_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        raise SystemExit(f"topic file is missing: {TOPICS_FILE}")
+    topics = []
+    for line in raw:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        fmt = parts[0] if parts else "mini_lesson"
+        topic = parts[1] if len(parts) > 1 else parts[0]
+        image_query = parts[2] if len(parts) > 2 else ""
+        if fmt not in content.FORMATS:
+            fmt, topic = "mini_lesson", line
+        topics.append((fmt, topic, image_query))
+    if not topics:
+        raise SystemExit("topic file has no entries")
+    return topics
+
+
+def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None, forced_format: str | None):
+    recent = store.recent(30)
+    used = {post["topic"].casefold() for post in recent} | store.recent_topic_failures()
+    ranked = store.ranked(20)
+    format_scores: dict[str, list[int]] = {}
+    for post in ranked:
+        format_scores.setdefault(post["format"], []).append(post["score"])
+    averages = {fmt: (sum(vals) / len(vals)) for fmt, vals in format_scores.items()}
+
+    pool = [item for item in topics if item[1].casefold() not in used]
+    if forced:
+        matches = [item for item in pool if forced.casefold() in item[1].casefold()]
+        if not matches:
+            matches = [(forced_format or "mini_lesson", forced, "")]
+        pool = matches
+    if not pool:
+        pool = topics
+    if forced_format:
+        pool = [item for item in pool if item[0] == forced_format] or pool
+
+    weights = []
+    for fmt, _, _ in pool:
+        weights.append(1.0 + min(averages.get(fmt, 0.0), 40.0) / 10.0)
+    return random.choices(pool, weights=weights, k=1)[0]
+
+
+def publish(args) -> None:
+    store = Store(DB_FILE)
+    api_key = content.read_api_key(key_file())
+    style = load_style()
+    topics = load_topics()
+    recent = store.recent(10)
+    top = store.ranked(3)
+    insight = store.latest_insight()
+
+    draft = picked = None
+    for attempt in range(3):
+        fmt, topic, image_query = choose_topic(store, topics, args.topic if attempt == 0 else None, args.format)
+        log(f"[{attempt + 1}/3] topic: {topic} [{fmt}]")
+        candidate = content.generate(api_key, style, topic, fmt, recent, top, insight)
+        log(f"text: {len(candidate['text'])} chars, image queries: {candidate['image_queries']}")
+
+        def vision(path, subject, _draft=candidate, _topic=topic):
+            return content.vision_check(api_key, path, f"{_draft.get('topic_title') or _topic}. {subject}")
+
+        queries = ([image_query] if image_query else []) + candidate["image_queries"]
+        try:
+            found = images.find_image(candidate.get("topic_title") or topic, queries, IMAGE_DIR, vision)
+        except images.ImageError as error:
+            log(f"no usable image: {error}")
+            store.record_topic_failure(topic)
+            continue
+        draft, picked = candidate, found
+        break
+    if not draft or not picked:
+        raise SystemExit("could not pair any topic with a real image")
+
+    log(f"image: {picked['title']} ({picked['source']}, {picked['license']}) match={picked.get('relevance')}")
+
+    text = draft["text"].strip()
+    alt = image_alt_text(picked)
+
+    post = {
+        "topic": draft["topic"].split(" | ")[0].strip(), "format": draft["format"], "text": text,
+        "image_path": picked["path"], "image_title": picked["title"],
+        "image_page": picked.get("page_url", ""), "image_credit": picked.get("credit", ""),
+        "image_license": picked.get("license", ""),
+    }
+    post_id = store.save_draft(post)
+
+    session = cdp.attach()
+    try:
+        if args.dry_run:
+            linkedin_ui.prepare(session, text, picked["path"], alt)
+            DRAFT_DIR.mkdir(parents=True, exist_ok=True)
+            shot = DRAFT_DIR / f"draft-{int(time.time())}.png"
+            session.screenshot(str(shot))
+            session.navigate("https://www.linkedin.com/feed/")
+            print(json.dumps({"status": "dry_run", "post_id": post_id, "screenshot": str(shot),
+                              "text": text, "image": picked["title"], "alt": alt,
+                              "image_page": picked.get("page_url", "")}, ensure_ascii=False, indent=2))
+            return
+        linkedin_ui.publish(session, text, picked["path"], alt)
+        url = linkedin_ui.latest_post_url(session, draft["text"])
+        store.mark_published(post_id, url)
+        print(json.dumps({"status": "published", "post_id": post_id, "url": url,
+                          "text": text, "image": picked["title"]}, ensure_ascii=False, indent=2))
+    except Exception:
+        store.mark_failed(post_id)
+        raise
+    finally:
+        session.close()
+
+
+def metrics(args) -> None:
+    store = Store(DB_FILE)
+    session = cdp.attach()
+    updated = []
+    try:
+        for post in store.posts_to_measure(args.days):
+            if not post.get("linkedin_url"):
+                continue
+            try:
+                data = linkedin_ui.read_metrics(session, post["linkedin_url"])
+            except Exception as error:  # noqa: BLE001 - one bad page must not stop the batch
+                log(f"metrics failed for post {post['id']}: {error}")
+                continue
+            store.add_metrics(post["id"], data["reactions"], data["comments"], data["reposts"])
+            updated.append({"post_id": post["id"], **data})
+    finally:
+        session.close()
+    print(json.dumps({"status": "ok", "measured": updated}, ensure_ascii=False, indent=2))
+
+
+def insights(args) -> None:
+    store = Store(DB_FILE)
+    api_key = content.read_api_key(key_file())
+    ranked = store.ranked(12)
+    if len(ranked) < 3:
+        print(json.dumps({"status": "skipped", "reason": "not enough measured posts"}, ensure_ascii=False))
+        return
+    note = content.learn(api_key, ranked)
+    store.set_insight(note)
+    print(json.dumps({"status": "ok", "insight": note}, ensure_ascii=False, indent=2))
+
+
+def status(args) -> None:
+    store = Store(DB_FILE)
+    rows = []
+    for post in store.recent(10):
+        metric = store.latest_metrics(post["id"])
+        rows.append({
+            "id": post["id"], "status": post["status"], "format": post["format"],
+            "topic": post["topic"], "published_at": post["published_at"],
+            "reactions": metric.get("reactions", 0), "comments": metric.get("comments", 0),
+            "url": post.get("linkedin_url"),
+        })
+    print(json.dumps({"stats": store.stats(), "posts": rows,
+                      "insight": store.latest_insight()}, ensure_ascii=False, indent=2))
+
+
+def image_alt_text(picked: dict) -> str:
+    """Alt text for the image. It carries the licence credit instead of the post body."""
+    title = re.sub(r"^File:", "", str(picked.get("title", ""))).strip()
+    title = re.sub(r"\.(jpe?g|png|webp|gif)$", "", title, flags=re.IGNORECASE).replace("_", " ")
+    description = (picked.get("relevance") or "").strip() or title
+    parts = [description]
+    if picked.get("credit"):
+        parts.append(picked["credit"])
+    elif picked.get("source"):
+        parts.append(f"Source: {picked['source']}")
+    return ". ".join(part.rstrip(".") for part in parts if part)[:900]
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="server_runner.py post", description="Technical LinkedIn posting pipeline")
+    commands = parser.add_subparsers(dest="command", required=True)
+    pub = commands.add_parser("publish", help="Write and publish one post")
+    pub.add_argument("--dry-run", action="store_true", help="fill the composer but do not publish")
+    pub.add_argument("--topic", help="force a topic (substring match)")
+    pub.add_argument("--format", choices=content.FORMATS, help="force a post format")
+    pub.set_defaults(func=publish)
+    met = commands.add_parser("metrics", help="Read reactions and comments for published posts")
+    met.add_argument("--days", type=int, default=21)
+    met.set_defaults(func=metrics)
+    ins = commands.add_parser("insights", help="Rebuild the learned pattern note")
+    ins.set_defaults(func=insights)
+    sta = commands.add_parser("status", help="Show the latest posts")
+    sta.set_defaults(func=status)
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from secrets import compare_digest, token_urlsafe
 from urllib.parse import parse_qs
 
-from scout_store import BATCH_LIMIT, Candidate, ScoutStore
+from runner.scout.scout_store import BATCH_LIMIT, Candidate, ScoutStore
 
 
 DEMO_PROFILE_ROOT = "https://www.linkedin.com/in/recruiter-scout-demo-"
@@ -51,7 +51,7 @@ def serve_demo(store: ScoutStore, port: int) -> None:
                 cards.append(f"<li><strong>{label}</strong>{action}</li>")
             body = ("""<!doctype html><html lang="en"><meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>RecruiterScout demo</title><style>
+              <title>server-runner scout demo</title><style>
               body { font: 16px system-ui; max-width: 42rem; margin: 3rem auto; padding: 0 1rem;
                      color: #18202c; background: #f5f7fa; }
               ul { padding: 0; } li { list-style: none; background: white; padding: .8rem 1rem;
@@ -60,7 +60,7 @@ def serve_demo(store: ScoutStore, port: int) -> None:
               button { color: white; background: #1d4787; border: 0;
                        padding: .45rem .85rem; border-radius: .25rem; cursor: pointer; }
               .done { color: #32523c; }
-              </style><h1>RecruiterScout demo</h1>
+              </style><h1>server-runner scout demo</h1>
               <p>Connect records a simulated invitation for a synthetic profile in the local database.</p>"""
                     + ("<ul>" + "".join(cards) + "</ul>" if cards else "<p>Run demo-seed to add test profiles.</p>")
                     + "</html>").encode("utf-8")

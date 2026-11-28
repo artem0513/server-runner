@@ -1,0 +1,180 @@
+"""SQLite storage for published posts, their metrics and the learned insights."""
+
+import json
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    format TEXT NOT NULL,
+    text TEXT NOT NULL,
+    image_path TEXT,
+    image_title TEXT,
+    image_page TEXT,
+    image_credit TEXT,
+    image_license TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',
+    linkedin_url TEXT,
+    published_at TEXT
+);
+CREATE TABLE IF NOT EXISTS metrics (
+    post_id INTEGER NOT NULL,
+    measured_at TEXT NOT NULL,
+    reactions INTEGER NOT NULL DEFAULT 0,
+    comments INTEGER NOT NULL DEFAULT 0,
+    reposts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (post_id, measured_at)
+);
+CREATE TABLE IF NOT EXISTS insights (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    note TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS topic_failures (
+    topic TEXT PRIMARY KEY,
+    tried_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS posts_status_idx ON posts(status, published_at);
+"""
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as database, database:
+            database.executescript(SCHEMA)
+
+    def connect(self) -> sqlite3.Connection:
+        database = sqlite3.connect(self.path, timeout=30)
+        database.row_factory = sqlite3.Row
+        return database
+
+    # --- posts ---------------------------------------------------------
+
+    def save_draft(self, post: dict) -> int:
+        with closing(self.connect()) as database, database:
+            cursor = database.execute(
+                """INSERT INTO posts (created_at, topic, format, text, image_path, image_title,
+                                      image_page, image_credit, image_license, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')""",
+                (now(), post["topic"], post["format"], post["text"], post.get("image_path"),
+                 post.get("image_title"), post.get("image_page"), post.get("image_credit"),
+                 post.get("image_license")),
+            )
+            return int(cursor.lastrowid)
+
+    def mark_published(self, post_id: int, url: str) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute(
+                "UPDATE posts SET status = 'published', linkedin_url = ?, published_at = ? WHERE id = ?",
+                (url, now(), post_id),
+            )
+
+    def mark_failed(self, post_id: int) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE posts SET status = 'failed' WHERE id = ?", (post_id,))
+
+    def recent(self, limit: int = 10) -> list[dict]:
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                "SELECT * FROM posts ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def published(self, limit: int = 30) -> list[dict]:
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                "SELECT * FROM posts WHERE status = 'published' ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def posts_to_measure(self, max_age_days: int = 21) -> list[dict]:
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                """SELECT * FROM posts
+                   WHERE status = 'published'
+                     AND published_at > datetime('now', ?)
+                   ORDER BY id DESC""",
+                (f"-{max_age_days} days",),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # --- metrics -------------------------------------------------------
+
+    def add_metrics(self, post_id: int, reactions: int, comments: int, reposts: int) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute(
+                "INSERT OR REPLACE INTO metrics (post_id, measured_at, reactions, comments, reposts) VALUES (?, ?, ?, ?, ?)",
+                (post_id, now(), reactions, comments, reposts),
+            )
+
+    def latest_metrics(self, post_id: int) -> dict:
+        with closing(self.connect()) as database:
+            row = database.execute(
+                "SELECT * FROM metrics WHERE post_id = ? ORDER BY measured_at DESC LIMIT 1", (post_id,)
+            ).fetchone()
+        return dict(row) if row else {"reactions": 0, "comments": 0, "reposts": 0}
+
+    def ranked(self, limit: int = 10) -> list[dict]:
+        """Published posts with their latest metrics, best engagement first."""
+        scored = []
+        for post in self.published(limit=200):
+            metric = self.latest_metrics(post["id"])
+            post["metrics"] = metric
+            post["score"] = engagement(metric)
+            scored.append(post)
+        scored.sort(key=lambda item: (item["score"], item["id"]), reverse=True)
+        return scored[:limit]
+
+    # --- insights ------------------------------------------------------
+
+    def set_insight(self, note: str) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute("INSERT INTO insights (created_at, note) VALUES (?, ?)", (now(), note))
+
+    def latest_insight(self) -> str:
+        with closing(self.connect()) as database:
+            row = database.execute("SELECT note FROM insights ORDER BY id DESC LIMIT 1").fetchone()
+        return row["note"] if row else ""
+
+    def stats(self) -> dict:
+        with closing(self.connect()) as database:
+            total = database.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+            published = database.execute("SELECT COUNT(*) FROM posts WHERE status='published'").fetchone()[0]
+        return {"total": total, "published": published}
+
+    # --- topics that could not be paired with a real image --------------
+
+    def record_topic_failure(self, topic: str) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute(
+                "INSERT INTO topic_failures (topic, tried_at) VALUES (?, ?) "
+                "ON CONFLICT(topic) DO UPDATE SET tried_at = excluded.tried_at",
+                (topic, now()),
+            )
+
+    def recent_topic_failures(self, days: int = 14) -> set[str]:
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                "SELECT topic FROM topic_failures WHERE tried_at > datetime('now', ?)", (f"-{days} days",)
+            ).fetchall()
+        return {row["topic"].casefold() for row in rows}
+
+
+def engagement(metric: dict) -> int:
+    """Comments are worth more than reactions: they cost the reader real effort."""
+    return int(metric.get("reactions", 0)) + 3 * int(metric.get("comments", 0)) + 2 * int(metric.get("reposts", 0))
+
+
+def dumps(value) -> str:
+    return json.dumps(value, ensure_ascii=False)

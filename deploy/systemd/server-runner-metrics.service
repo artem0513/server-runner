@@ -1,0 +1,16 @@
+[Unit]
+Description=Read LinkedIn post metrics and rebuild the learned pattern
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=server-runner
+Group=server-runner
+WorkingDirectory=/opt/server-runner
+Environment=HOME=/var/lib/server-runner
+Environment=PYTHONUNBUFFERED=1
+LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+ExecStart=/usr/bin/flock -w 900 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py post metrics
+ExecStart=/usr/bin/flock -w 900 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py post insights
+TimeoutStartSec=1800
+UMask=0022

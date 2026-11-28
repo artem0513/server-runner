@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urldefrag, urlsplit
 from urllib.request import Request, urlopen
 
-from scout_store import (
+from runner.scout.scout_store import (
     BATCH_LIMIT,
     CANDIDATE_FIELDS,
     LINKEDIN_PROFILE_PATH,
