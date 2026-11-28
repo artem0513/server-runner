@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -7,6 +9,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scout_linkedin import (  # noqa: E402
     candidate_from_card, country_of, parse_card, rank, stack_score, tier_of,
 )
+
+
+class IsolatedConfig(unittest.TestCase):
+    """Keep tests away from the host's /etc/recruiter-scout files."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.saved = {}
+        for name in ("RECRUITER_SCOUT_STACK", "RECRUITER_SCOUT_EXCLUSIONS"):
+            self.saved[name] = os.environ.get(name)
+            os.environ[name] = str(Path(self.directory.name) / "missing.txt")
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        self.directory.cleanup()
 
 CARD_UA = """София Дмитриева • 2nd
 
@@ -71,7 +92,7 @@ Connect
 Backend developer with Azure experience"""
 
 
-class ParseTests(unittest.TestCase):
+class ParseTests(IsolatedConfig):
     def test_parses_name_headline_and_location(self):
         parsed = parse_card(CARD_UA)
         self.assertEqual(parsed["name"], "София Дмитриева")
@@ -84,7 +105,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(country_of("Somewhere"), "")
 
 
-class TierTests(unittest.TestCase):
+class TierTests(IsolatedConfig):
     def test_location_tiers(self):
         self.assertEqual(tier_of("Kyiv, Ukraine", "IT recruiter", ""), 1)
         self.assertEqual(tier_of("Manila, Philippines", "IT recruiter", ""), 3)
@@ -115,7 +136,7 @@ class TierTests(unittest.TestCase):
         self.assertGreater(stack_score("angular react typescript"), 0)
 
 
-class RankTests(unittest.TestCase):
+class RankTests(IsolatedConfig):
     def test_ukraine_first_then_ukrainians_abroad_then_philippines_then_us(self):
         people = [
             {"name": "US", "tier": 4, "stack": 9},

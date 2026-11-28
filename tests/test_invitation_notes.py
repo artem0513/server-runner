@@ -1,5 +1,7 @@
+import os
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,7 +16,27 @@ def person(name="Olena Kovalenko", focus="dotnet"):
     return {"name": name, "focus": focus}
 
 
-class HiringSignalTests(unittest.TestCase):
+class IsolatedConfig(unittest.TestCase):
+    """Keep tests away from the host's /etc/recruiter-scout files."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.saved = {}
+        for name in ("RECRUITER_SCOUT_NOTES", "RECRUITER_SCOUT_STACK", "RECRUITER_SCOUT_QUERIES",
+                     "RECRUITER_SCOUT_EXCLUSIONS"):
+            self.saved[name] = os.environ.get(name)
+            os.environ[name] = str(Path(self.directory.name) / "missing.txt")
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        self.directory.cleanup()
+
+
+class HiringSignalTests(IsolatedConfig):
     def test_hiring_text_with_stack_counts(self):
         self.assertTrue(is_hiring_for_stack("Hiring .NET engineers for a remote team"))
         self.assertTrue(is_hiring_for_stack("IT Recruiter, looking for C# devs"))
@@ -31,7 +53,7 @@ class HiringSignalTests(unittest.TestCase):
         self.assertEqual(note_focus("hiring people"), "generic")
 
 
-class NoteTests(unittest.TestCase):
+class NoteTests(IsolatedConfig):
     def test_note_is_personal_and_within_the_limit(self):
         note = build_note(person("Olena Kovalenko"))
         self.assertTrue(note.startswith("Hi Olena") or note.startswith("Hello Olena"))
