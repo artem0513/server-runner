@@ -18,6 +18,10 @@ SEARCH_URL = (
     "https://www.linkedin.com/search/results/people/?keywords={keywords}"
     "&network=%5B%22S%22%2C%22O%22%5D&page={page}"
 )
+# LinkedIn opens the "add a note" dialog for a profile through this endpoint.
+# Going there directly makes an invitation independent of the search page that
+# the person was found on, which is what breaks when results are paginated.
+PRELOAD_URL = "https://www.linkedin.com/preload/search-custom-invite/?vanityName={vanity}"
 PAGES_PER_QUERY = 2
 RUN_INTERVAL = timedelta(days=2)
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
@@ -183,8 +187,14 @@ class InviteStore:
         return database
 
     def attempted(self) -> set[str]:
+        # Only a delivered invitation makes a person ineligible. Anything that
+        # failed (no dialog, limit, browser error) must be retried next run,
+        # otherwise a single bad run quietly burns the whole shortlist.
+        blocking = ("sent", "unconfirmed", "withdrawn")
+        marks = ", ".join("?" * len(blocking))
         with closing(self.connect()) as database:
-            return {row[0] for row in database.execute("SELECT profile_url FROM invites")}
+            return {row[0] for row in database.execute(
+                f"SELECT profile_url FROM invites WHERE outcome IN ({marks})", blocking)}
 
     def record(self, person: dict, outcome: str, note: str = "") -> None:
         with closing(self.connect()) as database, database:
@@ -471,11 +481,14 @@ def cards(session: scout_browser.Session) -> list[dict]:
     """) or []
 
 
-def invite_visible(session: scout_browser.Session, slug: str) -> bool:
-    return bool(session.evaluate("""
-        Array.from(document.querySelectorAll('a[aria-label^="Invite "]'))
-          .some(el => (el.getAttribute('href') || '').includes(encodeURIComponent(%s)))
-    """ % json.dumps(slug)))
+def open_invite_dialog(session: scout_browser.Session, slug: str) -> bool:
+    """Open the invitation dialog for one profile, wherever it was discovered."""
+    session.navigate(PRELOAD_URL.format(vanity=quote(slug, safe="")))
+    for _ in range(15):
+        time.sleep(1.0)
+        if session.deep_contains("Add a note to your invitation"):
+            return True
+    return False
 
 
 def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bool:
@@ -524,21 +537,7 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
 
 
 def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
-    if not invite_visible(session, slug):
-        return "not_visible"
-    clicked = session.click("""
-        Array.from(document.querySelectorAll('a[aria-label^="Invite "]'))
-          .find(el => (el.getAttribute('href') || '').includes(encodeURIComponent(%s)))
-    """ % json.dumps(slug))
-    if not clicked:
-        return "not_visible"
-    opened = False
-    for _ in range(10):
-        time.sleep(1.5)
-        if session.deep_contains("Add a note to your invitation"):
-            opened = True
-            break
-    if not opened:
+    if not open_invite_dialog(session, slug):
         if session.deep_contains("invitation limit"):
             return "limit_reached"
         return "no_dialog"
@@ -561,8 +560,6 @@ def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
         if not session.deep_contains("Add a note to your invitation"):
             break
     if session.deep_contains("Add a note to your invitation"):
-        return "unconfirmed"
-    if invite_visible(session, slug):
         return "unconfirmed"
     return "sent"
 
