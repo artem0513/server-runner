@@ -33,6 +33,8 @@ rollback_hint() {
     printf '  cp -a %s/units/. %s/ && systemctl daemon-reload\n' "$BACKUP_DIR" "$UNIT_DIR" >&2
     printf '  if %s.old-%s exists: rm -rf %s && mv %s.old-%s %s\n' "$APP_DIR" "$STAMP" "$APP_DIR" "$APP_DIR" "$STAMP" "$APP_DIR" >&2
     printf '  cp -a %s/desktop-session.sh %s\n' "$BACKUP_DIR" "$BROWSER_SCRIPT" >&2
+    printf '  mv %s %s.rolled-back-%s   # stale copy; the old install keeps using %s, a retry copies afresh\n' \
+        "$SCOUT_DATA" "$SCOUT_DATA" "$STAMP" "$OLD_DATA" >&2
     printf '  systemctl enable --now %s %s\n' "${OLD_TIMERS[*]}" "${POSTER_TIMERS[*]}" >&2
     printf 'Old data in %s was never changed; %s/server-runner-before.tgz holds everything else.\n' "$OLD_DATA" "$BACKUP_DIR" >&2
 }

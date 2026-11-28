@@ -280,6 +280,8 @@ class MigrationFunctionsTest(unittest.TestCase):
         self.assertLess(disable_new, enable_old)
         self.assertIn("/opt/server-runner.old-test", hint)
         self.assertIn("/root/backup/desktop-session.sh", hint)
+        self.assertIn("mv /var/lib/server-runner/scout /var/lib/server-runner/scout.rolled-back-test", hint)
+        self.assertLess(hint.index("scout.rolled-back-test"), enable_old)
 
     def test_the_scout_key_must_equal_the_shared_key(self):
         with tempfile.TemporaryDirectory() as directory:
