@@ -264,6 +264,25 @@ class InstallRevisionTest(unittest.TestCase):
                          "old desktop\n")
         self.assertFalse((self.app().parent / "server-runner.new").exists())
 
+    def test_a_failed_move_of_the_installed_copy_leaves_it_in_place(self):
+        self.previous_install()
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        real_mv = shutil.which("mv")
+        app = self.app()
+        (bin_dir / "mv").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            if [[ $1 == "{app}" && $2 == "{app}.prev" ]]; then echo "mv: refused by the test" >&2; exit 1; fi
+            exec {real_mv} "$@"
+            """), encoding="utf-8")
+        (bin_dir / "mv").chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+            result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((app / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+        self.assertFalse((app.parent / "server-runner.new").exists())
+        self.assertNotIn("daemon-reload", self.systemctl_calls())
+
     def test_a_failing_suite_installs_nothing(self):
         self.previous_install()
         tests = self.source / "tests"
@@ -281,6 +300,53 @@ class InstallRevisionTest(unittest.TestCase):
                                 env={**os.environ, "SERVER_RUNNER_PREFIX": str(self.prefix)})
         self.assertEqual(result.returncode, 1)
         self.assertIn("full commit hash", result.stderr)
+
+
+class HostRunnerTest(unittest.TestCase):
+    """tools/run_tests_on_host.py forwards the unittest arguments it is given to the host."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("host_runner", ROOT / "tools" / "run_tests_on_host.py")
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+        self.calls = []
+        self.dirty = b""
+
+    def fake_run(self, command, **kwargs):
+        self.calls.append(command)
+        if command[0] == "git":
+            if command[1] == "status":
+                return Completed(stdout=self.dirty)
+            if command[1] == "rev-parse":
+                return Completed(stdout=b"abc1234\n")
+            return Completed(stdout=b"TAR")
+        return Completed(0, b"", b"Ran 1 test\n\nOK\n")
+
+    def remote(self, *argv):
+        with patch.object(self.tool.subprocess, "run", side_effect=self.fake_run), \
+                patch.object(self.tool.sys, "stdout"):
+            code = self.tool.main(list(argv))
+        ssh = [command for command in self.calls if command[0] == "ssh"]
+        return code, (ssh[0] if ssh else None)
+
+    def test_the_positional_form_runs_the_whole_verbose_suite(self):
+        code, ssh = self.remote("root@host.invalid", "--key", "key")
+        self.assertEqual(code, 0)
+        self.assertEqual(ssh[-2], "root@host.invalid")
+        self.assertTrue(ssh[-1].endswith("python3 -B -m unittest discover -s tests -v"))
+
+    def test_the_option_form_forwards_the_unittest_arguments(self):
+        code, ssh = self.remote("--host=root@host.invalid", "--key=key", "discover", "-s", "tests", "-p", "test_deploy*.py")
+        self.assertEqual(code, 0)
+        self.assertEqual(ssh[-2], "root@host.invalid")
+        self.assertTrue(ssh[-1].endswith("python3 -B -m unittest discover -s tests -p 'test_deploy*.py'"))
+
+    def test_a_dirty_tree_or_a_missing_host_is_refused(self):
+        self.dirty = b" M x\n"
+        code, ssh = self.remote("root@host.invalid", "--key", "key")
+        self.assertEqual((code, ssh), (1, None))
+        with patch.object(self.tool.sys, "stderr"), self.assertRaises(SystemExit):
+            self.tool.main(["--key", "key"])
 
 
 class DeployDocsTest(unittest.TestCase):

@@ -128,8 +128,11 @@ fi
 # 4. Swap the code; the cleanup trap restores the previous copy if anything below fails.
 rm -rf "$APP_DIR.prev"
 mkdir -p "${APP_DIR%/*}"
+if [[ -d $APP_DIR ]]; then
+    # Until this move has succeeded the installed copy is untouched, and the rollback must leave it so.
+    mv "$APP_DIR" "$APP_DIR.prev"
+fi
 SWAPPED=1
-[[ -d $APP_DIR ]] && mv "$APP_DIR" "$APP_DIR.prev"
 mv "$NEW" "$APP_DIR"
 say "code of ${REVISION:0:12} is in $APP_DIR (previous copy: $APP_DIR.prev)"
 
