@@ -1,6 +1,7 @@
 import contextlib
 import importlib
 import io
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -97,6 +99,59 @@ class PosterImportTest(unittest.TestCase):
         self.assertTrue(callable(poster.main))
         self.assertTrue(callable(tidy_tabs.main))
         self.assertEqual(str(poster.CONFIG_DIR).replace("\\", "/"), "/etc/server-runner")
+
+
+class RealEntryPointTest(unittest.TestCase):
+    """The real poster and tidy-tabs main(argv) run through server_runner.main, no stubbed dispatch."""
+
+    def poster_stubs(self):
+        stubs = {}
+        if importlib.util.find_spec("requests") is None:
+            stubs["requests"] = types.ModuleType("requests")
+        if importlib.util.find_spec("PIL") is None:
+            pil = types.ModuleType("PIL")
+            pil.Image = types.ModuleType("PIL.Image")
+            stubs.update({"PIL": pil, "PIL.Image": pil.Image})
+        return stubs
+
+    def test_post_status_runs_the_real_poster_with_the_remaining_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            environment = {"POSTER_DATA": directory, "POSTER_CONFIG": directory}
+            with patch.dict(sys.modules, self.poster_stubs()), patch.dict(os.environ, environment):
+                sys.modules.pop("runner.poster.poster", None)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        code = server_runner.main(["post", "status"])
+                finally:
+                    sys.modules.pop("runner.poster.poster", None)
+            report = json.loads(output.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(report["posts"], [])
+            self.assertIn("stats", report)
+            self.assertTrue((Path(directory) / "posts.sqlite3").exists())
+
+    def test_post_rejects_an_unknown_subcommand_through_its_own_parser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            environment = {"POSTER_DATA": directory, "POSTER_CONFIG": directory}
+            with patch.dict(sys.modules, self.poster_stubs()), patch.dict(os.environ, environment):
+                sys.modules.pop("runner.poster.poster", None)
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as stop:
+                        server_runner.main(["post", "unknown"])
+                finally:
+                    sys.modules.pop("runner.poster.poster", None)
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("server_runner.py post", error.getvalue())
+
+    def test_tidy_tabs_without_a_browser_reports_it_and_succeeds(self):
+        from runner.browser import tidy_tabs
+
+        unreachable = urllib.error.URLError("connection refused")
+        with patch.object(tidy_tabs.urllib.request, "urlopen", side_effect=unreachable), \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            code = server_runner.main(["tidy-tabs"])
+        self.assertEqual(code, 0)
+        self.assertIn("browser is not reachable", error.getvalue())
 
 
 class LeftoverNamesTest(unittest.TestCase):
