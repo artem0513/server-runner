@@ -143,7 +143,8 @@ class RealEntryPointTest(unittest.TestCase):
         self.assertIn("server_runner.py post", error.getvalue())
 
     def test_tidy_tabs_without_a_browser_reports_it_and_succeeds(self):
-        from runner.browser import tidy_tabs
+        # The module server_runner will dispatch to; other tests may have reloaded it.
+        tidy_tabs = importlib.import_module("runner.browser.tidy_tabs")
 
         unreachable = urllib.error.URLError("connection refused")
         with patch.object(tidy_tabs.urllib.request, "urlopen", side_effect=unreachable), \
