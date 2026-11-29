@@ -147,6 +147,7 @@ class RealEntryPointTest(unittest.TestCase):
 
         unreachable = urllib.error.URLError("connection refused")
         with patch.object(tidy_tabs.urllib.request, "urlopen", side_effect=unreachable), \
+                patch.object(tidy_tabs, "BROWSER_WAIT_SECONDS", 0), \
                 contextlib.redirect_stderr(io.StringIO()) as error:
             code = server_runner.main(["tidy-tabs"])
         self.assertEqual(code, 0)

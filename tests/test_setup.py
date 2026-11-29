@@ -112,7 +112,8 @@ class SetupScriptTest(unittest.TestCase):
         self.assertEqual((self.prefix / "opt/server-runner/REVISION").read_text(encoding="utf-8").strip(), REVISION)
         self.assertTrue((self.prefix / "etc/systemd/system/server-runner-invite.timer").exists())
         self.assertTrue((self.prefix / "etc/systemd/system/scout-browser.service").exists())
-        self.assertIn("systemctl enable --now scout-browser.service", calls)
+        self.assertIn("systemctl start scout-browser-login.service", calls)
+        self.assertIn("systemctl disable scout-browser.service", calls)
         self.assertFalse(any(call.startswith("systemctl enable") and ".timer" in call for call in calls))
         profile = self.prefix / "var/lib/server-runner/scout/profile.local.md"
         self.assertEqual(profile.read_bytes(), (ROOT / "profile.example.md").read_bytes())

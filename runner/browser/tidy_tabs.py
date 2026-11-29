@@ -27,9 +27,9 @@ def close(target_id: str) -> None:
     urllib.request.urlopen(request, timeout=10).read()
 
 
-def wait_for_pages(timeout: float = BROWSER_WAIT_SECONDS, pause: float = 1.0) -> list[dict]:
+def wait_for_pages(timeout: float | None = None, pause: float = 1.0) -> list[dict]:
     """The browser's page targets once DevTools answers; the last error after the timeout."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (BROWSER_WAIT_SECONDS if timeout is None else timeout)
     while True:
         try:
             return pages()
