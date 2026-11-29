@@ -171,17 +171,20 @@ def publish(args) -> None:
         "image_page": picked.get("page_url", ""), "image_credit": picked.get("credit", ""),
         "image_license": picked.get("license", ""),
     }
-    post_id = store.save_draft(post)
 
     # Writing and image search above run without the lock; only the browser part holds it,
     # so invitations are not kept waiting while the model drafts and judges.
     with browser_lock():
-        publish_in_browser(args, store, post_id, text, picked, alt)
+        publish_in_browser(args, store, post, picked, alt)
 
 
-def publish_in_browser(args, store: Store, post_id: int, text: str, picked: dict, alt: str) -> None:
+def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -> None:
     session = cdp.attach()
     try:
+        # The draft row is written only once the browser is ours: a busy lock or a browser that cannot
+        # be attached leaves no row behind, so the topic is not counted as used.
+        post_id = store.save_draft(post)
+        text = post["text"]
         try:
             if args.dry_run:
                 linkedin_ui.prepare(session, text, picked["path"], alt)

@@ -283,6 +283,31 @@ class PublishFailureTest(TemporaryStore):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
         self.assertEqual(self.events, ["generate", "lock", "attach", "unlock"])
 
+    def test_a_busy_browser_leaves_no_draft_that_would_burn_the_topic(self):
+        from runner.browser.lock import BrowserBusy
+
+        @contextlib.contextmanager
+        def busy_lock():
+            raise BrowserBusy("another job has held the browser for 1800 s")
+            yield  # noqa: unreachable - makes this a generator
+        with patch.object(poster, "browser_lock", busy_lock), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(BrowserBusy):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        publish.assert_not_called()
+        self.assertEqual(self.store.recent(), [])
+        self.assertIn("Queues", [item[1] for item in [poster.choose_topic(self.store, [("mini_lesson", "Queues", ""),
+                                                                                    ("story", "Other", "")],
+                                                                          "Queues", None)]])
+
+    def test_a_browser_that_cannot_be_attached_leaves_no_draft(self):
+        failure = poster.cdp.BrowserError("The browser is not reachable on the debugging port")
+        with patch.object(poster.cdp, "attach", side_effect=failure), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(poster.cdp.BrowserError):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(self.store.recent(), [])
+        self.assertEqual(self.events, ["lock", "unlock"])
+
     def test_no_image_for_any_topic_publishes_nothing(self):
         def no_image(*args, **kwargs):
             raise poster.images.ImageError("no relevant image")

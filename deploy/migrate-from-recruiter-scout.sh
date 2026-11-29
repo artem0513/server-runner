@@ -25,6 +25,8 @@ BROWSER_HOME=/var/lib/scout-browser
 SHARED_KEY=/etc/server-runner/deepseek-api-key
 OLD_KEY=/etc/recruiter-scout/deepseek-api-key
 SWITCHING=0
+# 1 when the browser started at boot before the migration; the rollback then gives that boot start back.
+BROWSER_WAS_ENABLED=0
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -32,6 +34,9 @@ rollback_hint() {
     printf '\nMigration stopped after the switch began. To go back, in this order:\n' >&2
     printf '  systemctl disable --now %s\n' "${NEW_TIMERS[*]}" >&2
     printf '  cp -a %s/units/. %s/ && systemctl daemon-reload\n' "$BACKUP_DIR" "$UNIT_DIR" >&2
+    if (( BROWSER_WAS_ENABLED )); then
+        printf '  systemctl enable --now scout-browser.service   # it started at boot before the migration\n' >&2
+    fi
     printf '  if %s.old-%s exists: rm -rf %s && mv %s.old-%s %s\n' "$APP_DIR" "$STAMP" "$APP_DIR" "$APP_DIR" "$STAMP" "$APP_DIR" >&2
     printf '  cp -a %s/desktop-session.sh %s\n' "$BACKUP_DIR" "$BROWSER_SCRIPT" >&2
     printf '  mv %s %s.rolled-back-%s   # stale copy; the old install keeps using %s, a retry copies afresh\n' \
@@ -77,6 +82,8 @@ main() {
             fail "$service is running right now ($(systemctl show -p ActiveState --value "$service")); timers restarted, try again after it finishes"
         fi
     done
+    # Recorded before anything changes, so the printed rollback knows whether to give the boot start back.
+    if systemctl is-enabled --quiet scout-browser.service 2>/dev/null; then BROWSER_WAS_ENABLED=1; fi
     SWITCHING=1
     trap rollback_hint ERR
 

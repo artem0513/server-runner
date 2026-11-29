@@ -319,6 +319,11 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertLess(backup, install)
         self.assertLess(install, disable)
 
+    def test_the_boot_start_is_recorded_before_the_switch_begins(self):
+        record = self.position("systemctl is-enabled --quiet scout-browser.service")
+        self.assertLess(record, self.position("SWITCHING=1"))
+        self.assertLess(record, self.position("systemctl disable scout-browser.service"))
+
     def test_the_browser_user_can_run_the_new_demo_command_before_timers_start(self):
         smoke = self.position('runuser -u scout-browser -- env HOME="$BROWSER_HOME"')
         self.assertIn('server_runner.py" scout --db "$BROWSER_HOME/data/demo.sqlite3"', self.text[smoke:smoke + 200])
@@ -371,6 +376,20 @@ class MigrationFunctionsTest(unittest.TestCase):
         self.assertIn("/root/backup/desktop-session.sh", hint)
         self.assertIn("mv /var/lib/server-runner/scout /var/lib/server-runner/scout.rolled-back-test", hint)
         self.assertLess(hint.index("scout.rolled-back-test"), enable_old)
+
+    def test_the_rollback_gives_back_a_boot_start_the_migration_removed(self):
+        result = self.run_bash('STAMP=test; BACKUP_DIR=/root/backup; SWITCHING=1; BROWSER_WAS_ENABLED=1; '
+                               'fail "verify failed"')
+        self.assertEqual(result.returncode, 1)
+        hint = result.stderr
+        restore_units = hint.index("cp -a /root/backup/units/.")
+        enable_browser = hint.index("systemctl enable --now scout-browser.service")
+        enable_old = hint.index("systemctl enable --now recruiter-scout.timer")
+        self.assertLess(restore_units, enable_browser)
+        self.assertLess(enable_browser, enable_old)
+        # A browser that had no boot start before the migration does not get one from the rollback.
+        without = self.run_bash('STAMP=test; BACKUP_DIR=/root/backup; SWITCHING=1; fail "verify failed"')
+        self.assertNotIn("scout-browser.service", without.stderr)
 
     def test_the_scout_key_must_equal_the_shared_key(self):
         with tempfile.TemporaryDirectory() as directory:
