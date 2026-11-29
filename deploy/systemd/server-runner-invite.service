@@ -14,7 +14,6 @@ WorkingDirectory=/opt/server-runner
 Environment=HOME=/var/lib/server-runner
 Environment=TZ=Europe/Bucharest
 ExecStartPre=+/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock /usr/bin/systemctl restart scout-browser.service
-ExecStartPre=/usr/bin/sleep 20
 ExecStartPre=/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py tidy-tabs
 # The run takes /run/lock/linkedin-browser.lock itself (runner/browser/lock.py), also when started by hand.
 ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py scout --db /var/lib/server-runner/scout/scout.sqlite3 invite --profile /var/lib/server-runner/scout/profile.local.md --limit 30

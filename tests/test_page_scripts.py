@@ -81,7 +81,12 @@ document.querySelector('[aria-label="Alternative text"]').onclick = () => {
 document.getElementById('next').onclick = () => { step.style.display = 'none'; post.disabled = false; };
 post.onclick = () => {
   window.__result.text = document.querySelector('.ProseMirror').innerText;
-  if (!stuck) dialog.remove();
+  if (stuck) return;
+  dialog.remove();
+  // The success toast arrives a moment later, with a link to the new post.
+  setTimeout(() => { const toast = document.createElement('div');
+    toast.innerHTML = 'Post successful. <a href="https://example.invalid/feed/update/urn:li:activity:999/">View post</a>';
+    document.body.appendChild(toast); }, 100);
 };
 </script></body></html>"""
 
@@ -90,6 +95,11 @@ METRICS = """<!doctype html><html><body>
 <button aria-label="Comment">3 comments</button>
 <button aria-label="Repost">1.2K reposts</button>
 <button aria-label="Send">Send</button>
+</body></html>"""
+
+ACTIVITY_CARDS = """<!doctype html><html><body>
+<div data-urn="urn:li:activity:111"><p>An older post about caching</p></div>
+<div data-urn="urn:li:activity:333"><p>Queues decouple producers from consumers.</p></div>
 </body></html>"""
 
 ACTIVITY = """<!doctype html><html><body>
@@ -171,7 +181,7 @@ class PageScriptTest(unittest.TestCase):
     def setUpClass(cls):
         cls.pages = Path(tempfile.mkdtemp(prefix="server-runner-pages-"))
         cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
-        for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY),
+        for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
                            ("search.html", SEARCH), ("invite.html", INVITE),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
@@ -232,7 +242,8 @@ class PageScriptTest(unittest.TestCase):
     def test_publish_types_the_text_attaches_the_image_with_alt_text_and_posts(self):
         self.use(COMPOSE_URL=self.url("composer.html"))
         text = "Queues decouple producers from consumers.\n\nThat is why retries stay cheap."
-        linkedin_ui.publish(self.session, text, self.pages / "image.jpg", "A queue diagram. Image: CC0")
+        url = linkedin_ui.publish(self.session, text, self.pages / "image.jpg", "A queue diagram. Image: CC0")
+        self.assertEqual(url, "https://example.invalid/feed/update/urn:li:activity:999/")
         result = self.result()
         self.assertEqual(result["file"], "image.jpg")
         self.assertEqual(result["alt"], "A queue diagram. Image: CC0")
@@ -256,6 +267,11 @@ class PageScriptTest(unittest.TestCase):
         # A letter of the word after the number ("comment", "like") is not a K or M multiplier.
         self.assertEqual(linkedin_ui.read_metrics(self.session, self.url("metrics-short.html")),
                          {"reactions": 3000000, "comments": 1, "reposts": 0})
+
+    def test_a_fresh_post_is_found_by_its_card_before_any_analytics_link(self):
+        self.use(ACTIVITY_URL=self.url("activity-cards.html"), POST_URL="https://example.invalid/post/{activity}")
+        url = linkedin_ui.latest_post_url(self.session, "Queues decouple producers from consumers. And more.")
+        self.assertEqual(url, "https://example.invalid/post/333")
 
     def test_the_published_post_is_found_by_its_text(self):
         self.use(ACTIVITY_URL=self.url("activity.html"), POST_URL=self.pages.as_uri() + "/post-{activity}.html")

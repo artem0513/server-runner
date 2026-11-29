@@ -79,6 +79,19 @@ def load_topics() -> list[tuple[str, str, str]]:
     return topics
 
 
+# Up to this many topics per run before it gives up: every post needs an approved image.
+TOPIC_ATTEMPTS = 5
+# Share of posts turned into a question with options A-D, so the feed varies.
+CHOICE_SHARE = 0.25
+
+
+def vary_format(fmt: str, forced_format: str | None, rng=random) -> str:
+    """Keep a forced format; otherwise turn about CHOICE_SHARE of the posts into a choice question."""
+    if forced_format:
+        return forced_format
+    return "choice" if rng.random() < CHOICE_SHARE else fmt
+
+
 def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None, forced_format: str | None):
     recent = store.recent(30)
     used = {post["topic"].casefold() for post in recent} | store.recent_topic_failures()
@@ -115,11 +128,17 @@ def publish(args) -> None:
     insight = store.latest_insight()
 
     draft = picked = None
-    for attempt in range(3):
+    for attempt in range(TOPIC_ATTEMPTS):
         fmt, topic, image_query = choose_topic(store, topics, args.topic if attempt == 0 else None, args.format)
-        log(f"[{attempt + 1}/3] topic: {topic} [{fmt}]")
-        candidate = content.generate(api_key, style, topic, fmt, recent, top, insight)
-        log(f"text: {len(candidate['text'])} chars, image queries: {candidate['image_queries']}")
+        fmt = vary_format(fmt, args.format)
+        log(f"[{attempt + 1}/{TOPIC_ATTEMPTS}] topic: {topic} [{fmt}]")
+        try:
+            candidate = content.generate(api_key, style, topic, fmt, recent, top, insight)
+        except content.LLMError as error:
+            log(f"no good text: {error}")
+            continue
+        log(f"text: {len(candidate['text'])} chars, critic: {candidate.get('critic', {}).get('scores')}, "
+            f"image queries: {candidate['image_queries']}")
 
         def vision(path, subject, _draft=candidate, _topic=topic):
             return content.vision_check(api_key, path, f"{_draft.get('topic_title') or _topic}. {subject}")
@@ -161,15 +180,22 @@ def publish(args) -> None:
                               "text": text, "image": picked["title"], "alt": alt,
                               "image_page": picked.get("page_url", "")}, ensure_ascii=False, indent=2))
             return
-        linkedin_ui.publish(session, text, picked["path"], alt)
-        url = linkedin_ui.latest_post_url(session, draft["text"])
+        try:
+            url = linkedin_ui.publish(session, text, picked["path"], alt)
+        except Exception:
+            Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
+            store.mark_failed(post_id)
+            raise
+        # From here the post is on LinkedIn: it stays published even if its URL is not found yet.
         store.mark_published(post_id, url)
+        if not url:
+            try:
+                url = linkedin_ui.latest_post_url(session, text)
+                store.set_url(post_id, url)
+            except Exception as error:  # noqa: BLE001 - metrics will look for it again
+                log(f"published, URL not found yet: {error}")
         print(json.dumps({"status": "published", "post_id": post_id, "url": url,
                           "text": text, "image": picked["title"]}, ensure_ascii=False, indent=2))
-    except Exception:
-        Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
-        store.mark_failed(post_id)
-        raise
     finally:
         session.close()
 
@@ -180,6 +206,11 @@ def metrics(args) -> None:
     recorder = Recorder("metrics", DIAGNOSTICS_DIR)
     updated = []
     try:
+        for post in store.published_without_url(args.days):
+            try:
+                store.set_url(post["id"], linkedin_ui.latest_post_url(session, post["text"]))
+            except Exception as error:  # noqa: BLE001 - try again on the next run
+                log(f"URL of post {post['id']} still not found: {error}")
         for post in store.posts_to_measure(args.days):
             if not post.get("linkedin_url"):
                 continue

@@ -181,6 +181,17 @@ def attribution(candidate: dict) -> str:
     return f"Image: {who}, {license_name}".strip().rstrip(",")
 
 
+# Wikimedia and Openverse mark translated copies of a diagram with a language suffix
+# ("encapsulation-ar", "stack (ru)", "model_zh.svg"); posts are English, so those are skipped.
+LANGUAGE_SUFFIX = re.compile(
+    r"[-_ (](ar|fa|ur|he|ru|uk|be|bg|sr|mk|kk|zh|ja|ko|hi|bn|ta|th|el|ka|hy|de|fr|es|it|pt|pl|tr|nl|id|vi|cs|sv|ro|hu)\)?"
+    r"(\.[a-z0-9]{2,4})?$", re.IGNORECASE)
+
+
+def is_other_language(title: str) -> bool:
+    return bool(LANGUAGE_SUFFIX.search(_clean(str(title or "")).strip()))
+
+
 def find_image(topic: str, queries: list[str], workdir: Path, vision_check, max_checks: int = 10) -> dict:
     """Return the first candidate the vision model accepts as relevant.
 
@@ -209,6 +220,8 @@ def find_image(topic: str, queries: list[str], workdir: Path, vision_check, max_
                 if key in seen:
                     continue
                 seen.add(key)
+                if is_other_language(candidate.get("title", "")):
+                    continue
                 digest = hashlib.sha1(key.encode()).hexdigest()[:16]
                 raw = workdir / "candidates" / f"{digest}.bin"
                 try:

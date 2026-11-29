@@ -6,11 +6,15 @@ prefers the LinkedIn one. Run it before any job that drives the browser.
 
 import json
 import sys
+import time
 import urllib.request
 
 from runner.browser.linkedin_page import LINKEDIN_DOMAIN
 
 CDP = "http://127.0.0.1:9222"
+# The browser starts together with the job that needs it; Chrome opens its DevTools port a few
+# seconds after the desktop comes up, slower on a busy small server.
+BROWSER_WAIT_SECONDS = 90
 
 
 def pages() -> list[dict]:
@@ -23,9 +27,21 @@ def close(target_id: str) -> None:
     urllib.request.urlopen(request, timeout=10).read()
 
 
+def wait_for_pages(timeout: float = BROWSER_WAIT_SECONDS, pause: float = 1.0) -> list[dict]:
+    """The browser's page targets once DevTools answers; the last error after the timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return pages()
+        except Exception:  # noqa: BLE001 - not up yet
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(pause)
+
+
 def main(argv=None) -> int:
     try:
-        tabs = pages()
+        tabs = wait_for_pages()
     except Exception as error:  # noqa: BLE001 - a missing browser is the job's problem, not ours
         print(f"tidy-tabs: browser is not reachable ({error})", file=sys.stderr)
         return 0

@@ -11,6 +11,13 @@ import requests
 API_BASE = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
 TIMEOUT = 240
+# deepseek-flash reasons before it answers; reasoning counts against max_tokens, and a budget it
+# uses up returns an empty answer. Text gets a large budget and the highest reasoning effort.
+TEXT_MAX_TOKENS = 12000
+REASONING_EFFORT = "max"
+# Drafts written per topic; the critic picks the best one or rejects all below MIN_SCORE (1-10).
+DRAFTS = 3
+MIN_SCORE = 7
 
 FORMATS = (
     "diagram",     # explains how something works, with a diagram
@@ -18,7 +25,9 @@ FORMATS = (
     "hot_take",    # an opinion that invites disagreement
     "mini_lesson", # one concrete technique with a code-level detail
     "riddle",      # interview puzzle, asks the audience for the answer
+    "choice",      # a question with options A-D, answered in the comments
 )
+CHOICE_OPTIONS = ("A) ", "B) ", "C) ", "D) ")
 
 RULES = """\
 You write short technical LinkedIn posts for the account owner. The voice notes in the
@@ -32,6 +41,10 @@ Hard rules:
 - One concrete idea per post. Name the technology, the failure mode and the trade-off.
 - No links, no emoji, no "game-changer", no "delve", no listicle numbering, no hashtags
   inside the body. At most two hashtags at the very end.
+- If the format is choice: one concrete technical question, then exactly four short options,
+  each on its own line starting with "A) ", "B) ", "C) ", "D) ". One option is clearly the best
+  for an experienced engineer, the others are tempting mistakes. Do not reveal the answer;
+  ask readers to reply with a letter and their reason in the comments.
 - If the format is riddle: describe a real interview puzzle, give exactly one hint,
   ask readers to answer in the comments.
 - No formulas, no notation chains, no pseudo-math lines. Nothing like
@@ -58,6 +71,9 @@ technology, or a picture of the concrete subject the post talks about. Reject an
 a different domain even when it looks technical: an airline reservation diagram does not
 illustrate microservices, a city map does not illustrate a network, a portrait does not
 illustrate a riddle. Reject logos, memes, decorative art, and screenshots with unreadable text.
+The post is in English: any readable text in the image must be English. Reject images whose
+labels are in another language or script (Arabic, Cyrillic, Chinese and so on), even when
+the picture itself fits. Images without text are fine.
 When in doubt, answer false.
 
 Answer with JSON only: {{"relevant": true|false, "what": "max 12 words describing the image",
@@ -167,27 +183,105 @@ Learned pattern from the analytics of this account:
 
 Return exactly this JSON shape:
 {POST_SCHEMA}"""
-    answer = _post(api_key, {
+    drafts, problems = [], []
+    for _ in range(DRAFTS):
+        try:
+            drafts.append(_draft(api_key, prompt, fmt))
+        except LLMError as error:
+            problems.append(str(error))
+    if not drafts:
+        raise LLMError("no usable draft: " + "; ".join(problems))
+    best, verdict = critique(api_key, style, topic, fmt, drafts)
+    data = drafts[best]
+    data["format"] = fmt
+    data["topic"] = topic
+    data["critic"] = verdict
+    return data
+
+
+def _draft(api_key: str, prompt: str, fmt: str) -> dict:
+    data = _json_block(complete(api_key, {
         "model": MODEL,
         "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": prompt}],
-        "max_tokens": 2500,
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": REASONING_EFFORT,
         "response_format": {"type": "json_object"},
-    })
-    data = _json_block(_content(answer))
+    }))
     text = strip_formulas((data.get("text") or "").strip())
     if len(text) < 300:
         raise LLMError(f"generated post is too short: {len(text)} chars")
     if len(text) > 1400:
         raise LLMError(f"generated post is too long: {len(text)} chars")
+    if fmt == "choice" and not all(f"\n{option}" in "\n" + text for option in CHOICE_OPTIONS):
+        raise LLMError("choice post without the four A) to D) options on their own lines")
     queries = [q for q in (data.get("image_queries") or []) if isinstance(q, str) and q.strip()]
     if data.get("image_query"):
         queries.insert(0, data["image_query"])
     if not queries:
         raise LLMError("model returned no image queries")
+    data["text"] = text
     data["image_queries"] = queries[:4]
-    data["format"] = fmt
-    data["topic"] = topic
     return data
+
+
+CRITIC_PROMPT = """You are a strict editor of technical LinkedIn posts for one engineer.
+Score each draft from 1 to 10 against the author's style notes and these checks:
+- The first line is a sharp claim, number, mistake or question, not context.
+- One concrete idea with a real specific detail (type, flag, symptom, trade-off); no generic filler.
+- Technically correct; nothing invented: no fake numbers, clients or personal metrics.
+- Sounds like the author, not like marketing; no cliches, no engagement bait.
+- Ends with a genuine question. For the format "choice": exactly four options A) to D),
+  one defensible best answer, plausible wrong ones, answer not revealed.
+A 7 means you would publish it unchanged under the author's name. Be harsh.
+
+Style notes:
+{style}
+
+Topic: {topic}
+Format: {fmt}
+
+{drafts}
+
+Answer with JSON only: {{"scores": [{{"draft": 1, "score": 1-10, "problems": "max 25 words"}}], "best": draft number}}"""
+
+
+def critique(api_key: str, style: str, topic: str, fmt: str, drafts: list[dict]) -> tuple[int, dict]:
+    """Index of the best draft and the critic's verdict; LLMError when none reaches MIN_SCORE."""
+    listing = "\n\n".join(f"Draft {index + 1}:\n{draft['text']}" for index, draft in enumerate(drafts))
+    verdict = _json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": CRITIC_PROMPT.format(style=style, topic=topic, fmt=fmt, drafts=listing)}],
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": REASONING_EFFORT,
+        "response_format": {"type": "json_object"},
+    }))
+    scores = {}
+    for row in verdict.get("scores") or []:
+        try:
+            number, score = int(row.get("draft")), float(row.get("score"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if 1 <= number <= len(drafts):
+            scores[number - 1] = score
+    if not scores:
+        raise LLMError("critic returned no scores")
+    best = max(scores, key=lambda index: (scores[index], -index))
+    if scores[best] < MIN_SCORE:
+        raise LLMError(f"no draft reached {MIN_SCORE}/10 (best {scores[best]:g})")
+    return best, verdict
+
+
+def complete(api_key: str, payload: dict) -> str:
+    """The answer text; one retry with double budget when the model spent it all on reasoning."""
+    answer = _post(api_key, payload)
+    try:
+        return _content(answer)
+    except LLMError:
+        choices = answer.get("choices") or [{}]
+        if choices[0].get("finish_reason") not in ("length", None, "stop"):
+            raise
+        retry = dict(payload, max_tokens=int(payload.get("max_tokens") or TEXT_MAX_TOKENS) * 2)
+        return _content(_post(api_key, retry))
 
 
 def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]:

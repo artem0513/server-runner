@@ -1,6 +1,8 @@
 [Unit]
 Description=Virtual desktop with Chrome for browser work
 After=network-online.target
+# Runs only while a job (invite, post, metrics) or scout-browser-login.service wants it; idle, it is stopped.
+StopWhenUnneeded=yes
 
 [Service]
 User=scout-browser
@@ -14,5 +16,3 @@ Environment=XDG_RUNTIME_DIR=/run/scout-browser
 ExecStart=/usr/bin/dbus-run-session -- /bin/bash /opt/scout-browser/desktop-session.sh
 Restart=no
 
-[Install]
-WantedBy=multi-user.target

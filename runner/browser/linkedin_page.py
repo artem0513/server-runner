@@ -39,6 +39,10 @@ INVITE_LIMIT_TEXT = "invitation limit"
 ADD_NOTE_LABEL = "Add a note"
 SEND_LABEL = "Send"
 SEND_WITHOUT_NOTE_LABEL = "Send without a note"
+# Resources the invitation run never needs: blocking them saves bandwidth, memory and CPU on a small
+# server. DevTools URL patterns; the block lives only in the invitation run's own DevTools session.
+INVITE_BLOCKED_URLS = ("*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp", "*.svg", "*.mp4", "*.webm", "*.m3u8",
+                       "*.woff", "*.woff2", "*.ttf", "*media.licdn.com/*", "*dms.licdn.com/*")
 
 # --- Post composer --------------------------------------------------------------------------
 COMPOSER_DIALOG = 'dialog[data-testid="dialog"]'
@@ -51,6 +55,9 @@ ALT_TEXT_CONFIRM_LABELS = ("Add", "Save")
 IMAGE_NEXT_LABEL = "Next"
 POST_LABEL = "Post"
 POST_DONE_TEXTS = ("Post successful", "View post")
+# The success toast links to the new post; feed cards carry the post's activity URN.
+POST_LINK = 'a[href*="/feed/update/urn:li:activity:"]'
+POST_CARD = '[data-urn*="urn:li:activity:"]'
 
 # --- Published posts ------------------------------------------------------------------------
 POST_ANALYTICS_LINK = 'a[href*="/analytics/post-summary/urn:li:activity:"]'

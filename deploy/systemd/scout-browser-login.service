@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the browser desktop up for one hour to sign in to LinkedIn or watch it
+Wants=scout-browser.service
+After=scout-browser.service
+
+[Service]
+Type=simple
+# The browser stops by itself when no job needs it; this unit needs it for an hour.
+# Stop earlier with: systemctl stop scout-browser-login.service
+ExecStart=/usr/bin/sleep 3600
+DynamicUser=yes

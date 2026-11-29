@@ -80,6 +80,13 @@ class Store:
                 (url, now(), post_id),
             )
 
+    def set_url(self, post_id: int, url: str) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE posts SET linkedin_url = ? WHERE id = ?", (url, post_id))
+
+    def published_without_url(self, max_age_days: int = 21) -> list[dict]:
+        return [post for post in self.posts_to_measure(max_age_days) if not post.get("linkedin_url")]
+
     def mark_failed(self, post_id: int) -> None:
         with closing(self.connect()) as database, database:
             database.execute("UPDATE posts SET status = 'failed' WHERE id = ?", (post_id,))

@@ -237,6 +237,9 @@ def run(
         try:
             session.call("Page.enable")
             session.call("Runtime.enable")
+            # Cards and dialogs are text: no images, video or fonts for this session.
+            session.call("Network.enable")
+            session.call("Network.setBlockedURLs", {"urls": list(page.INVITE_BLOCKED_URLS)})
             attempted = store.attempted()
             try:
                 found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run,

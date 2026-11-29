@@ -174,11 +174,10 @@ copy_example "$SOURCE/deploy/examples/style.example.md" "$CONFIG_DIR/style.md" 0
 say "Installing server-runner ${REVISION:0:12} (runs the test suite first)"
 SERVER_RUNNER_PREFIX=$PREFIX SERVER_RUNNER_SYSTEMCTL=$SYSTEMCTL \
     bash "$SOURCE/deploy/install-revision.sh" "$SOURCE" "$REVISION" install
-install -d -m 0755 "$UNIT_DIR"
-install -m 0644 "$SOURCE/deploy/scout-browser/scout-browser.service" "$UNIT_DIR/"
-"$SYSTEMCTL" daemon-reload
-# Enabled, so the desktop with the signed-in LinkedIn session comes back after a reboot.
-"$SYSTEMCTL" enable --now scout-browser.service
+# The browser desktop runs only while a job needs it (StopWhenUnneeded); the sign-in session lives in
+# its profile on disk. An older setup enabled it at boot, which would keep it running forever.
+"$SYSTEMCTL" disable scout-browser.service > /dev/null 2>&1 || true
+"$SYSTEMCTL" start scout-browser-login.service
 
 # --- 8. What is left for you ------------------------------------------------------------------
 enabled=()
@@ -187,11 +186,13 @@ for timer in "${TIMERS[@]}"; do
 done
 cat <<EOF
 
-== Done. server-runner ${REVISION:0:12} is installed; the browser desktop is running.
+== Done. server-runner ${REVISION:0:12} is installed; the browser desktop is up for one hour.
 
 Next steps:
 
-1. Sign in to LinkedIn in the server's Chrome. On YOUR computer run
+1. Sign in to LinkedIn in the server's Chrome. It is up for an hour now; later start it again with
+       systemctl start scout-browser-login.service
+   On YOUR computer run
        ssh -L 6080:/run/scout-browser/view.sock root@YOUR-SERVER
    keep it open, then open http://localhost:6080/vnc.html in your browser, press Connect
    and sign in to LinkedIn in the Chrome window you see there.

@@ -272,11 +272,42 @@ class PublishFailureTest(TemporaryStore):
         self.assertTrue(self.session.closed)
 
     def test_a_successful_publish_saves_nothing(self):
-        with patch.object(poster.linkedin_ui, "publish"), \
-                patch.object(poster.linkedin_ui, "latest_post_url", return_value="https://example.invalid/p/1"), \
+        with patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/1"), \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
         self.assertFalse((self.root / "diagnostics").exists())
+        self.assertEqual(self.store.recent()[0]["status"], "published")
+        self.assertEqual(self.store.recent()[0]["linkedin_url"], "https://example.invalid/p/1")
+
+    def test_a_post_whose_url_is_not_found_stays_published_and_metrics_find_it_later(self):
+        error = poster.linkedin_ui.PublishError("could not locate the published post")
+        with patch.object(poster.linkedin_ui, "publish", return_value=""), \
+                patch.object(poster.linkedin_ui, "latest_post_url", side_effect=error), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        post = self.store.recent()[0]
+        self.assertEqual((post["status"], post["linkedin_url"]), ("published", ""))
+        self.assertFalse((self.root / "diagnostics").exists())
+        with patch.object(poster.linkedin_ui, "latest_post_url", return_value="https://example.invalid/p/9"), \
+                patch.object(poster.linkedin_ui, "read_metrics", return_value={"reactions": 1, "comments": 0, "reposts": 0}), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.metrics(argparse.Namespace(days=21))
+        self.assertEqual(self.store.recent()[0]["linkedin_url"], "https://example.invalid/p/9")
+        self.assertEqual(self.store.latest_metrics(post["id"])["reactions"], 1)
+
+    def test_a_topic_whose_text_fails_is_skipped_for_the_next_one(self):
+        calls = []
+
+        def generate(api_key, style, topic, fmt, *rest):
+            calls.append(topic)
+            if len(calls) == 1:
+                raise poster.content.LLMError("no draft reached 7/10")
+            return {"text": "A post about queues", "topic": topic, "format": fmt, "image_queries": []}
+        with patch.object(poster.content, "generate", side_effect=generate), \
+                patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/2"), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(len(calls), 2)
         self.assertEqual(self.store.recent()[0]["status"], "published")
 
     def test_a_failed_metrics_page_is_saved_and_the_batch_goes_on(self):

@@ -163,7 +163,13 @@ def prepare(session: cdp.Session, text: str, image_path: str | Path | None, alt_
         attach_image(session, image_path, alt_text)
 
 
-def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "") -> None:
+def _toast_url(session: cdp.Session) -> str:
+    href = session.evaluate(f"((document.querySelector({json.dumps(page.POST_LINK)}) || {{}}).href || '')")
+    return str(href or "")
+
+
+def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "") -> str:
+    """Publish and return the new post's URL from the success toast, or "" when the toast has none."""
     prepare(session, text, image_path, alt_text)
     if not _click_label(session, page.POST_LABEL):
         raise PublishError("Post button is not clickable")
@@ -172,20 +178,43 @@ def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_
         closed = not session.evaluate(f"!!document.querySelector({DIALOG_JS})")
         toast = any(session.deep_contains(done_text) for done_text in page.POST_DONE_TEXTS)
         if closed or toast:
-            return
+            # The toast with its "View post" link shows up a moment after the dialog closes.
+            for _ in range(5):
+                url = _toast_url(session)
+                if url:
+                    return url
+                time.sleep(1.0)
+            return ""
     raise PublishError("the post was not confirmed by the page")
 
 
 def latest_post_url(session: cdp.Session, snippet: str) -> str:
-    """Open the activity feed and return the URL of the post that carries our text."""
+    """Open the activity feed and return the URL of the post that carries our text.
+
+    A fresh post has a card with its activity URN at once, but its analytics link only later,
+    so the card comes first and the analytics links are the fallback for older layouts.
+    """
     links_js = json.dumps(page.POST_ANALYTICS_LINK)
+    probe = re.sub(r"\s+", " ", snippet).strip()[:45]
     session.navigate(page.ACTIVITY_URL)
-    if not session.wait_for(f"document.querySelectorAll({links_js}).length > 0", timeout=45, interval=1.0):
-        raise PublishError("no post analytics links on the activity page")
+    session.wait_for(f"document.querySelectorAll({json.dumps(page.POST_CARD)}).length > 0 "
+                     f"|| document.querySelectorAll({links_js}).length > 0", timeout=45, interval=1.0)
+    activity = session.evaluate("""(() => {
+        const probe = %s;
+        for (const card of document.querySelectorAll(%s)) {
+            const text = (card.innerText || '').replace(/\\s+/g, ' ');
+            const match = (card.getAttribute('data-urn') || '').match(/activity:(\\d+)/);
+            if (match && probe && text.includes(probe)) return match[1];
+        }
+        return '';
+    })()""" % (json.dumps(probe[:30]), json.dumps(page.POST_CARD)))
+    if activity:
+        return page.POST_URL.format(activity=activity)
+    if not session.evaluate(f"document.querySelectorAll({links_js}).length > 0"):
+        raise PublishError("no post card or analytics link on the activity page")
     ids = session.evaluate("""Array.from(document.querySelectorAll(%s))
         .map(a => (a.href.match(/activity:(\\d+)/) || [])[1]).filter(Boolean)
         .filter((v, i, all) => all.indexOf(v) === i).slice(0, 6)""" % links_js) or []
-    probe = re.sub(r"\s+", " ", snippet).strip()[:45]
     for activity in ids:
         url = page.POST_URL.format(activity=activity)
         session.navigate(url)

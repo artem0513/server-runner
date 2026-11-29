@@ -274,7 +274,7 @@ class UnitTest(unittest.TestCase):
                 self.assertEqual(values.get("RandomizedDelaySec", [None]), [delay])
                 self.assertEqual(values["Persistent"], ["true"])
         self.assertEqual(sorted(path.name for path in UNIT_DIR.iterdir()),
-                         sorted([*expected, *self.JOBS]))
+                         sorted([*expected, *self.JOBS, "scout-browser.service", "scout-browser-login.service"]))
 
 
 class MigrationScriptTest(unittest.TestCase):

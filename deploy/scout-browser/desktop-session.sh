@@ -20,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-Xvfb "$display" -screen 0 1440x900x24 -nolisten tcp -auth "$XAUTHORITY" > "$HOME/logs/display.log" 2>&1 &
+Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp -auth "$XAUTHORITY" > "$HOME/logs/display.log" 2>&1 &
 pids+=("$!")
 for attempt in {1..75}; do
     if [[ -S /tmp/.X11-unix/X98 ]]; then break; fi
@@ -39,12 +39,8 @@ PYTHONPATH=/opt/scout-browser/vendor python3 -c 'from websockify.websocketproxy 
     --unix-listen-mode=0600 --unix-target="$XDG_RUNTIME_DIR/rfb.sock" > "$HOME/logs/view.log" 2>&1 &
 pids+=("$!")
 
-python3 -B /opt/server-runner/server_runner.py scout --db "$HOME/data/demo.sqlite3" demo-seed
-python3 -B /opt/server-runner/server_runner.py scout --db "$HOME/data/demo.sqlite3" demo-serve --port 18765 \
-    > "$HOME/logs/fixture.log" 2>&1 &
-pids+=("$!")
 
-google-chrome-stable --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$HOME/.config/chrome-scout" --disable-dev-shm-usage --renderer-process-limit=2 --js-flags=--max-old-space-size=512 --no-first-run --no-default-browser-check --disable-background-networking > "$HOME/logs/chrome.log" 2>&1 &
+google-chrome-stable --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$HOME/.config/chrome-scout" --disable-dev-shm-usage --renderer-process-limit=2 --js-flags=--max-old-space-size=512 --no-first-run --no-default-browser-check --disable-background-networking --window-size=1280,800 --mute-audio --disable-extensions --disable-sync --disable-component-update --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication > "$HOME/logs/chrome.log" 2>&1 &
 pids+=("$!")
 # Optional desktop apps: started only where installed, so a server without them keeps the session.
 # A missing one must not end up in pids, because `wait -n` would then stop the whole desktop.
