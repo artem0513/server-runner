@@ -82,6 +82,9 @@ def load_topics() -> list[tuple[str, str, str]]:
 
 # Up to this many topics per run before it gives up: every post needs an approved image.
 TOPIC_ATTEMPTS = 5
+# How long a written post waits for the browser. An invitation run that started meanwhile holds it
+# for up to 30 invitations with pauses of up to ten minutes; a late post beats paying for it twice.
+PUBLISH_LOCK_WAIT_SECONDS = 5 * 3600
 # Share of posts turned into a question with options A-D, so the feed varies.
 CHOICE_SHARE = 0.25
 
@@ -177,7 +180,7 @@ def publish(args) -> None:
 
     # Writing and image search above run without the lock; only the browser part holds it,
     # so invitations are not kept waiting while the model drafts and judges.
-    with browser_lock():
+    with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):
         publish_in_browser(args, store, post, picked, alt)
 
 

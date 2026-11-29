@@ -248,7 +248,7 @@ class UnitTest(unittest.TestCase):
             self.assertIn("/usr/bin/flock -w", line)
             self.assertIn(BROWSER_LOCK, line)
         post = (ROOT / "runner" / "poster" / "poster.py").read_text(encoding="utf-8")
-        self.assertIn("with browser_lock():\n        publish_in_browser(", post)
+        self.assertIn("with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):\n        publish_in_browser(", post)
         self.assertNotIn("flock", unit_values(UNIT_DIR / "server-runner-post.service")["ExecStart"][0])
         from runner.browser.lock import BROWSER_LOCK as CODE_LOCK
         if sys.platform != "win32":

@@ -263,7 +263,8 @@ class PublishFailureTest(TemporaryStore):
         self.events = []
 
     @contextlib.contextmanager
-    def recording_lock(self):
+    def recording_lock(self, timeout=None):
+        self.lock_timeout = timeout
         self.events.append("lock")
         try:
             yield
@@ -285,12 +286,18 @@ class PublishFailureTest(TemporaryStore):
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
         self.assertEqual(self.events, ["generate", "lock", "attach", "unlock"])
+        # A written post outwaits a whole invitation run instead of giving up after half an hour.
+        self.assertGreaterEqual(self.lock_timeout, 4 * 3600)
+        unit = (Path(poster.__file__).resolve().parents[2] / "deploy/systemd/server-runner-post.service").read_text(
+            encoding="utf-8")
+        timeout_line = next(line for line in unit.splitlines() if line.startswith("TimeoutStartSec="))
+        self.assertGreater(int(timeout_line.split("=")[1]), self.lock_timeout + 3600)
 
     def test_a_busy_browser_leaves_no_draft_that_would_burn_the_topic(self):
         from runner.browser.lock import BrowserBusy
 
         @contextlib.contextmanager
-        def busy_lock():
+        def busy_lock(timeout=None):
             raise BrowserBusy("another job has held the browser for 1800 s")
             yield  # noqa: unreachable - makes this a generator
         with patch.object(poster, "browser_lock", busy_lock), \
