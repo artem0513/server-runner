@@ -265,8 +265,11 @@ class PublishFailureTest(TemporaryStore):
     @contextlib.contextmanager
     def recording_lock(self):
         self.events.append("lock")
-        yield
-        self.events.append("unlock")
+        try:
+            yield
+        finally:
+            # Released on errors too, like runner/browser/lock.py.
+            self.events.append("unlock")
 
     def test_only_the_browser_part_holds_the_lock(self):
         def generate(*args, **kwargs):
