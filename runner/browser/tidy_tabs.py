@@ -45,11 +45,12 @@ def main(argv=None) -> int:
         # After a browser restart the only tab is the new-tab page: turn it into LinkedIn.
         try:
             from runner.browser import cdp
+            from runner.browser import linkedin_page as page
 
             session = cdp.attach()
-            session.navigate("https://www.linkedin.com/feed/")
+            session.navigate(page.FEED_URL)
             session.close()
-            keep["url"] = "https://www.linkedin.com/feed/"
+            keep["url"] = page.FEED_URL
         except Exception as error:  # noqa: BLE001 - navigation is a nicety, not a requirement
             print(f"tidy-tabs: could not open LinkedIn ({error})", file=sys.stderr)
     print(f"tidy-tabs: kept {keep.get('url', '')[:70]}, closed {closed}")

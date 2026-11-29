@@ -5,6 +5,8 @@ import random
 import re
 from pathlib import Path
 
+from runner.browser import linkedin_page as page
+
 NOTE_LIMIT = 300
 HIRING_WORDS = re.compile(
     r"\bhiring\b|\bwe are hiring\b|\blooking for\b|\brecruiting for\b|\bopen (?:role|position|vacancy)s?\b"
@@ -309,7 +311,7 @@ def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None,
         return None
     tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
     return {
-        "profile_url": "https://www.linkedin.com/in/" + card["slug"],
+        "profile_url": page.PROFILE_URL.format(slug=card["slug"]),
         "slug": card["slug"],
         "name": parsed["name"],
         "headline": parsed["headline"],

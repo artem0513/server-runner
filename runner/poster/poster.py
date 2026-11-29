@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 from runner.browser import cdp
+from runner.browser import linkedin_page as page
+from runner.browser.diagnostics import Recorder
 from runner.poster import content
 from runner.poster import images
 from runner.browser import linkedin_ui
@@ -30,6 +32,7 @@ KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
 DRAFT_DIR = DATA_DIR / "drafts"
+DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
 
 
 def log(message: str) -> None:
@@ -153,7 +156,7 @@ def publish(args) -> None:
             DRAFT_DIR.mkdir(parents=True, exist_ok=True)
             shot = DRAFT_DIR / f"draft-{int(time.time())}.png"
             session.screenshot(str(shot))
-            session.navigate("https://www.linkedin.com/feed/")
+            session.navigate(page.FEED_URL)
             print(json.dumps({"status": "dry_run", "post_id": post_id, "screenshot": str(shot),
                               "text": text, "image": picked["title"], "alt": alt,
                               "image_page": picked.get("page_url", "")}, ensure_ascii=False, indent=2))
@@ -164,6 +167,7 @@ def publish(args) -> None:
         print(json.dumps({"status": "published", "post_id": post_id, "url": url,
                           "text": text, "image": picked["title"]}, ensure_ascii=False, indent=2))
     except Exception:
+        Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
         store.mark_failed(post_id)
         raise
     finally:
@@ -173,6 +177,7 @@ def publish(args) -> None:
 def metrics(args) -> None:
     store = Store(DB_FILE)
     session = cdp.attach()
+    recorder = Recorder("metrics", DIAGNOSTICS_DIR)
     updated = []
     try:
         for post in store.posts_to_measure(args.days):
@@ -182,6 +187,7 @@ def metrics(args) -> None:
                 data = linkedin_ui.read_metrics(session, post["linkedin_url"])
             except Exception as error:  # noqa: BLE001 - one bad page must not stop the batch
                 log(f"metrics failed for post {post['id']}: {error}")
+                recorder.capture(session, "metrics-failed")
                 continue
             store.add_metrics(post["id"], data["reactions"], data["comments"], data["reposts"])
             updated.append({"post_id": post["id"], **data})

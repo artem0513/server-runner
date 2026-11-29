@@ -1,0 +1,299 @@
+"""The poster's own logic: topics, alt text, model answers, image filters, the post store and failure capture."""
+
+import argparse
+import contextlib
+import importlib
+import importlib.util
+import io
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+POSTER_MODULES = ("runner.poster.poster", "runner.poster.images", "runner.poster.content", "runner.poster.store")
+_modules_patch = None
+content = images = poster = store_module = None
+
+
+def setUpModule():
+    """Import the poster with stand-ins for requests and Pillow where they are not installed."""
+    global _modules_patch, content, images, poster, store_module
+    stubs = {}
+    if importlib.util.find_spec("requests") is None:
+        requests = types.ModuleType("requests")
+        requests.RequestException = type("RequestException", (OSError,), {})
+        stubs["requests"] = requests
+    if importlib.util.find_spec("PIL") is None:
+        pil = types.ModuleType("PIL")
+        pil.Image = types.ModuleType("PIL.Image")
+        stubs.update({"PIL": pil, "PIL.Image": pil.Image})
+    _modules_patch = patch.dict(sys.modules, stubs)
+    _modules_patch.start()
+    for name in POSTER_MODULES:
+        sys.modules.pop(name, None)
+    content = importlib.import_module("runner.poster.content")
+    images = importlib.import_module("runner.poster.images")
+    poster = importlib.import_module("runner.poster.poster")
+    store_module = importlib.import_module("runner.poster.store")
+
+
+def tearDownModule():
+    for name in POSTER_MODULES:
+        sys.modules.pop(name, None)
+    _modules_patch.stop()
+
+
+class TemporaryStore(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.store = store_module.Store(self.root / "posts.sqlite3")
+
+    def publish(self, topic, fmt="mini_lesson", reactions=0, comments=0, reposts=0):
+        post_id = self.store.save_draft({"topic": topic, "format": fmt, "text": f"About {topic}"})
+        self.store.mark_published(post_id, f"https://example.invalid/post/{post_id}")
+        self.store.add_metrics(post_id, reactions, comments, reposts)
+        return post_id
+
+
+class TopicFileTest(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "topics.txt"
+            path.write_text(text, encoding="utf-8")
+            with patch.object(poster, "TOPICS_FILE", path):
+                return poster.load_topics()
+
+    def test_format_topic_and_query_are_read_and_comments_skipped(self):
+        fmt = content.FORMATS[0]
+        topics = self.load(f"# comment\n\n{fmt} | Event sourcing basics | event store diagram\n")
+        self.assertEqual(topics, [(fmt, "Event sourcing basics", "event store diagram")])
+
+    def test_a_line_without_a_known_format_is_a_mini_lesson_topic(self):
+        self.assertEqual(self.load("Caching strategies\n"), [("mini_lesson", "Caching strategies", "")])
+        self.assertEqual(self.load("unknown | Retry budgets\n"), [("mini_lesson", "unknown | Retry budgets", "")])
+
+    def test_a_byte_order_mark_is_ignored(self):
+        self.assertEqual(self.load("﻿Caching strategies\n")[0][1], "Caching strategies")
+
+    def test_an_empty_or_missing_file_stops_the_job(self):
+        with self.assertRaises(SystemExit):
+            self.load("# only a comment\n")
+        with patch.object(poster, "TOPICS_FILE", Path(tempfile.gettempdir()) / "no-such-topics.txt"), \
+                self.assertRaises(SystemExit):
+            poster.load_topics()
+
+
+class TopicChoiceTest(TemporaryStore):
+    TOPICS = [("mini_lesson", "Alpha topic", ""), ("mini_lesson", "Beta topic", ""), ("story", "Gamma topic", "")]
+
+    def test_recent_topics_and_recent_image_failures_are_not_repeated(self):
+        self.publish("Alpha topic")
+        self.store.record_topic_failure("Beta topic")
+        for seed in range(20):
+            with patch.object(poster.random, "choices", side_effect=lambda pool, weights, k: [pool[seed % len(pool)]]):
+                self.assertEqual(poster.choose_topic(self.store, self.TOPICS, None, None)[1], "Gamma topic")
+
+    def test_a_forced_topic_wins_and_an_unknown_one_is_used_as_written(self):
+        self.assertEqual(poster.choose_topic(self.store, self.TOPICS, "beta", None)[1], "Beta topic")
+        self.assertEqual(poster.choose_topic(self.store, self.TOPICS, "Brand new idea", "story"),
+                         ("story", "Brand new idea", ""))
+
+    def test_a_forced_format_narrows_the_pool(self):
+        self.assertEqual(poster.choose_topic(self.store, self.TOPICS, None, "story")[0], "story")
+
+    def test_when_every_topic_was_used_the_whole_list_is_the_pool(self):
+        for _, topic, _ in self.TOPICS:
+            self.publish(topic)
+        self.assertIn(poster.choose_topic(self.store, self.TOPICS, None, None), self.TOPICS)
+
+    def test_formats_that_engaged_better_weigh_more(self):
+        self.publish("Old story", fmt="story", comments=10)
+        seen = {}
+
+        def record(pool, weights, k):
+            seen.update(zip((item[0] for item in pool), weights))
+            return [pool[0]]
+        with patch.object(poster.random, "choices", side_effect=record):
+            poster.choose_topic(self.store, self.TOPICS, None, None)
+        self.assertGreater(seen["story"], seen["mini_lesson"])
+
+
+class AltTextTest(unittest.TestCase):
+    def test_the_vision_description_and_the_credit_form_the_alt_text(self):
+        picked = {"title": "File:Queue_diagram.png", "relevance": "A queue diagram.", "credit": "Image: A. Author, CC BY 4.0"}
+        self.assertEqual(poster.image_alt_text(picked), "A queue diagram. Image: A. Author, CC BY 4.0")
+
+    def test_without_a_description_the_cleaned_title_and_source_are_used(self):
+        picked = {"title": "File:Queue_diagram.png", "source": "Openverse"}
+        self.assertEqual(poster.image_alt_text(picked), "Queue diagram. Source: Openverse")
+
+    def test_alt_text_is_bounded(self):
+        self.assertLessEqual(len(poster.image_alt_text({"title": "x", "relevance": "y" * 2000})), 900)
+
+
+class ModelAnswerTest(unittest.TestCase):
+    def test_a_fenced_json_block_is_read(self):
+        self.assertEqual(content._json_block('```json\n{"text": "Hello"}\n```'), {"text": "Hello"})
+
+    def test_prose_around_the_object_is_ignored(self):
+        self.assertEqual(content._json_block('Here it is: {"a": 1} hope it helps'), {"a": 1})
+
+    def test_no_object_or_broken_json_is_a_model_error(self):
+        with self.assertRaises(content.LLMError):
+            content._json_block("no json here")
+        with self.assertRaises(content.LLMError):
+            content._json_block('{"a": }')
+
+    def test_an_empty_answer_is_a_model_error(self):
+        with self.assertRaises(content.LLMError):
+            content._content({"choices": []})
+        with self.assertRaises(content.LLMError):
+            content._content({"choices": [{"message": {"content": "  "}}]})
+        self.assertEqual(content._content({"choices": [{"message": {"content": " ok "}}]}), "ok")
+
+
+class FormulaTest(unittest.TestCase):
+    def test_symbol_lines_are_removed_and_prose_stays(self):
+        text = "Attention weights each token.\n\nsoftmax(QK^T / √d)\n\n\n\nThat is the whole trick."
+        self.assertEqual(content.strip_formulas(text), "Attention weights each token.\n\nThat is the whole trick.")
+
+    def test_prose_that_mentions_an_arrow_is_kept(self):
+        line = "Requests flow from the gateway -> the queue -> the worker that writes the result"
+        self.assertFalse(content.looks_like_formula(line))
+        self.assertTrue(content.looks_like_formula("O(n log n) -> O(n)"))
+
+
+class ImageFilterTest(unittest.TestCase):
+    def test_size_type_and_aspect_limits(self):
+        self.assertTrue(images._usable(1200, 800, "image/png"))
+        self.assertFalse(images._usable(1200, 800, "image/gif"))
+        self.assertFalse(images._usable(images.MIN_WIDTH - 1, 800, "image/jpeg"))
+        self.assertFalse(images._usable(1200, images.MIN_HEIGHT - 1, "image/jpeg"))
+        self.assertFalse(images._usable(3000, 1000, "image/webp"))
+        self.assertFalse(images._usable(700, 1000, "image/webp"))
+        self.assertFalse(images._usable(800, 0, "image/png"))
+
+    def test_only_attribution_licences_get_a_credit_line(self):
+        self.assertEqual(images.attribution({"license": "CC BY-SA 4.0", "artist": "A. Author"}),
+                         "Image: A. Author, CC BY-SA 4.0")
+        self.assertEqual(images.attribution({"license": "CC BY 2.0", "source": "Openverse"}),
+                         "Image: Openverse, CC BY 2.0")
+        self.assertEqual(images.attribution({"license": "CC0", "artist": "A. Author"}), "")
+        self.assertEqual(images.attribution({"license": "Public domain (PD)", "artist": "A. Author"}), "")
+
+    def test_markup_is_stripped_from_catalog_text(self):
+        self.assertEqual(images._clean("<a href='x'>A &amp; B</a>"), "A & B")
+
+
+class PostStoreTest(TemporaryStore):
+    def test_draft_publish_and_failure_states(self):
+        draft = self.store.save_draft({"topic": "T", "format": "story", "text": "x"})
+        failed = self.store.save_draft({"topic": "U", "format": "story", "text": "y"})
+        self.store.mark_published(draft, "https://example.invalid/post/1")
+        self.store.mark_failed(failed)
+        states = {post["id"]: post["status"] for post in self.store.recent()}
+        self.assertEqual(states, {draft: "published", failed: "failed"})
+        self.assertEqual(self.store.stats(), {"total": 2, "published": 1})
+        self.assertEqual([post["id"] for post in self.store.posts_to_measure()], [draft])
+
+    def test_ranking_weighs_comments_over_reposts_over_reactions(self):
+        reactions = self.publish("Reactions", reactions=3)
+        comments = self.publish("Comments", comments=2)
+        reposts = self.publish("Reposts", reposts=2)
+        self.assertEqual([post["id"] for post in self.store.ranked()], [comments, reposts, reactions])
+        self.assertEqual(store_module.engagement({"reactions": 1, "comments": 1, "reposts": 1}), 6)
+
+    def test_the_latest_insight_and_missing_metrics(self):
+        self.assertEqual(self.store.latest_insight(), "")
+        self.store.set_insight("first")
+        self.store.set_insight("second")
+        self.assertEqual(self.store.latest_insight(), "second")
+        self.assertEqual(self.store.latest_metrics(999), {"reactions": 0, "comments": 0, "reposts": 0})
+
+
+class FakeSession:
+    def __init__(self):
+        self.closed = False
+
+    def evaluate(self, expression, **_):
+        return "https://example.invalid/page" if "location.href" in expression else "<html></html>"
+
+    def screenshot(self, path):
+        Path(path).write_bytes(b"png")
+
+    def navigate(self, url, timeout=90.0):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class PublishFailureTest(TemporaryStore):
+    """A failed publish saves the page, marks the draft failed and still raises."""
+
+    def setUp(self):
+        super().setUp()
+        self.session = FakeSession()
+        picked = {"title": "File:Diagram.png", "path": str(self.root / "image.jpg"), "source": "Openverse",
+                  "license": "CC0"}
+        for target, name, value in (
+            (poster, "DB_FILE", self.root / "posts.sqlite3"),
+            (poster, "IMAGE_DIR", self.root / "images"),
+            (poster, "DIAGNOSTICS_DIR", self.root / "diagnostics"),
+            (poster, "load_topics", lambda: [("mini_lesson", "Queues", "")]),
+            (poster, "load_style", lambda: ""),
+            (poster, "key_file", lambda: None),
+            (poster.content, "read_api_key", lambda path: "key"),
+            (poster.content, "generate", lambda *a, **k: {"text": "A post about queues", "topic": "Queues",
+                                                          "format": "mini_lesson", "image_queries": []}),
+            (poster.images, "find_image", lambda *a, **k: dict(picked)),
+            (poster.cdp, "attach", lambda: self.session),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_page_is_saved_and_the_draft_marked_failed(self):
+        error = poster.linkedin_ui.PublishError("Post button is not clickable")
+        with patch.object(poster.linkedin_ui, "publish", side_effect=error), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(poster.linkedin_ui.PublishError):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        saved = sorted(path.suffix for path in (self.root / "diagnostics").iterdir())
+        self.assertEqual(saved, [".html", ".png", ".txt"])
+        self.assertIn("publish-failed", next((self.root / "diagnostics").glob("*.txt")).read_text(encoding="utf-8"))
+        self.assertEqual(self.store.recent()[0]["status"], "failed")
+        self.assertTrue(self.session.closed)
+
+    def test_a_successful_publish_saves_nothing(self):
+        with patch.object(poster.linkedin_ui, "publish"), \
+                patch.object(poster.linkedin_ui, "latest_post_url", return_value="https://example.invalid/p/1"), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertFalse((self.root / "diagnostics").exists())
+        self.assertEqual(self.store.recent()[0]["status"], "published")
+
+    def test_a_failed_metrics_page_is_saved_and_the_batch_goes_on(self):
+        first = self.publish("First")
+        second = self.publish("Second")
+
+        def metrics(session, url):
+            if url.endswith(f"/{second}"):
+                raise poster.linkedin_ui.PublishError("counters missing")
+            return {"reactions": 4, "comments": 1, "reposts": 0}
+        out = io.StringIO()
+        with patch.object(poster.linkedin_ui, "read_metrics", side_effect=metrics), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(out):
+            poster.metrics(argparse.Namespace(days=21))
+        self.assertIn(f'"post_id": {first}', out.getvalue())
+        self.assertEqual(len(list((self.root / "diagnostics").glob("*metrics-failed.txt"))), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

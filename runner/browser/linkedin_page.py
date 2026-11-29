@@ -1,0 +1,52 @@
+"""Everything the jobs rely on in LinkedIn's pages: addresses, selectors, texts and button labels.
+
+LinkedIn changes its pages without notice. When a job starts failing, compare the page saved by
+runner.browser.diagnostics with the values here; they are the only place to adjust.
+All values are for the English interface of the logged-in account.
+"""
+
+# --- Addresses ------------------------------------------------------------------------------
+SEARCH_URL = (
+    "https://www.linkedin.com/search/results/people/?keywords={keywords}"
+    "&network=%5B%22S%22%2C%22O%22%5D&page={page}"
+)
+# LinkedIn opens the "add a note" dialog for a profile through this endpoint.
+# Going there directly makes an invitation independent of the search page that
+# the person was found on, which is what breaks when results are paginated.
+PRELOAD_URL = "https://www.linkedin.com/preload/search-custom-invite/?vanityName={vanity}"
+COMPOSE_URL = "https://www.linkedin.com/sharing/compose"
+ACTIVITY_URL = "https://www.linkedin.com/in/me/recent-activity/all/"
+FEED_URL = "https://www.linkedin.com/feed/"
+POST_URL = "https://www.linkedin.com/feed/update/urn:li:activity:{activity}/"
+PROFILE_URL = "https://www.linkedin.com/in/{slug}"
+# LinkedIn sends a signed-out or challenged session to these paths instead of the page asked for.
+SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
+
+# --- People search and invitations ----------------------------------------------------------
+# Each result card that can be invited has this link; its href carries vanityName=<slug>.
+INVITE_LINK = 'a[aria-label^="Invite "]'
+INVITE_DIALOG_TEXT = "Add a note to your invitation"
+# Shown by LinkedIn's weekly-limit window, before the dialog or instead of a sent invitation.
+INVITE_LIMIT_TEXT = "invitation limit"
+ADD_NOTE_LABEL = "Add a note"
+SEND_LABEL = "Send"
+SEND_WITHOUT_NOTE_LABEL = "Send without a note"
+
+# --- Post composer --------------------------------------------------------------------------
+COMPOSER_DIALOG = 'dialog[data-testid="dialog"]'
+COMPOSER_EDITOR = COMPOSER_DIALOG + " .ProseMirror"
+MEDIA_LABEL = "Media"
+FILE_INPUT = "input[type=file]"
+ALT_TEXT_LABEL = "Alternative text"
+ALT_TEXT_AREA = 'textarea[placeholder*="describe" i]'
+ALT_TEXT_CONFIRM_LABELS = ("Add", "Save")
+IMAGE_NEXT_LABEL = "Next"
+POST_LABEL = "Post"
+POST_DONE_TEXTS = ("Post successful", "View post")
+
+# --- Published posts ------------------------------------------------------------------------
+POST_ANALYTICS_LINK = 'a[href*="/analytics/post-summary/urn:li:activity:"]'
+# aria-label patterns (JavaScript regular expressions, case-insensitive) of the counters under a post.
+REACTIONS_LABELS = ("^Reaction button state", "reactions? button")
+COMMENTS_LABELS = ("^Comment$", "^Comments?$")
+REPOSTS_LABELS = ("^Repost$",)

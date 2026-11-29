@@ -1,5 +1,6 @@
 """Drive the logged-in LinkedIn session in the server browser: find recruiters and send invitations."""
 
+import json
 import random
 import sys
 import time
@@ -7,6 +8,8 @@ from datetime import date, datetime, timedelta
 from urllib.parse import quote, urlsplit
 
 from runner.browser import cdp
+from runner.browser import linkedin_page as page
+from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.scout.candidates import (
     build_note,
@@ -19,20 +22,9 @@ from runner.scout.candidates import (
 from runner.scout.invite_store import WEEKLY_COUNTED, InviteStore
 
 
-SEARCH_URL = (
-    "https://www.linkedin.com/search/results/people/?keywords={keywords}"
-    "&network=%5B%22S%22%2C%22O%22%5D&page={page}"
-)
-# LinkedIn opens the "add a note" dialog for a profile through this endpoint.
-# Going there directly makes an invitation independent of the search page that
-# the person was found on, which is what breaks when results are paginated.
-PRELOAD_URL = "https://www.linkedin.com/preload/search-custom-invite/?vanityName={vanity}"
 PAGES_PER_QUERY = 2
-# LinkedIn sends a signed-out or challenged session to these paths instead of the page asked for.
-SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
-# Shown by LinkedIn's weekly-limit window, before the dialog or instead of a sent invitation.
-LIMIT_TEXT = "invitation limit"
-DIALOG_TEXT = "Add a note to your invitation"
+# Invite outcomes after which the page is saved for diagnosis: LinkedIn may have changed it.
+DIAGNOSED_OUTCOMES = ("no_dialog", "no_send_button", "unconfirmed")
 # Exit code of a run stopped by a sign-in page or security check; the unit's
 # RestartPreventExitStatus keeps systemd from retrying it until someone signs in.
 BLOCKED_EXIT = 3
@@ -60,14 +52,17 @@ def cards(session: cdp.Session) -> list[dict]:
     return session.evaluate("""
         (() => {
           const out = [];
-          for (const invite of document.querySelectorAll('a[aria-label^="Invite "]')) {
+          for (const invite of document.querySelectorAll(%s)) {
             const href = invite.getAttribute('href') || '';
             const match = href.match(/vanityName=([^&]+)/);
             if (!match) continue;
             let node = invite, card = '';
             for (let i = 0; i < 8 && node; i++) {
               const text = (node.innerText || '').trim();
-              if (text.length > 20 && text.length < 500 && /•\\s*(1st|2nd|3rd)/.test(text)) card = text;
+              // Stop at the first ancestor that also holds another person: its text would mix two cards.
+              const degrees = (text.match(/•\\s*(1st|2nd|3rd)/g) || []).length;
+              if (degrees > 1 || node.querySelectorAll(%s).length > 1) break;
+              if (text.length > 20 && text.length < 500 && degrees === 1) card = text;
               node = node.parentElement;
             }
             if (!card) continue;
@@ -75,7 +70,7 @@ def cards(session: cdp.Session) -> list[dict]:
           }
           return out;
         })()
-    """) or []
+    """ % (json.dumps(page.INVITE_LINK), json.dumps(page.INVITE_LINK))) or []
 
 
 class SessionBlocked(RuntimeError):
@@ -85,26 +80,26 @@ class SessionBlocked(RuntimeError):
 def session_blocked(session: cdp.Session) -> bool:
     url = session.evaluate("location.href") or ""
     path = urlsplit(str(url)).path
-    return any(path == marker or path.startswith(marker + "/") for marker in SIGNED_OUT_PATHS)
+    return any(path == marker or path.startswith(marker + "/") for marker in page.SIGNED_OUT_PATHS)
 
 
 def open_invite_dialog(session: cdp.Session, slug: str) -> bool:
     """Open the invitation dialog for one profile, wherever it was discovered."""
-    session.navigate(PRELOAD_URL.format(vanity=quote(slug, safe="")))
+    session.navigate(page.PRELOAD_URL.format(vanity=quote(slug, safe="")))
     if session_blocked(session):
         return False
     for _ in range(15):
         time.sleep(1.0)
-        if session.deep_contains(DIALOG_TEXT):
+        if session.deep_contains(page.INVITE_DIALOG_TEXT):
             return True
     return False
 
 
-def open_search(session: cdp.Session, query: str, page: int = 1) -> bool:
-    session.navigate(SEARCH_URL.format(keywords=quote(query), page=page))
+def open_search(session: cdp.Session, query: str, page_number: int = 1) -> bool:
+    session.navigate(page.SEARCH_URL.format(keywords=quote(query), page=page_number))
     if session_blocked(session):
         raise SessionBlocked(f"search for {query!r} landed on a sign-in or security page")
-    if not session.wait_for("document.querySelectorAll('a[aria-label^=\"Invite \"]').length > 0", timeout=30):
+    if not session.wait_for(f"document.querySelectorAll({json.dumps(page.INVITE_LINK)}).length > 0", timeout=30):
         return False
     for _ in range(3):
         session.evaluate("window.scrollBy(0, 1600)")
@@ -112,7 +107,8 @@ def open_search(session: cdp.Session, query: str, page: int = 1) -> bool:
     return True
 
 
-def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
+def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: bool = True,
+            recorder: Recorder | None = None) -> list[dict]:
     found: dict[str, dict] = {}
     companies = excluded_companies()
     terms = stack_terms()
@@ -120,13 +116,15 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
     total_steps = len(queries) * PAGES_PER_QUERY
     step = 0
     for query in queries:
-        for page in range(1, PAGES_PER_QUERY + 1):
+        for page_number in range(1, PAGES_PER_QUERY + 1):
             step += 1
             if len(found) >= wanted:
                 return list(found.values())
             try:
-                if not open_search(session, query, page):
-                    print(f"[{step}/{total_steps}] no results: {query} p{page}", file=sys.stderr, flush=True)
+                if not open_search(session, query, page_number):
+                    print(f"[{step}/{total_steps}] no results: {query} p{page_number}", file=sys.stderr, flush=True)
+                    if recorder is not None:
+                        recorder.capture(session, "search-no-results")
                     continue
                 for card in cards(session):
                     candidate = candidate_from_card(card, companies, terms)
@@ -134,7 +132,7 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
                         continue
                     found.setdefault(candidate["profile_url"], candidate)
                 failures = 0
-                print(f"[{step}/{total_steps}] {query} p{page} -> {len(found)} candidates",
+                print(f"[{step}/{total_steps}] {query} p{page_number} -> {len(found)} candidates",
                       file=sys.stderr, flush=True)
             except (cdp.BrowserError, OSError) as error:
                 failures += 1
@@ -151,33 +149,33 @@ def invite(session: cdp.Session, slug: str, note: str = "") -> str:
     if not open_invite_dialog(session, slug):
         if session_blocked(session):
             return "blocked"
-        if session.deep_contains(LIMIT_TEXT):
+        if session.deep_contains(page.INVITE_LIMIT_TEXT):
             return "limit_reached"
         return "no_dialog"
 
-    if note and session.dom_click_text("Add a note"):
+    if note and session.dom_click_text(page.ADD_NOTE_LABEL):
         time.sleep(2.0)
         area = session.find_node_by_name("textarea")
         if area is not None:
             session.set_value(area, note)
             time.sleep(random.uniform(1.0, 2.0))
-            if not session.dom_click_text("Send"):
+            if not session.dom_click_text(page.SEND_LABEL):
                 return "no_send_button"
-        elif not session.dom_click_text("Send without a note"):
+        elif not session.dom_click_text(page.SEND_WITHOUT_NOTE_LABEL):
             return "no_send_button"
-    elif not session.dom_click_text("Send without a note") and not session.dom_click_text("Send"):
+    elif not session.dom_click_text(page.SEND_WITHOUT_NOTE_LABEL) and not session.dom_click_text(page.SEND_LABEL):
         return "no_send_button"
 
     for _ in range(12):
         time.sleep(1.5)
-        if not session.deep_contains(DIALOG_TEXT):
+        if not session.deep_contains(page.INVITE_DIALOG_TEXT):
             break
     # A closed dialog alone proves nothing: the limit window or a sign-in page also replace it.
     if session_blocked(session):
         return "blocked"
-    if session.deep_contains(LIMIT_TEXT):
+    if session.deep_contains(page.INVITE_LIMIT_TEXT):
         return "limit_reached"
-    if session.deep_contains(DIALOG_TEXT):
+    if session.deep_contains(page.INVITE_DIALOG_TEXT):
         return "unconfirmed"
     return "sent"
 
@@ -224,12 +222,14 @@ def run(
         if answer:
             return answer
         session = cdp.attach()
+        recorder = Recorder("invite", store.path.parent / "diagnostics")
         try:
             session.call("Page.enable")
             session.call("Runtime.enable")
             attempted = store.attempted()
             try:
-                found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run)
+                found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run,
+                                recorder=recorder)
             except SessionBlocked as error:
                 print(f"session blocked: {error}", file=sys.stderr, flush=True)
                 return {"status": "blocked", "sent": 0, "results": []}
@@ -264,6 +264,8 @@ def run(
                     })
                     return {"status": "browser_error", "sent": sent, "results": results}
                 store.record(person, outcome, note)
+                if outcome in DIAGNOSED_OUTCOMES:
+                    recorder.capture(session, outcome)
                 if outcome in WEEKLY_COUNTED:
                     counted += 1
                 results.append({

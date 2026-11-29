@@ -12,9 +12,9 @@
 | Путь | Что там |
 |---|---|
 | `server_runner.py` | единая точка входа: `scout`, `post`, `tidy-tabs` |
-| `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn |
+| `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn: `candidates.py` — разбор карточек, приоритеты и тексты заметок, `invite_store.py` — история попыток, `scout_linkedin.py` — сценарий в браузере |
 | `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
-| `runner/browser/` | общая работа с Chrome через DevTools: клиент `cdp.py` (им пользуются и приглашения, и постер), `linkedin_ui.py` для постера, `tidy_tabs.py` |
+| `runner/browser/` | общая работа с Chrome через DevTools: клиент `cdp.py` (им пользуются и приглашения, и постер), `linkedin_ui.py` для постера, `tidy_tabs.py`; `linkedin_page.py` — все адреса, селекторы и надписи кнопок LinkedIn в одном месте; `diagnostics.py` — сохранение страницы при сбое |
 | `deploy/systemd/` | юниты и таймеры всех задач |
 | `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome; его демо-страница запускается через `/opt/server-runner/server_runner.py scout` |
 | `deploy/migrate-from-recruiter-scout.sh` | разовый перенос сервера со старой установки |
@@ -134,6 +134,18 @@ python -B server_runner.py scout demo-serve
 
 Переменные `POSTER_CONFIG` и `POSTER_DATA` переопределяют эти каталоги.
 
+## Когда LinkedIn меняет страницы
+
+Все адреса, CSS-селекторы, тексты и надписи кнопок, на которые опираются задачи, лежат в `runner/browser/linkedin_page.py` (английский интерфейс аккаунта); тест не даёт им появиться в других модулях. Если шаг в браузере не удался, задача сохраняет скриншот, HTML страницы и её адрес (`.png`, `.html`, `.txt` с общим именем `<время>-<pid>-<номер>-<задача>-<причина>`):
+
+| Задача | Когда сохраняет | Каталог |
+|---|---|---|
+| `scout invite` | приглашение закончилось `no_dialog`, `no_send_button`, `unconfirmed`; поиск не нашёл ни одной карточки | `diagnostics/` рядом с `invites.sqlite3`, на сервере `/var/lib/server-runner/scout/diagnostics/` |
+| `post publish` | публикация упала | `/var/lib/server-runner/diagnostics/` |
+| `post metrics` | не удалось прочитать метрики поста | `/var/lib/server-runner/diagnostics/` |
+
+За прогон сохраняется не больше 5 страниц, в каталоге остаются 60 последних, каталог создаётся с правами `0700`: в сохранённых страницах данные аккаунта. Ошибка при сохранении только пишется в журнал и задачу не останавливает. Порядок разбора: открыть `.png`, найти в `.html` нужную кнопку или текст и поправить значение в `linkedin_page.py`.
+
 ```sh
 systemctl start server-runner-post.service                       # опубликовать сейчас
 systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key \
@@ -201,4 +213,7 @@ journalctl -u server-runner-invite.service -n 30
 
 ```sh
 python -B -m unittest discover -s tests -v
+python -B tools/run_tests_on_host.py root@HOST --key ~/.ssh/KEY     # тот же набор на Linux-сервере
 ```
+
+`tests/test_page_scripts.py` запускает скрипты постера и приглашений в настоящем headless Chrome на выдуманных страницах с той же структурой, что описана в `linkedin_page.py`. Тест проверяет сами скрипты и вызовы DevTools, но не то, что LinkedIn по-прежнему так выглядит. Без Chrome он пропускается; путь к нужному бинарнику задаёт `SERVER_RUNNER_TEST_CHROME`. Тестам постера `requests` и `Pillow` не нужны: если их нет, тесты подставляют заглушки.

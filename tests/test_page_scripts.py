@@ -1,0 +1,286 @@
+"""The page scripts of the poster and the invitations, run in a real headless Chrome on invented pages.
+
+These pages imitate only the structure the jobs depend on (the values in runner/browser/linkedin_page.py);
+they prove that the scripts and the DevTools calls work, not that LinkedIn still looks like this.
+Skipped when no Chrome is installed; SERVER_RUNNER_TEST_CHROME points at a specific binary.
+"""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from runner.browser import cdp, linkedin_page, linkedin_ui  # noqa: E402
+from runner.scout import scout_linkedin  # noqa: E402
+
+CHROME_CANDIDATES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+WINDOWS_CHROME = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe"
+START_SECONDS = 30
+
+
+def chrome_binary() -> str | None:
+    configured = os.environ.get("SERVER_RUNNER_TEST_CHROME")
+    if configured:
+        return configured
+    for name in CHROME_CANDIDATES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return str(WINDOWS_CHROME) if WINDOWS_CHROME.exists() else None
+
+
+COMPOSER = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<div id="image-step" style="display:none">
+  <button aria-label="Alternative text">Alt</button>
+  <div id="alt"></div>
+  <button id="next">Next</button>
+</div>
+<dialog open data-testid="dialog" style="position:static">
+  <div class="ProseMirror" contenteditable="true" style="min-height:40px"></div>
+  <button aria-label="Media"><span>Media</span></button>
+  <button id="post">Post</button>
+</dialog>
+<script>
+window.__result = {};
+const stuck = location.search.includes('stuck');
+const dialog = document.querySelector('dialog');
+const step = document.getElementById('image-step');
+const post = document.getElementById('post');
+document.querySelector('[aria-label="Media"]').onclick = () => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.onchange = () => {
+    window.__result.file = input.files[0] ? input.files[0].name : '';
+    post.disabled = true;
+    step.style.display = 'block';
+  };
+  document.body.appendChild(input);
+};
+document.querySelector('[aria-label="Alternative text"]').onclick = () => {
+  const area = document.createElement('textarea');
+  area.placeholder = 'Describe this image';
+  const add = document.createElement('button');
+  add.innerText = 'Add';
+  add.onclick = () => { window.__result.alt = area.value; area.remove(); add.remove(); };
+  document.getElementById('alt').append(area, add);
+};
+document.getElementById('next').onclick = () => { step.style.display = 'none'; post.disabled = false; };
+post.onclick = () => {
+  window.__result.text = document.querySelector('.ProseMirror').innerText;
+  if (!stuck) dialog.remove();
+};
+</script></body></html>"""
+
+METRICS = """<!doctype html><html><body>
+<button aria-label="Reaction button state: no reaction">12</button>
+<button aria-label="Comment">3 comments</button>
+<button aria-label="Repost">1.2K reposts</button>
+<button aria-label="Send">Send</button>
+</body></html>"""
+
+ACTIVITY = """<!doctype html><html><body>
+<a href="https://example.invalid/analytics/post-summary/urn:li:activity:111/">stats</a>
+<a href="https://example.invalid/analytics/post-summary/urn:li:activity:222/">stats</a>
+<a href="https://example.invalid/analytics/post-summary/urn:li:activity:111/">stats again</a>
+</body></html>"""
+
+METRICS_SHORT = """<!doctype html><html><body>
+<button aria-label="Reaction button state: like">3M</button>
+<button aria-label="Comments">1 comment</button>
+<button aria-label="Repost">Repost</button>
+</body></html>"""
+
+POST_PAGE = """<!doctype html><html><body><p>{text}</p></body></html>"""
+
+SEARCH = """<!doctype html><html><body><ul>
+<li><div><span>Example Person</span><span> • 2nd</span></div>
+  <div>IT Recruiter at Example Staffing · Kyiv, Ukraine</div>
+  <a aria-label="Invite Example Person to connect"
+     href="https://example.invalid/preload/search-custom-invite/?vanityName=example-person">Connect</a></li>
+<li><div>Too short</div>
+  <a aria-label="Invite Short to connect" href="https://example.invalid/?vanityName=short">Connect</a></li>
+<li><div><span>Other Person</span><span> • 3rd</span></div><div>Talent partner, remote teams</div>
+  <a aria-label="Follow Other Person" href="https://example.invalid/in/other">Follow</a></li>
+</ul></body></html>"""
+
+INVITE = """<!doctype html><html><body>
+<div id="dialog"><h2>Add a note to your invitation</h2>
+  <button id="add">Add a note</button>
+  <button id="plain">Send without a note</button>
+</div>
+<script>
+window.__result = {};
+const mode = new URLSearchParams(location.search).get('mode') || '';
+const dialog = document.getElementById('dialog');
+function sent(note) {
+  window.__result = {note: note};
+  if (mode === 'limit') { dialog.innerHTML = "<p>You've reached the weekly invitation limit</p>"; return; }
+  if (mode !== 'stays') dialog.remove();
+}
+document.getElementById('plain').onclick = () => sent('');
+document.getElementById('add').onclick = () => {
+  const area = document.createElement('textarea');
+  const send = document.createElement('button');
+  send.innerText = 'Send';
+  send.onclick = () => sent(area.value);
+  dialog.append(area, send);
+};
+</script></body></html>"""
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def fast_time():
+    """linkedin_ui and scout_linkedin pause between steps for a real page; the invented pages react at once."""
+    return types.SimpleNamespace(sleep=lambda seconds: time.sleep(min(seconds, 0.05)), monotonic=time.monotonic,
+                                 time=time.time, strftime=time.strftime)
+
+
+@unittest.skipUnless(chrome_binary(), "no Chrome installed")
+class PageScriptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pages = Path(tempfile.mkdtemp(prefix="server-runner-pages-"))
+        cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
+        for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY),
+                           ("search.html", SEARCH), ("invite.html", INVITE),
+                           ("post-111.html", POST_PAGE.format(text="An older post about caching")),
+                           ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
+            (cls.pages / name).write_text(text, encoding="utf-8")
+        (cls.pages / "image.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        cls.port = free_port()
+        command = [chrome_binary(), "--headless=new", f"--remote-debugging-port={cls.port}",
+                   f"--user-data-dir={cls.profile}", "--no-first-run", "--no-default-browser-check",
+                   "--disable-gpu", "--window-size=1200,900", "about:blank"]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            command.insert(1, "--no-sandbox")
+        cls.chrome = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + START_SECONDS
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/json/version", timeout=2):
+                    break
+            except OSError:
+                if time.monotonic() > deadline or cls.chrome.poll() is not None:
+                    cls.tearDownClass()
+                    raise unittest.SkipTest("Chrome did not open its debugging port")
+                time.sleep(0.3)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.chrome.terminate()
+        try:
+            cls.chrome.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            cls.chrome.kill()
+            cls.chrome.wait(timeout=15)
+        for folder in (cls.pages, cls.profile):
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def setUp(self):
+        self.session = cdp.attach(self.port)
+        self.addCleanup(self.session.close)
+        self.session.call("Page.enable")
+        self.session.call("Runtime.enable")
+        for target in (linkedin_ui, scout_linkedin):
+            patcher = patch.object(target, "time", fast_time())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def url(self, name, query=""):
+        return (self.pages / name).as_uri() + query
+
+    def use(self, **values):
+        for name, value in values.items():
+            patcher = patch.object(linkedin_page, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def result(self):
+        return self.session.evaluate("window.__result")
+
+    # --- poster -------------------------------------------------------------------------------
+    def test_publish_types_the_text_attaches_the_image_with_alt_text_and_posts(self):
+        self.use(COMPOSE_URL=self.url("composer.html"))
+        text = "Queues decouple producers from consumers.\n\nThat is why retries stay cheap."
+        linkedin_ui.publish(self.session, text, self.pages / "image.jpg", "A queue diagram. Image: CC0")
+        result = self.result()
+        self.assertEqual(result["file"], "image.jpg")
+        self.assertEqual(result["alt"], "A queue diagram. Image: CC0")
+        self.assertEqual(" ".join(result["text"].split()), " ".join(text.split()))
+        self.assertFalse(self.session.evaluate(f"!!document.querySelector({json.dumps(linkedin_page.COMPOSER_DIALOG)})"))
+
+    def test_a_composer_that_does_not_close_is_a_publish_error(self):
+        self.use(COMPOSE_URL=self.url("composer.html", "?stuck"))
+        with self.assertRaisesRegex(linkedin_ui.PublishError, "not confirmed"):
+            linkedin_ui.publish(self.session, "A short post about caches.", None)
+        self.assertEqual(self.result()["text"].strip(), "A short post about caches.")
+
+    def test_a_missing_composer_is_a_publish_error(self):
+        self.use(COMPOSE_URL=self.url("metrics.html"))
+        with self.assertRaisesRegex(linkedin_ui.PublishError, "composer did not open"):
+            linkedin_ui.open_composer(self.session, timeout=2)
+
+    def test_metrics_are_read_from_the_counter_labels(self):
+        self.assertEqual(linkedin_ui.read_metrics(self.session, self.url("metrics.html")),
+                         {"reactions": 12, "comments": 3, "reposts": 1200})
+        # A letter of the word after the number ("comment", "like") is not a K or M multiplier.
+        self.assertEqual(linkedin_ui.read_metrics(self.session, self.url("metrics-short.html")),
+                         {"reactions": 3000000, "comments": 1, "reposts": 0})
+
+    def test_the_published_post_is_found_by_its_text(self):
+        self.use(ACTIVITY_URL=self.url("activity.html"), POST_URL=self.pages.as_uri() + "/post-{activity}.html")
+        url = linkedin_ui.latest_post_url(self.session, "Queues decouple producers from consumers. And more.")
+        self.assertEqual(url, self.url("post-222.html"))
+
+    # --- invitations --------------------------------------------------------------------------
+    def test_search_cards_are_read_from_invite_links(self):
+        self.session.navigate(self.url("search.html"))
+        cards = scout_linkedin.cards(self.session)
+        self.assertEqual([card["slug"] for card in cards], ["example-person"])
+        self.assertIn("IT Recruiter at Example Staffing", cards[0]["text"])
+        # The short card's own text has no degree, and the list around it holds two people.
+        self.assertNotIn("Other Person", cards[0]["text"])
+
+    def test_an_invitation_with_a_note_is_typed_and_sent(self):
+        self.use(PRELOAD_URL=self.url("invite.html", "?vanityName={vanity}"))
+        self.assertEqual(scout_linkedin.invite(self.session, "example-person", "Hi Example, glad to connect."), "sent")
+        self.assertEqual(self.result(), {"note": "Hi Example, glad to connect."})
+
+    def test_an_invitation_without_a_note_is_sent(self):
+        self.use(PRELOAD_URL=self.url("invite.html", "?vanityName={vanity}"))
+        self.assertEqual(scout_linkedin.invite(self.session, "example-person"), "sent")
+        self.assertEqual(self.result(), {"note": ""})
+
+    def test_a_limit_window_and_a_dialog_that_stays_are_not_sent(self):
+        self.use(PRELOAD_URL=self.url("invite.html", "?mode=limit&vanityName={vanity}"))
+        self.assertEqual(scout_linkedin.invite(self.session, "example-person"), "limit_reached")
+        self.use(PRELOAD_URL=self.url("invite.html", "?mode=stays&vanityName={vanity}"))
+        self.assertEqual(scout_linkedin.invite(self.session, "example-person"), "unconfirmed")
+
+    def test_a_page_without_the_dialog_is_no_dialog(self):
+        self.use(PRELOAD_URL=self.url("metrics.html", "?vanityName={vanity}"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scout_linkedin.invite(self.session, "example-person"), "no_dialog")
+
+
+if __name__ == "__main__":
+    unittest.main()
