@@ -61,23 +61,31 @@ POST_SCHEMA = """\
 {"topic_title": "short topic name",
  "format": "diagram|story|hot_take|mini_lesson|riddle",
  "text": "the post, with \\n\\n between paragraphs",
- "image_query": "3-6 English words for finding a REAL diagram or photo on Wikimedia Commons",
- "image_queries": ["two or three alternative English search phrases"]}"""
+ "image_query": "3-6 English words for an image that EXPLAINS the post (a diagram, data structure, architecture schema, or the riddle's setup) or is an IT meme about it; never a generic photo of servers, racks, data centers, keyboards, code on a screen or people at laptops",
+ "image_queries": ["two or three alternative English search phrases of the same kind"]}"""
 
-VISION_PROMPT = """You are checking an image for a technical LinkedIn post about: {topic}.
+VISION_PROMPT = """You are choosing the image for a technical LinkedIn post about: {topic}.
 
-The image must genuinely illustrate that topic: a diagram, schema, photo of the relevant
-technology, or a picture of the concrete subject the post talks about. Reject anything from
-a different domain even when it looks technical: an airline reservation diagram does not
-illustrate microservices, a city map does not illustrate a network, a portrait does not
-illustrate a riddle. Reject logos, memes, decorative art, and screenshots with unreadable text.
-The post is in English: any readable text in the image must be English. Reject images whose
-labels are in another language or script (Arabic, Cyrillic, Chinese and so on), even when
-the picture itself fits. Images without text are fine.
-When in doubt, answer false.
+An image earns its place only in one of two ways:
+- "explains": it helps the reader understand the post: a diagram, schema, data structure,
+  architecture or sequence, a chart of the mechanism, or the setup of the riddle.
+- "meme": IT humour that fits this post's point and would make an engineer smile.
+Everything else is "decorative" (a generic photo of servers, racks, cables, data centers,
+keyboards, code on a screen, people at laptops, stock art, logos) or "unrelated" (another
+domain, even when it looks technical). Decorative images add nothing and are rejected.
 
-Answer with JSON only: {{"relevant": true|false, "what": "max 12 words describing the image",
-"why": "max 20 words explaining the verdict"}}"""
+The post is in English: any readable text in the image must be English. Text in another
+language or script (Arabic, Cyrillic, Chinese and so on) makes the image "unrelated".
+Unreadable or tiny text counts against the score.
+
+Score 1-10 how much this image helps THIS post. 7 or more means you would put it under the post.
+
+Answer with JSON only: {{"kind": "explains|meme|decorative|unrelated", "score": 1-10,
+"what": "max 12 words describing the image", "why": "max 20 words explaining the verdict"}}"""
+
+# Image kinds that may go under a post, and the lowest score the vision check must give them.
+IMAGE_KINDS = ("explains", "meme")
+MIN_IMAGE_SCORE = 7
 
 
 class LLMError(RuntimeError):
@@ -312,7 +320,13 @@ def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]
     except LLMError:
         # No readable verdict, even after the retry: the image is not approved.
         return False, "no verdict"
-    return bool(verdict.get("relevant")), str(verdict.get("what", ""))[:120]
+    kind = str(verdict.get("kind", "")).strip().lower()
+    try:
+        score = float(verdict.get("score"))
+    except (TypeError, ValueError):
+        score = 0.0
+    what = str(verdict.get("what", ""))[:120]
+    return kind in IMAGE_KINDS and score >= MIN_IMAGE_SCORE, what
 
 
 def learn(api_key: str, posts: list[dict]) -> str:
