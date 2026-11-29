@@ -309,7 +309,7 @@ class BrowserLockTest(unittest.TestCase):
         invite_call.assert_not_called()
 
     def test_a_flock1_holder_excludes_the_code_lock_where_flock_exists(self):
-        """On Linux the competing holder is flock(1), exactly as in the units."""
+        # On Linux the competing holder is flock(1), exactly as in the units.
         from runner.browser.lock import BrowserBusy, browser_lock
 
         flock = shutil.which("flock")
