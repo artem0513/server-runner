@@ -335,7 +335,6 @@ class BrowserLockTest(unittest.TestCase):
 
     def test_the_linux_branch_uses_a_nonblocking_exclusive_flock_on_a_read_only_descriptor(self):
         # The Linux branch is loaded with a recording fcntl on any OS; the host run covers real flock(1).
-        import importlib
         import os
         import types
 
@@ -356,23 +355,27 @@ class BrowserLockTest(unittest.TestCase):
             opened.append(flags)
             return real_open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), mode)
 
-        import runner.browser.lock as lock_module
+        # A separate module object from the same file: the real runner.browser.lock is never touched.
+        import importlib.util
+        source = ROOT / "runner" / "browser" / "lock.py"
+        spec = importlib.util.spec_from_file_location("linux_lock_under_test", source)
+        linux_lock = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {"fcntl": fake}), patch.object(sys, "platform", "linux"):
-            linux_lock = importlib.reload(lock_module)
-            try:
-                with tempfile.TemporaryDirectory() as directory, \
-                        patch.object(linux_lock.os, "open", recording_open), \
-                        patch.object(linux_lock.time, "sleep"):
-                    with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=30, interval=0.1):
-                        self.assertEqual(calls, [fake.LOCK_EX | fake.LOCK_NB] * 3)
-                    held["busy_polls"] = 10**6
-                    clock = iter([0.0, 1.0, 99.0])
-                    with patch.object(linux_lock.time, "monotonic", lambda: next(clock)):
-                        with self.assertRaises(linux_lock.BrowserBusy):
-                            with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=5):
-                                pass
-            finally:
-                importlib.reload(lock_module)
+            spec.loader.exec_module(linux_lock)
+        self.assertIs(linux_lock.fcntl, fake)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(linux_lock.os, "open", recording_open), \
+                patch.object(linux_lock.time, "sleep"):
+            with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=30, interval=0.1):
+                self.assertEqual(calls, [fake.LOCK_EX | fake.LOCK_NB] * 3)
+            held["busy_polls"] = 10**6
+            clock = iter([0.0, 1.0, 99.0])
+            with patch.object(linux_lock.time, "monotonic", lambda: next(clock)):
+                with self.assertRaises(linux_lock.BrowserBusy):
+                    with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=5):
+                        pass
+        import runner.browser.lock as real_lock
+        self.assertIsNot(getattr(real_lock, "fcntl", None), fake)
         self.assertEqual(calls[3], fake.LOCK_UN)
         self.assertTrue(all(flags & os.O_CREAT for flags in opened))
         self.assertFalse(any(flags & (os.O_WRONLY | os.O_RDWR) for flags in opened))
