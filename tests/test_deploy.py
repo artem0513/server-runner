@@ -393,5 +393,47 @@ class DeployDocsTest(unittest.TestCase):
         self.assertNotIn("cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/", text)
 
 
+def real_systemd_missing():
+    if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return "needs root on Linux"
+    if shutil.which("systemctl") is None or not Path("/run/systemd/system").is_dir():
+        return "needs a running systemd"
+    return ""
+
+
+@unittest.skipIf(real_systemd_missing(), real_systemd_missing() or "")
+class RealSystemdBootStartTest(unittest.TestCase):
+    """What the installers rely on: an old boot link is still seen and removed after the unit loses [Install]."""
+
+    NAME = "server-runner-test-boot-probe.service"
+
+    def setUp(self):
+        self.unit = Path("/etc/systemd/system") / self.NAME
+        self.link = Path("/etc/systemd/system/multi-user.target.wants") / self.NAME
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        self.link.unlink(missing_ok=True)
+        self.unit.unlink(missing_ok=True)
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+
+    def systemctl(self, *args):
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60)
+
+    def test_is_enabled_sees_and_disable_removes_a_boot_link_of_a_unit_without_install(self):
+        self.unit.write_text("[Unit]\nDescription=probe\n[Service]\nType=oneshot\nExecStart=/bin/true\n"
+                             "[Install]\nWantedBy=multi-user.target\n", encoding="utf-8")
+        self.systemctl("daemon-reload")
+        self.assertEqual(self.systemctl("enable", self.NAME).returncode, 0)
+        self.assertTrue(self.link.is_symlink())
+        # The new file, as deploy/systemd/scout-browser.service: no [Install], stopped when unneeded.
+        self.unit.write_text("[Unit]\nDescription=probe\nStopWhenUnneeded=yes\n[Service]\nType=oneshot\n"
+                             "ExecStart=/bin/true\n", encoding="utf-8")
+        self.systemctl("daemon-reload")
+        self.assertEqual(self.systemctl("is-enabled", "--quiet", self.NAME).returncode, 0)
+        self.assertEqual(self.systemctl("disable", self.NAME).returncode, 0)
+        self.assertFalse(self.link.exists() or self.link.is_symlink())
+
+
 if __name__ == "__main__":
     unittest.main()
