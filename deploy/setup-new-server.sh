@@ -69,6 +69,9 @@ release=$(. "$OS_RELEASE" && printf '%s %s' "${ID:-}" "${VERSION_ID:-}")
 REVISION=$(tr -d '[:space:]' < "$SOURCE/deploy/ARCHIVE_REVISION")
 if [[ ! $REVISION =~ ^[0-9a-f]{40}$ ]]; then
     if [[ -d $SOURCE/.git ]]; then
+        # The installed copy is the working tree, so it may carry the HEAD label only when it is exactly HEAD.
+        [[ -z $(git -C "$SOURCE" status --porcelain) ]] \
+            || fail "the checkout has uncommitted changes; commit them or use an archive made with git archive"
         REVISION=$(git -C "$SOURCE" rev-parse HEAD)
     else
         fail "deploy/ARCHIVE_REVISION holds no commit hash; use an archive made with git archive"
@@ -84,7 +87,8 @@ else
     if [[ -n $key_source ]]; then
         key=$(tr -d '\r\n' < "$key_source")
     else
-        [[ -r /dev/tty ]] || fail "no terminal to ask for the key; pass --deepseek-key-file PATH"
+        # Opening /dev/tty is the real test: it fails without a controlling terminal even when readable.
+        { : < /dev/tty; } 2> /dev/null || fail "no terminal to ask for the key; pass --deepseek-key-file PATH"
         read -rsp "DeepSeek API key (input is hidden): " key < /dev/tty
         printf '\n'
     fi

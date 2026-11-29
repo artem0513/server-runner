@@ -269,6 +269,37 @@ done
         self.assertIn("git archive", result.stderr)
         self.assertEqual(self.calls(), [line for line in self.calls() if line.startswith("dpkg")])
 
+    def test_a_checkout_is_installed_under_its_head_only_when_the_tree_is_clean(self):
+        if shutil.which("git") is None:
+            self.skipTest("no git")
+        (self.source / "deploy/ARCHIVE_REVISION").write_text("$Format:%H$\n", encoding="utf-8")
+        git = ["git", "-C", str(self.source), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        readme = self.source / "README.md"
+        readme.write_text(readme.read_text(encoding="utf-8") + "local edit\n", encoding="utf-8")
+        result = self.setup("--deepseek-key-file", str(self.key_file))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted changes", result.stderr)
+        self.assertFalse((self.prefix / "opt/server-runner").exists())
+        self.assertFalse(any(call.startswith("apt-get") for call in self.calls()))
+        subprocess.run(git + ["checkout", "-q", "--", "README.md"], check=True, capture_output=True)
+        result = self.setup("--deepseek-key-file", str(self.key_file))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.prefix / "opt/server-runner/REVISION").read_text(encoding="utf-8").strip(), head)
+
+    def test_without_a_terminal_the_key_prompt_asks_for_a_key_file(self):
+        result = subprocess.run(["setsid", "bash", str(self.source / "deploy/setup-new-server.sh")],
+                                env={**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                                     "SERVER_RUNNER_PREFIX": str(self.prefix), "SERVER_RUNNER_SKIP_TESTS": "1",
+                                     "SERVER_RUNNER_SYSTEMCTL": str(self.bin / "systemctl"),
+                                     "SERVER_RUNNER_OS_RELEASE": str(self.os_release)},
+                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("pass --deepseek-key-file PATH", result.stderr)
+        self.assertFalse(any(call.startswith("apt-get") for call in self.calls()))
+
     def test_a_websockify_download_that_does_not_match_its_checksum_is_refused(self):
         shutil.rmtree(self.prefix / "opt/scout-browser/vendor")
         result = self.setup("--deepseek-key-file", str(self.key_file))

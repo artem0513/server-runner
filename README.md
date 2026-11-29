@@ -180,6 +180,8 @@ journalctl -u server-runner-post.service -n 50 --no-pager
 
 3. Сделать шаги, которые скрипт печатает в конце: войти в LinkedIn в браузере сервера через `ssh -L 6080:/run/scout-browser/view.sock root@ВАШ-СЕРВЕР` и `http://localhost:6080/vnc.html`, заполнить свой профиль, темы и стиль постов, положить свои тексты приглашений в `/etc/server-runner/scout/notes.txt` (встроенные описывают автора), проверить `--dry-run` и включить таймеры.
 
+Архив для передачи собирается из чистого дерева командой `git archive --format=zip --prefix=server-runner/ -o server-runner.zip HEAD`: он распаковывается в каталог `server-runner/`, а `deploy/ARCHIVE_REVISION` в нём уже содержит хэш коммита.
+
 Обновление: распаковать новый архив и снова запустить `bash deploy/setup-new-server.sh`. Ключ, профиль, конфиги и данные останутся, код заменится, старая копия сохранится в `/opt/server-runner.prev`. Сменить ключ: `--replace-key`. Без терминала ключ можно передать файлом: `--deepseek-key-file ПУТЬ`.
 
 ## Сервер
