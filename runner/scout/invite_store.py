@@ -3,10 +3,15 @@
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 RUN_INTERVAL = timedelta(days=2)
+# Format of invites.attempted_at; written by record() and read back for the weekly count.
+ATTEMPT_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+# Outcomes that LinkedIn may have counted against the weekly invitation limit.
+# "unconfirmed" counts too: the dialog stayed open, but the invitation may still have gone out.
+WEEKLY_COUNTED = ("sent", "unconfirmed")
 
 
 class InviteStore:
@@ -66,7 +71,7 @@ class InviteStore:
                     attempted_at = excluded.attempted_at, headline = excluded.headline,
                     location = excluded.location, tier = excluded.tier, note = excluded.note
                 """, (person["profile_url"], person["name"], outcome,
-                      time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                      time.strftime(ATTEMPT_FORMAT),
                       person.get("headline", ""), person.get("location", ""), person.get("tier", 0), note))
 
     def sent_today(self) -> int:
@@ -76,6 +81,24 @@ class InviteStore:
                 (time.strftime("%Y-%m-%d") + "%",),
             ).fetchone()
             return int(row[0])
+
+    def sent_since(self, since: datetime) -> int:
+        """Invitations counted against LinkedIn's limit that were attempted at or after `since` (aware)."""
+        marks = ", ".join("?" * len(WEEKLY_COUNTED))
+        with closing(self.connect()) as database:
+            stamps = [row[0] for row in database.execute(
+                f"SELECT attempted_at FROM invites WHERE outcome IN ({marks})", WEEKLY_COUNTED)]
+        count = 0
+        for stamp in stamps:
+            try:
+                attempted = datetime.strptime(stamp, ATTEMPT_FORMAT)
+            except ValueError:
+                # An unreadable stamp is counted: the cap must err towards sending fewer invitations.
+                count += 1
+                continue
+            if attempted >= since:
+                count += 1
+        return count
 
     def last_run(self) -> date | None:
         with closing(self.connect()) as database:

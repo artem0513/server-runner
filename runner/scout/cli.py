@@ -9,7 +9,7 @@ from runner.scout.scout_deepseek import discover as discover_with_deepseek
 from runner.scout.scout_demo import demo_candidates, serve_demo
 from runner.scout.scout_harvest import discover as discover_profiles
 from runner.scout.invite_store import InviteStore
-from runner.scout.scout_linkedin import BLOCKED_EXIT, run as run_invites
+from runner.scout.scout_linkedin import BLOCKED_EXIT, WEEKLY_LIMIT, run as run_invites
 from runner.scout.scout_store import ScoutStore
 
 
@@ -39,6 +39,8 @@ def main(argv=None):
     invite.add_argument("--dry-run", action="store_true", help="Only list candidates, never click Connect")
     invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
     invite.add_argument("--force", action="store_true", help="Run even when the previous run is too recent")
+    invite.add_argument("--weekly-limit", type=int, default=WEEKLY_LIMIT,
+                        help="Maximum invitations in any 7 days, also with --force (default: %(default)s)")
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
     browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
     browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)
@@ -53,7 +55,7 @@ def main(argv=None):
             result = run_invites(
                 invite_store, profile,
                 limit=max(1, args.limit), dry_run=args.dry_run, pause=not args.no_pause,
-                force=args.force,
+                force=args.force, weekly_limit=max(0, args.weekly_limit),
             )
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return BLOCKED_EXIT if result.get("status") == "blocked" else 0

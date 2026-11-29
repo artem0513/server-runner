@@ -3,7 +3,7 @@
 import random
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timedelta
 from urllib.parse import quote, urlsplit
 
 from runner.browser import cdp
@@ -16,7 +16,7 @@ from runner.scout.candidates import (
     search_queries,
     stack_terms,
 )
-from runner.scout.invite_store import InviteStore
+from runner.scout.invite_store import WEEKLY_COUNTED, InviteStore
 
 
 SEARCH_URL = (
@@ -36,6 +36,10 @@ DIALOG_TEXT = "Add a note to your invitation"
 # Exit code of a run stopped by a sign-in page or security check; the unit's
 # RestartPreventExitStatus keeps systemd from retrying it until someone signs in.
 BLOCKED_EXIT = 3
+# Our own weekly ceiling, below LinkedIn's weekly invitation limit (about 100 for an ordinary
+# account, not published exactly): reaching LinkedIn's limit window repeatedly risks a restriction.
+WEEKLY_LIMIT = 80
+WEEK = timedelta(days=7)
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
 QUERY_PAUSE_SECONDS = (8, 25)
 
@@ -188,15 +192,37 @@ def run(
     force: bool = False,
     note_template: str = "",
     today: date | None = None,
+    weekly_limit: int = WEEKLY_LIMIT,
+    now: datetime | None = None,
 ) -> dict:
     current_day = today or date.today()
-    if not dry_run and not force and not store.is_due(current_day):
-        return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
+    week_left = weekly_limit
+
+    def held_back() -> dict | None:
+        """The not_due or weekly_limit answer, or None when this run may send (dry runs never send)."""
+        nonlocal limit, week_left
+        if dry_run:
+            return None
+        if not force and not store.is_due(current_day):
+            return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
+        week_sent = store.sent_since((now or datetime.now().astimezone()) - WEEK)
+        remaining = weekly_limit - week_sent
+        if remaining <= 0:
+            # Not a run: the next scheduled one tries again once older invitations leave the window.
+            return {"status": "weekly_limit", "sent": 0, "week_sent": week_sent, "weekly_limit": weekly_limit}
+        limit = min(limit, remaining)
+        week_left = remaining
+        return None
+
+    answer = held_back()
+    if answer:
+        return answer
     # Manual runs (--force, --dry-run) wait for the scheduled jobs exactly like the units do.
     with browser_lock():
         # Ask again under the lock: a run that waited here may find that the one before it sent today.
-        if not dry_run and not force and not store.is_due(current_day):
-            return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
+        answer = held_back()
+        if answer:
+            return answer
         session = cdp.attach()
         try:
             session.call("Page.enable")
@@ -211,8 +237,10 @@ def run(
             ordered = rank(candidates)
             results = []
             sent = 0
+            # Sent and unconfirmed attempts of this run, against what the weekly cap leaves.
+            counted = 0
             for person in ordered:
-                if sent >= limit:
+                if sent >= limit or (not dry_run and counted >= week_left):
                     break
                 if dry_run:
                     results.append({
@@ -236,6 +264,8 @@ def run(
                     })
                     return {"status": "browser_error", "sent": sent, "results": results}
                 store.record(person, outcome, note)
+                if outcome in WEEKLY_COUNTED:
+                    counted += 1
                 results.append({
                     "name": person["name"], "tier": person["tier"], "stack": person["stack"],
                     "headline": person["headline"], "location": person["location"],
