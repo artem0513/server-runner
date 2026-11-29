@@ -13,6 +13,8 @@ Environment=PYTHONUNBUFFERED=1
 LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
 ExecStartPre=+/usr/bin/systemctl start scout-browser.service
 ExecStartPre=/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py tidy-tabs
-ExecStart=/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py post publish
-TimeoutStartSec=2400
+# The job takes /run/lock/linkedin-browser.lock itself, only around the browser part (runner/browser/lock.py).
+ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post publish
+# Up to five topics, each with three drafts, a critic pass and an image search, before the browser part.
+TimeoutStartSec=5400
 UMask=0022

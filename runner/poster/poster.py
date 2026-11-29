@@ -19,6 +19,7 @@ from pathlib import Path
 from runner.browser import cdp
 from runner.browser import linkedin_page as page
 from runner.browser.diagnostics import Recorder
+from runner.browser.lock import browser_lock
 from runner.poster import content
 from runner.poster import images
 from runner.browser import linkedin_ui
@@ -128,8 +129,12 @@ def publish(args) -> None:
     insight = store.latest_insight()
 
     draft = picked = None
+    tried: set[str] = set()
     for attempt in range(TOPIC_ATTEMPTS):
-        fmt, topic, image_query = choose_topic(store, topics, args.topic if attempt == 0 else None, args.format)
+        # A topic that failed in this run (text or image) is not picked again in the same run.
+        fresh = [item for item in topics if item[1] not in tried] or topics
+        fmt, topic, image_query = choose_topic(store, fresh, args.topic if attempt == 0 else None, args.format)
+        tried.add(topic)
         fmt = vary_format(fmt, args.format)
         log(f"[{attempt + 1}/{TOPIC_ATTEMPTS}] topic: {topic} [{fmt}]")
         try:
@@ -168,6 +173,13 @@ def publish(args) -> None:
     }
     post_id = store.save_draft(post)
 
+    # Writing and image search above run without the lock; only the browser part holds it,
+    # so invitations are not kept waiting while the model drafts and judges.
+    with browser_lock():
+        publish_in_browser(args, store, post_id, text, picked, alt)
+
+
+def publish_in_browser(args, store: Store, post_id: int, text: str, picked: dict, alt: str) -> None:
     session = cdp.attach()
     try:
         try:

@@ -164,7 +164,19 @@ def prepare(session: cdp.Session, text: str, image_path: str | Path | None, alt_
 
 
 def _toast_url(session: cdp.Session) -> str:
-    href = session.evaluate(f"((document.querySelector({json.dumps(page.POST_LINK)}) || {{}}).href || '')")
+    """The href of the toast's "View post" link, or "" when there is none or the page does not answer.
+
+    Other post links may be on the page after the composer closes (the feed), so only the link
+    labelled like the toast's own button counts.
+    """
+    try:
+        href = session.evaluate(f"""(() => {{
+            const link = Array.from(document.querySelectorAll({json.dumps(page.POST_LINK)}))
+                .find(a => (a.innerText || '').trim() === {json.dumps(page.POST_VIEW_LABEL)});
+            return link ? link.href : '';
+        }})()""")
+    except Exception:  # noqa: BLE001 - the post is already out; the URL is looked up later
+        return ""
     return str(href or "")
 
 

@@ -55,6 +55,8 @@ ALT_TEXT_CONFIRM_LABELS = ("Add", "Save")
 IMAGE_NEXT_LABEL = "Next"
 POST_LABEL = "Post"
 POST_DONE_TEXTS = ("Post successful", "View post")
+# The success toast's link text; only this link is trusted as the new post's address.
+POST_VIEW_LABEL = "View post"
 # The success toast links to the new post; feed cards carry the post's activity URN.
 POST_LINK = 'a[href*="/feed/update/urn:li:activity:"]'
 POST_CARD = '[data-urn*="urn:li:activity:"]'

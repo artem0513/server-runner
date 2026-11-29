@@ -180,12 +180,23 @@ class ChoiceShareTest(unittest.TestCase):
         self.assertGreaterEqual(poster.TOPIC_ATTEMPTS, 5)
 
 
+class ToastUrlTest(unittest.TestCase):
+    def test_a_page_that_does_not_answer_gives_no_url_instead_of_an_error(self):
+        from runner.browser import linkedin_ui
+
+        class Broken:
+            def evaluate(self, expression, **_):
+                raise OSError("socket closed")
+        self.assertEqual(linkedin_ui._toast_url(Broken()), "")
+
+
 class ImageLanguageTest(unittest.TestCase):
     def test_titles_with_a_language_suffix_are_other_languages(self):
         for title in ("OSI Model encapsulation-ar", "File:OSI model (ru).svg", "TCP stack_zh.png", "Modell-de"):
             with self.subTest(title=title):
                 self.assertTrue(images.is_other_language(title))
-        for title in ("OSI Model encapsulation", "File:Kafka architecture.svg", "Load balancer diagram", "Radar"):
+        for title in ("OSI Model encapsulation", "File:Kafka architecture.svg", "Load balancer diagram", "Radar",
+                      "Read it", "Kubernetes in Go", "Logging to stdout id"):
             with self.subTest(title=title):
                 self.assertFalse(images.is_other_language(title))
 

@@ -83,6 +83,11 @@ post.onclick = () => {
   window.__result.text = document.querySelector('.ProseMirror').innerText;
   if (stuck) return;
   dialog.remove();
+  // The feed behind the composer shows other posts at once; only the toast's link is ours.
+  const older = document.createElement('a');
+  older.href = 'https://example.invalid/feed/update/urn:li:activity:111/';
+  older.innerText = 'An older post';
+  document.body.appendChild(older);
   // The success toast arrives a moment later, with a link to the new post.
   setTimeout(() => { const toast = document.createElement('div');
     toast.innerHTML = 'Post successful. <a href="https://example.invalid/feed/update/urn:li:activity:999/">View post</a>';
@@ -163,6 +168,27 @@ document.getElementById('add').onclick = () => {
 </script></body></html>"""
 
 
+def tiny_png() -> bytes:
+    """A valid 1x1 PNG, so an <img> that loads reports a natural width."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
+
+
+IMAGE_PAGE = """<!doctype html><html><body>
+<img id="pic" src="dot.png">
+<script>
+const pic = document.getElementById('pic');
+window.__image = 'pending';
+pic.onload = () => { window.__image = 'loaded'; };
+pic.onerror = () => { window.__image = 'blocked'; };
+</script></body></html>"""
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -187,6 +213,8 @@ class PageScriptTest(unittest.TestCase):
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
             (cls.pages / name).write_text(text, encoding="utf-8")
         (cls.pages / "image.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        (cls.pages / "dot.png").write_bytes(tiny_png())
+        (cls.pages / "image-page.html").write_text(IMAGE_PAGE, encoding="utf-8")
         cls.port = free_port()
         command = [chrome_binary(), "--headless=new", f"--remote-debugging-port={cls.port}",
                    f"--user-data-dir={cls.profile}", "--no-first-run", "--no-default-browser-check",
@@ -277,6 +305,20 @@ class PageScriptTest(unittest.TestCase):
         self.use(ACTIVITY_URL=self.url("activity.html"), POST_URL=self.pages.as_uri() + "/post-{activity}.html")
         url = linkedin_ui.latest_post_url(self.session, "Queues decouple producers from consumers. And more.")
         self.assertEqual(url, self.url("post-222.html"))
+
+    def image_state(self, session):
+        session.navigate(self.url("image-page.html"))
+        session.wait_for("window.__image !== 'pending'", timeout=10)
+        return session.evaluate("window.__image")
+
+    def test_the_invitation_media_block_ends_with_its_own_session(self):
+        session = cdp.attach(self.port)
+        session.call("Network.enable")
+        session.call("Network.setBlockedURLs", {"urls": list(linkedin_page.INVITE_BLOCKED_URLS)})
+        self.assertEqual(self.image_state(session), "blocked")
+        session.close()
+        # A later session on the same tab, like the poster's, loads images again.
+        self.assertEqual(self.image_state(self.session), "loaded")
 
     # --- invitations --------------------------------------------------------------------------
     def test_search_cards_are_read_from_invite_links(self):

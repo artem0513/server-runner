@@ -184,7 +184,8 @@ def attribution(candidate: dict) -> str:
 # Wikimedia and Openverse mark translated copies of a diagram with a language suffix
 # ("encapsulation-ar", "stack (ru)", "model_zh.svg"); posts are English, so those are skipped.
 LANGUAGE_SUFFIX = re.compile(
-    r"[-_ (](ar|fa|ur|he|ru|uk|be|bg|sr|mk|kk|zh|ja|ko|hi|bn|ta|th|el|ka|hy|de|fr|es|it|pt|pl|tr|nl|id|vi|cs|sv|ro|hu)\)?"
+    # A hyphen, underscore or parenthesis must come first: "Read it" or "Kubernetes in Go" stay English.
+    r"(?:[-_]|\()(ar|fa|ur|he|ru|uk|be|bg|sr|mk|kk|zh|ja|ko|hi|bn|ta|th|el|ka|hy|de|fr|es|it|pt|pl|tr|nl|id|vi|cs|sv|ro|hu)\)?"
     r"(\.[a-z0-9]{2,4})?$", re.IGNORECASE)
 
 

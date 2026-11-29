@@ -255,10 +255,61 @@ class PublishFailureTest(TemporaryStore):
                                                           "format": "mini_lesson", "image_queries": []}),
             (poster.images, "find_image", lambda *a, **k: dict(picked)),
             (poster.cdp, "attach", lambda: self.session),
+            (poster, "browser_lock", self.recording_lock),
         ):
             patcher = patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.events = []
+
+    @contextlib.contextmanager
+    def recording_lock(self):
+        self.events.append("lock")
+        yield
+        self.events.append("unlock")
+
+    def test_only_the_browser_part_holds_the_lock(self):
+        def generate(*args, **kwargs):
+            self.events.append("generate")
+            return {"text": "A post about queues", "topic": "Queues", "format": "mini_lesson", "image_queries": []}
+
+        def attach():
+            self.events.append("attach")
+            return self.session
+        with patch.object(poster.content, "generate", side_effect=generate), \
+                patch.object(poster.cdp, "attach", side_effect=attach), \
+                patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/3"), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(self.events, ["generate", "lock", "attach", "unlock"])
+
+    def test_no_image_for_any_topic_publishes_nothing(self):
+        def no_image(*args, **kwargs):
+            raise poster.images.ImageError("no relevant image")
+        with patch.object(poster.images, "find_image", side_effect=no_image) as finder, \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                patch.object(poster.cdp, "attach") as attach, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(finder.call_count, poster.TOPIC_ATTEMPTS)
+        publish.assert_not_called()
+        attach.assert_not_called()
+        self.assertEqual(self.store.recent(), [])
+        self.assertNotIn("lock", self.events)
+
+    def test_a_topic_that_failed_is_not_picked_again_in_the_same_run(self):
+        seen = []
+
+        def generate(api_key, style, topic, fmt, *rest):
+            seen.append(topic)
+            raise poster.content.LLMError("no draft reached 7/10")
+        topics = [("mini_lesson", f"Topic {index}", "") for index in range(6)]
+        with patch.object(poster, "load_topics", return_value=topics), \
+                patch.object(poster.content, "generate", side_effect=generate), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(len(seen), poster.TOPIC_ATTEMPTS)
+        self.assertEqual(len(set(seen)), poster.TOPIC_ATTEMPTS)
 
     def test_the_page_is_saved_and_the_draft_marked_failed(self):
         error = poster.linkedin_ui.PublishError("Post button is not clickable")

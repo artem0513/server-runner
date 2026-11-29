@@ -242,12 +242,14 @@ class UnitTest(unittest.TestCase):
                         self.assertEqual(script, "/opt/server-runner/server_runner.py")
 
     def test_browser_jobs_keep_the_shared_lock(self):
-        # The poster units lock in the unit; the invite run locks in code (runner/browser/lock.py).
-        for name in ("server-runner-post.service", "server-runner-metrics.service"):
-            with self.subTest(unit=name):
-                for line in unit_values(UNIT_DIR / name)["ExecStart"]:
-                    self.assertIn(f"/usr/bin/flock -w", line)
-                    self.assertIn(BROWSER_LOCK, line)
+        # Metrics lock in the unit; publishing and the invite run lock in code (runner/browser/lock.py),
+        # around the browser part only.
+        for line in unit_values(UNIT_DIR / "server-runner-metrics.service")["ExecStart"]:
+            self.assertIn("/usr/bin/flock -w", line)
+            self.assertIn(BROWSER_LOCK, line)
+        post = (ROOT / "runner" / "poster" / "poster.py").read_text(encoding="utf-8")
+        self.assertIn("with browser_lock():\n        publish_in_browser(", post)
+        self.assertNotIn("flock", unit_values(UNIT_DIR / "server-runner-post.service")["ExecStart"][0])
         from runner.browser.lock import BROWSER_LOCK as CODE_LOCK
         if sys.platform != "win32":
             self.assertEqual(str(CODE_LOCK), BROWSER_LOCK)
