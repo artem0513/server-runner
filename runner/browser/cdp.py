@@ -189,18 +189,6 @@ class Session:
             return false;
         })()""" % (DEEP_FN, json.dumps(text), json.dumps(text))))
 
-    def deep_set_note(self, text: str) -> bool:
-        return bool(self.evaluate("""(() => {
-            %s
-            const area = deepAll('textarea').find(el => el.id === 'custom-message') || deepAll('textarea')[0];
-            if (!area) return false;
-            const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(area), 'value').set;
-            setter.call(area, %s);
-            area.dispatchEvent(new Event('input', {bubbles: true}));
-            area.dispatchEvent(new Event('change', {bubbles: true}));
-            return area.value.length > 0;
-        })()""" % (DEEP_FN, json.dumps(text))))
-
     def dom_click_text(self, text: str, *, node_names: tuple[str, ...] = ("BUTTON", "A")) -> bool:
         """Find a control by its visible text through the DOM domain and click its box."""
         self.call("DOM.enable")

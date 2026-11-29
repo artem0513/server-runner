@@ -170,7 +170,7 @@ def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_
     for _ in range(40):
         time.sleep(1.0)
         closed = not session.evaluate(f"!!document.querySelector({DIALOG_JS})")
-        toast = any(session.deep_contains(text) for text in page.POST_DONE_TEXTS)
+        toast = any(session.deep_contains(done_text) for done_text in page.POST_DONE_TEXTS)
         if closed or toast:
             return
     raise PublishError("the post was not confirmed by the page")

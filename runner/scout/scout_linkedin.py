@@ -54,8 +54,10 @@ def cards(session: cdp.Session) -> list[dict]:
     return session.evaluate("""
         (() => {
           const out = [];
-          const slugOf = (link) => ((link.getAttribute('href') || '').match(/vanityName=([^&]+)/) || [])[1];
-          for (const invite of document.querySelectorAll(%s)) {
+          const slugPattern = new RegExp(%(slug)s + '=([^&]+)');
+          const degreePattern = new RegExp(%(degree)s, 'g');
+          const slugOf = (link) => ((link.getAttribute('href') || '').match(slugPattern) || [])[1];
+          for (const invite of document.querySelectorAll(%(link)s)) {
             const slug = slugOf(invite);
             if (!slug) continue;
             let node = invite, card = '';
@@ -63,8 +65,8 @@ def cards(session: cdp.Session) -> list[dict]:
               const text = (node.innerText || '').trim();
               // Stop at the first ancestor that also holds another person: its text would mix two cards.
               // A second invite link to the same person (a duplicate control) stays inside one card.
-              const degrees = (text.match(/•\\s*(1st|2nd|3rd)/g) || []).length;
-              const others = Array.from(node.querySelectorAll(%s)).some(link => (slugOf(link) || slug) !== slug);
+              const degrees = (text.match(degreePattern) || []).length;
+              const others = Array.from(node.querySelectorAll(%(link)s)).some(link => (slugOf(link) || slug) !== slug);
               if (degrees > 1 || others) break;
               if (text.length > 20 && text.length < 500 && degrees === 1) card = text;
               node = node.parentElement;
@@ -74,7 +76,8 @@ def cards(session: cdp.Session) -> list[dict]:
           }
           return out;
         })()
-    """ % (json.dumps(page.INVITE_LINK), json.dumps(page.INVITE_LINK))) or []
+    """ % {"link": json.dumps(page.INVITE_LINK), "slug": json.dumps(page.INVITE_SLUG_PARAM),
+           "degree": json.dumps(page.DEGREE_PATTERN)}) or []
 
 
 class SessionBlocked(RuntimeError):
@@ -198,33 +201,34 @@ def run(
     now: datetime | None = None,
 ) -> dict:
     current_day = today or date.today()
-    week_left = weekly_limit
 
-    def held_back() -> dict | None:
-        """The not_due or weekly_limit answer, or None when this run may send (dry runs never send)."""
-        nonlocal limit, week_left
+    def held_back() -> tuple[dict | None, int | None]:
+        """(answer, week_left): an answer stops the run; week_left is what the weekly cap still allows.
+
+        Dry runs never send, so they get neither an answer nor a weekly budget.
+        """
         if dry_run:
-            return None
+            return None, None
         if not force and not store.is_due(current_day):
-            return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
+            return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}, None
         week_sent = store.sent_since((now or datetime.now().astimezone()) - WEEK)
         remaining = weekly_limit - week_sent
         if remaining <= 0:
             # Not a run: the next scheduled one tries again once older invitations leave the window.
-            return {"status": "weekly_limit", "sent": 0, "week_sent": week_sent, "weekly_limit": weekly_limit}
-        limit = min(limit, remaining)
-        week_left = remaining
-        return None
+            return {"status": "weekly_limit", "sent": 0, "week_sent": week_sent, "weekly_limit": weekly_limit}, None
+        return None, remaining
 
-    answer = held_back()
+    answer, week_left = held_back()
     if answer:
         return answer
     # Manual runs (--force, --dry-run) wait for the scheduled jobs exactly like the units do.
     with browser_lock():
         # Ask again under the lock: a run that waited here may find that the one before it sent today.
-        answer = held_back()
+        answer, week_left = held_back()
         if answer:
             return answer
+        if week_left is not None:
+            limit = min(limit, week_left)
         session = cdp.attach()
         diagnostics_dir = store.path.parent / "diagnostics"
         # Separate quotas: empty search pages must not use up the captures of failed invitations.
@@ -247,7 +251,7 @@ def run(
             # Sent and unconfirmed attempts of this run, against what the weekly cap leaves.
             counted = 0
             for person in ordered:
-                if sent >= limit or (not dry_run and counted >= week_left):
+                if sent >= limit or (week_left is not None and counted >= week_left):
                     break
                 if dry_run:
                     results.append({

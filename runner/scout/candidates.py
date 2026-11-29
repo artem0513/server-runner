@@ -178,10 +178,10 @@ def parse_card(text: str) -> dict:
     degree = ""
     index = -1
     for position, line in enumerate(lines):
-        match = re.search(r"•\s*(1st|2nd|3rd\+?)", line)
+        match = re.search(page.DEGREE_PATTERN, line)
         if match:
             degree = match.group(1)
-            name = re.sub(r"\s*•.*$", "", line).strip()
+            name = line.split(page.CARD_SEPARATOR, 1)[0].strip()
             index = position
             break
     headline = ""

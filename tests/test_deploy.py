@@ -361,6 +361,11 @@ class HostRunnerTest(unittest.TestCase):
         self.assertEqual(ssh[-2], "root@host.invalid")
         self.assertTrue(ssh[-1].endswith("python3 -B -m unittest discover -s tests -p 'test_deploy*.py'"))
 
+    def test_with_host_given_a_first_positional_word_is_a_unittest_argument(self):
+        code, ssh = self.remote("--host=root@host.invalid", "--key=key", "test_deploy", "-v")
+        self.assertEqual(code, 0)
+        self.assertTrue(ssh[-1].endswith("python3 -B -m unittest test_deploy -v"))
+
     def test_a_dirty_tree_or_a_missing_host_is_refused(self):
         self.dirty = b" M x\n"
         code, ssh = self.remote("root@host.invalid", "--key", "key")

@@ -19,12 +19,20 @@ ACTIVITY_URL = "https://www.linkedin.com/in/me/recent-activity/all/"
 FEED_URL = "https://www.linkedin.com/feed/"
 POST_URL = "https://www.linkedin.com/feed/update/urn:li:activity:{activity}/"
 PROFILE_URL = "https://www.linkedin.com/in/{slug}"
+# Tabs on this domain are LinkedIn tabs for tidy-tabs.
+LINKEDIN_DOMAIN = "linkedin.com"
 # LinkedIn sends a signed-out or challenged session to these paths instead of the page asked for.
 SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
 
 # --- People search and invitations ----------------------------------------------------------
 # Each result card that can be invited has this link; its href carries vanityName=<slug>.
 INVITE_LINK = 'a[aria-label^="Invite "]'
+# Query parameter of an invite link (and of PRELOAD_URL) that carries the person's profile slug.
+INVITE_SLUG_PARAM = "vanityName"
+# Separator between the name and the connection degree on a result card ("Name • 2nd").
+CARD_SEPARATOR = "•"
+# Connection degree after the name, as a regular expression valid in Python and JavaScript.
+DEGREE_PATTERN = CARD_SEPARATOR + r"\s*(1st|2nd|3rd\+?)"
 INVITE_DIALOG_TEXT = "Add a note to your invitation"
 # Shown by LinkedIn's weekly-limit window, before the dialog or instead of a sent invitation.
 INVITE_LIMIT_TEXT = "invitation limit"

@@ -189,12 +189,12 @@ class InviteCaptureTest(unittest.TestCase):
 class SelectorHomeTest(unittest.TestCase):
     """LinkedIn addresses, selectors and labels live in runner/browser/linkedin_page.py only."""
 
-    BROWSER_CODE = ("runner/browser/linkedin_ui.py", "runner/browser/tidy_tabs.py", "runner/scout/scout_linkedin.py",
-                    "runner/scout/candidates.py", "runner/poster/poster.py")
+    BROWSER_CODE = ("runner/browser/linkedin_ui.py", "runner/browser/tidy_tabs.py", "runner/browser/cdp.py",
+                    "runner/scout/scout_linkedin.py", "runner/scout/candidates.py", "runner/poster/poster.py")
     PATTERNS = (r"https://www\.linkedin\.com", r"aria-label\^=", r"data-testid=", r"\.ProseMirror",
                 r"""['"](?:Post|Next|Send|Media|Add a note|Send without a note|Alternative text)['"]""",
                 r"placeholder\*=", r"""['"]invitation limit""", r"Add a note to your invitation",
-                r"/analytics/post-summary")
+                r"/analytics/post-summary", r"vanityName", r"•", r"1st\|2nd", r"linkedin\.com", r"custom-message")
 
     def test_no_linkedin_page_detail_is_written_outside_the_page_module(self):
         offences = []

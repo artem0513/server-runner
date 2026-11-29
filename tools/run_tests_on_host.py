@@ -38,7 +38,8 @@ def main(argv=None) -> int:
     parser.add_argument("--key", required=True, help="SSH private key file")
     parser.add_argument("--self-test", action="store_true", help="inject a failing test and expect a failure")
     args, unittest_args = parser.parse_known_args(argv)
-    if args.target == "discover" or (args.target or "").startswith("-"):
+    if args.target is not None and (args.host or args.target == "discover" or args.target.startswith("-")):
+        # With --host given, a first positional word belongs to unittest (for example a module name).
         unittest_args = [args.target, *unittest_args]
         args.target = None
     host = args.host or args.target

@@ -8,6 +8,8 @@ import json
 import sys
 import urllib.request
 
+from runner.browser.linkedin_page import LINKEDIN_DOMAIN
+
 CDP = "http://127.0.0.1:9222"
 
 
@@ -30,7 +32,7 @@ def main(argv=None) -> int:
     if not tabs:
         print("tidy-tabs: no page targets", file=sys.stderr)
         return 0
-    linkedin = [tab for tab in tabs if "linkedin.com" in (tab.get("url") or "")]
+    linkedin = [tab for tab in tabs if LINKEDIN_DOMAIN in (tab.get("url") or "")]
     keep = (linkedin or tabs)[0]
     closed = 0
     for tab in tabs:
