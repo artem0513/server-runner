@@ -1,7 +1,10 @@
 """deploy/setup-new-server.sh with stubbed system commands in a scratch root; the desktop script's optional apps."""
 
+import contextlib
+import io
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -109,8 +112,8 @@ class SetupScriptTest(unittest.TestCase):
         self.assertEqual((self.prefix / "opt/server-runner/REVISION").read_text(encoding="utf-8").strip(), REVISION)
         self.assertTrue((self.prefix / "etc/systemd/system/server-runner-invite.timer").exists())
         self.assertTrue((self.prefix / "etc/systemd/system/scout-browser.service").exists())
-        self.assertIn("systemctl start scout-browser.service", calls)
-        self.assertFalse(any(call.startswith("systemctl enable") for call in calls))
+        self.assertIn("systemctl enable --now scout-browser.service", calls)
+        self.assertFalse(any(call.startswith("systemctl enable") and ".timer" in call for call in calls))
         profile = self.prefix / "var/lib/server-runner/scout/profile.local.md"
         self.assertEqual(profile.read_bytes(), (ROOT / "profile.example.md").read_bytes())
         self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
@@ -120,6 +123,89 @@ class SetupScriptTest(unittest.TestCase):
         self.assertIn("ssh -L 6080:/run/scout-browser/view.sock", result.stdout)
         self.assertIn("systemctl enable --now server-runner-scout.timer", result.stdout)
         self.assertIn("DeepSeek accepted the key", result.stdout)
+
+    def test_chrome_is_downloaded_and_installed_where_it_is_missing(self):
+        result = self.setup("--deepseek-key-file", str(self.key_file),
+                            SERVER_RUNNER_CHROME_COMMAND="no-such-chrome-binary")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        download = [call for call in calls if call.startswith("curl") and "google-chrome-stable_current_amd64.deb" in call]
+        self.assertEqual(len(download), 1)
+        self.assertTrue(any(call.startswith("apt-get install -y -q") and call.endswith("/chrome.deb") for call in calls))
+
+    def test_the_pinned_websockify_wheel_is_downloaded_checked_and_importable(self):
+        real_curl = shutil.which("curl")
+        if real_curl is None or str(self.bin) in real_curl:
+            self.skipTest("no real curl")
+        # Only the websockify download goes to the network; the key check stays stubbed.
+        self.stub("curl", STUB + f"""
+for argument in "$@"; do
+  if [[ $argument == https://files.pythonhosted.org/* ]]; then exec {real_curl} "$@"; fi
+done
+""" + CURL.split("\n", 2)[2])
+        shutil.rmtree(self.prefix / "opt/scout-browser/vendor")
+        result = self.setup("--deepseek-key-file", str(self.key_file))
+        if "Could not resolve host" in result.stderr or "Failed to connect" in result.stderr:
+            self.skipTest("no network on this host")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        vendor = self.prefix / "opt/scout-browser/vendor"
+        self.assertTrue((vendor / "websockify-0.13.0.dist-info").is_dir())
+        probe = subprocess.run([sys.executable, "-c", "from websockify.websocketproxy import websockify_init"],
+                               env={**os.environ, "PYTHONPATH": str(vendor)}, capture_output=True, text=True)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertEqual(vendor.stat().st_mode & 0o777, 0o755)
+        before = len(self.calls())
+        self.assertEqual(self.setup("--deepseek-key-file", str(self.key_file)).returncode, 0)
+        self.assertFalse(any("pythonhosted" in call for call in self.calls()[before:]))
+
+    def test_the_key_typed_at_the_hidden_prompt_is_stored_and_not_echoed(self):
+        environment = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                       "SERVER_RUNNER_PREFIX": str(self.prefix), "SERVER_RUNNER_SYSTEMCTL": str(self.bin / "systemctl"),
+                       "SERVER_RUNNER_SKIP_TESTS": "1", "SERVER_RUNNER_OS_RELEASE": str(self.os_release)}
+        import pty  # POSIX only; this class is skipped elsewhere
+        pid, terminal = pty.fork()
+        if pid == 0:  # child: the script with the pty as its controlling terminal
+            os.execve(shutil.which("bash"), ["bash", str(self.source / "deploy/setup-new-server.sh")], environment)
+        output = b""
+        typed = False
+        while True:
+            try:
+                chunk = os.read(terminal, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+            if not typed and b"DeepSeek API key" in output:
+                os.write(terminal, KEY.encode() + b"\n")
+                typed = True
+        _, status = os.waitpid(pid, 0)
+        text = output.decode(errors="replace")
+        self.assertTrue(typed, text[-2000:])
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
+        self.assertNotIn(KEY, text)
+        self.assertEqual(self.stored_key().read_text(encoding="utf-8"), KEY + "\n")
+
+    def test_the_printed_dry_run_command_is_accepted_by_the_cli(self):
+        result = self.setup("--deepseek-key-file", str(self.key_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.split("runuser -u server-runner -- python3 -B /opt/server-runner/server_runner.py ", 1)[1]
+        command = " ".join(lines.split("\n\n", 1)[0].replace("\\\n", " ").split())
+        argv = command.split()
+        self.assertIn("--dry-run", argv)
+        sys.path.insert(0, str(ROOT))
+        import server_runner
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "profile.md"
+            profile.write_text("brief", encoding="utf-8")
+            argv = [str(profile) if item.endswith("profile.local.md") else
+                    str(Path(directory) / "scout.sqlite3") if item.endswith("scout.sqlite3") else item for item in argv]
+            from unittest.mock import patch
+            with patch("runner.scout.cli.run_invites", return_value={"status": "ok", "sent": 0}) as run_call, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(server_runner.main(argv), 0)
+        self.assertTrue(run_call.call_args.kwargs["dry_run"])
+        self.assertFalse(run_call.call_args.kwargs["pause"])
 
     def test_the_key_never_appears_on_a_command_line_or_in_the_output(self):
         result = self.setup("--deepseek-key-file", str(self.key_file))

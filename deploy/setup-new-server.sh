@@ -11,13 +11,14 @@
 # stay off until you have signed in to LinkedIn and edited your files; the script prints those steps.
 #
 # Test-only overrides: SERVER_RUNNER_PREFIX (a root for all paths), SERVER_RUNNER_SYSTEMCTL,
-# SERVER_RUNNER_SKIP_TESTS=1 and SERVER_RUNNER_OS_RELEASE.
+# SERVER_RUNNER_SKIP_TESTS=1, SERVER_RUNNER_OS_RELEASE and SERVER_RUNNER_CHROME_COMMAND.
 set -euo pipefail
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PREFIX=${SERVER_RUNNER_PREFIX:-}
 SYSTEMCTL=${SERVER_RUNNER_SYSTEMCTL:-systemctl}
 OS_RELEASE=${SERVER_RUNNER_OS_RELEASE:-/etc/os-release}
+CHROME_COMMAND=${SERVER_RUNNER_CHROME_COMMAND:-google-chrome-stable}
 
 CONFIG_DIR=$PREFIX/etc/server-runner
 KEY_FILE=$CONFIG_DIR/deepseek-api-key
@@ -96,7 +97,7 @@ say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
-if ! command -v google-chrome-stable > /dev/null; then
+if ! command -v "$CHROME_COMMAND" > /dev/null; then
     say "Installing Google Chrome"
     curl -fsSL --retry 3 -o "$WORK/chrome.deb" "$CHROME_DEB_URL"
     apt-get install -y -q "$WORK/chrome.deb"
@@ -172,7 +173,8 @@ SERVER_RUNNER_PREFIX=$PREFIX SERVER_RUNNER_SYSTEMCTL=$SYSTEMCTL \
 install -d -m 0755 "$UNIT_DIR"
 install -m 0644 "$SOURCE/deploy/scout-browser/scout-browser.service" "$UNIT_DIR/"
 "$SYSTEMCTL" daemon-reload
-"$SYSTEMCTL" start scout-browser.service
+# Enabled, so the desktop with the signed-in LinkedIn session comes back after a reboot.
+"$SYSTEMCTL" enable --now scout-browser.service
 
 # --- 8. What is left for you ------------------------------------------------------------------
 enabled=()
