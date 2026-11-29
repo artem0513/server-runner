@@ -74,6 +74,7 @@ trap cleanup EXIT
 # 1. Checksums of what will be installed, taken before the tests can touch SOURCE.
 (cd "$SOURCE" && find "${RUNTIME[@]}" -type f ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum) > "$WORK/code.sha256"
 (cd "$SOURCE/deploy/systemd" && sha256sum -- *.service *.timer) > "$WORK/units.sha256"
+(cd "$SOURCE/deploy/scout-browser" && sha256sum desktop-session.sh) > "$WORK/browser.sha256"
 rm -rf "$NEW"
 mkdir -p "$NEW"
 (cd "$SOURCE" && cp -a "${RUNTIME[@]}" "$NEW/")
@@ -166,7 +167,14 @@ done
 # 6. What is installed must be exactly what the archive held.
 (cd "$APP_DIR" && sha256sum --quiet -c "$WORK/code.sha256") || fail "installed code differs from the archive"
 (cd "$UNIT_DIR" && sha256sum --quiet -c "$WORK/units.sha256") || fail "installed units differ from the archive"
+browser_checked="not installed: no ${BROWSER_SCRIPT%/*}"
+if [[ -d ${BROWSER_SCRIPT%/*} ]]; then
+    (cd "${BROWSER_SCRIPT%/*}" && sha256sum --quiet -c "$WORK/browser.sha256") \
+        || fail "installed desktop-session.sh differs from the archive"
+    browser_checked="matches"
+fi
 [[ $(cat "$APP_DIR/REVISION") == "$REVISION" ]] || fail "REVISION file is wrong"
 SWAPPED=0
-printf 'VERIFY PASS: %s files and %s units of %s match the archive\n' \
-    "$(wc -l < "$WORK/code.sha256" | tr -d ' ')" "$(wc -l < "$WORK/units.sha256" | tr -d ' ')" "${REVISION:0:12}"
+printf 'VERIFY PASS: %s files and %s units of %s match the archive; desktop-session.sh %s\n' \
+    "$(wc -l < "$WORK/code.sha256" | tr -d ' ')" "$(wc -l < "$WORK/units.sha256" | tr -d ' ')" "${REVISION:0:12}" \
+    "$browser_checked"

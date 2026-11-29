@@ -186,6 +186,7 @@ class InstallRevisionTest(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("VERIFY PASS", result.stdout)
+        self.assertIn("desktop-session.sh matches", result.stdout)
         app = self.app()
         self.assertEqual((app / "REVISION").read_text(encoding="utf-8").strip(), REVISION)
         self.assertEqual((app / "server_runner.py").read_bytes(), (ROOT / "server_runner.py").read_bytes())
@@ -282,6 +283,25 @@ class InstallRevisionTest(unittest.TestCase):
         self.assertEqual((app / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
         self.assertFalse((app.parent / "server-runner.new").exists())
         self.assertNotIn("daemon-reload", self.systemctl_calls())
+
+    def test_a_desktop_script_that_lands_wrong_fails_the_verification_and_rolls_back(self):
+        self.previous_install()
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        real_install = shutil.which("install")
+        target = self.prefix / "opt/scout-browser/desktop-session.sh"
+        (bin_dir / "install").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            {real_install} "$@" || exit
+            if [[ ${{@: -1}} == "{target}" ]]; then echo corrupted >> "{target}"; fi
+            """), encoding="utf-8")
+        (bin_dir / "install").chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+            result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("desktop-session.sh differs", result.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), "old desktop\n")
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
 
     def test_a_failing_suite_installs_nothing(self):
         self.previous_install()

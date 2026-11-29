@@ -119,7 +119,14 @@ SEARCH = """<!doctype html><html><body><ul>
   <a aria-label="Invite Short to connect" href="https://example.invalid/?vanityName=short">Connect</a></li>
 <li><div><span>Other Person</span><span> • 3rd</span></div><div>Talent partner, remote teams</div>
   <a aria-label="Follow Other Person" href="https://example.invalid/in/other">Follow</a></li>
-</ul></body></html>"""
+</ul>
+<section>
+  <div><span>Alpha Person</span><span> • 2nd</span><div>Sourcing partner · Riga, Latvia</div>
+    <a aria-label="Invite Alpha Person to connect"
+       href="https://example.invalid/preload/search-custom-invite/?vanityName=alpha-person">Connect</a></div>
+  <a aria-label="Invite Beta Person to connect"
+     href="https://example.invalid/preload/search-custom-invite/?vanityName=beta-person">Beta Person, hiring</a>
+</section></body></html>"""
 
 INVITE = """<!doctype html><html><body>
 <div id="dialog"><h2>Add a note to your invitation</h2>
@@ -260,9 +267,15 @@ class PageScriptTest(unittest.TestCase):
         self.session.navigate(self.url("search.html"))
         cards = scout_linkedin.cards(self.session)
         # A duplicate invite link to the same person stays inside that person's card.
-        self.assertEqual([card["slug"] for card in cards], ["example-person", "twice-linked", "twice-linked"])
+        self.assertEqual([card["slug"] for card in cards], ["example-person", "twice-linked", "twice-linked", "alpha-person"])
         self.assertIn("Technical recruiter", cards[1]["text"])
         self.assertNotIn("Example Person", cards[1]["text"])
+        # The section holds Alpha's card and Beta's bare invite link: one degree only, two people.
+        # Beta has no card of its own and must not borrow Alpha's; Alpha's text stops below the section.
+        alpha = [card for card in cards if card["slug"] == "alpha-person"]
+        self.assertEqual(len(alpha), 1)
+        self.assertNotIn("Beta Person", alpha[0]["text"])
+        self.assertNotIn("beta-person", [card["slug"] for card in cards])
         self.assertIn("IT Recruiter at Example Staffing", cards[0]["text"])
         # The short card's own text has no degree, and the list around it holds two people.
         self.assertNotIn("Other Person", cards[0]["text"])
