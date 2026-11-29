@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / "deploy" / "setup-new-server.sh"
 DESKTOP = ROOT / "deploy" / "scout-browser" / "desktop-session.sh"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
-KEY = "sk-test-0123456789abcdef"
+KEY = "fixture-deepseek-key-0123456789"  # obviously fake; real keys never go into tests
 UBUNTU = 'ID=ubuntu\nVERSION_ID="24.04"\n'
 
 
