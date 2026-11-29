@@ -1,0 +1,343 @@
+"""Pure recruiter-candidate logic: parse search cards, rank people and write invitation notes."""
+
+import os
+import random
+import re
+from pathlib import Path
+
+NOTE_LIMIT = 300
+HIRING_WORDS = re.compile(
+    r"\bhiring\b|\bwe are hiring\b|\blooking for\b|\brecruiting for\b|\bopen (?:role|position|vacancy)s?\b"
+    r"|\bvacanc(?:y|ies)\b|\bнайма\w*|\bшука\w*|\bв поиске\b|\bищем\b|\bпідбір\b",
+    re.IGNORECASE,
+)
+AI_WORDS = re.compile(r"\bai\b|\bllm\b|\brag\b|openai|machine learning|generative", re.IGNORECASE)
+AZURE_WORDS = re.compile(r"azure|devops|kubernetes|terraform", re.IGNORECASE)
+DOTNET_WORDS = re.compile(r"\.net|c#|csharp|asp\.net|angular|react|full[- ]?stack", re.IGNORECASE)
+
+NOTES = {
+    "dotnet": (
+        "Hi {name}, I am a Lead Full-Stack engineer in C#/.NET and Angular with Azure experience. "
+        "I am looking for a fully remote role and your openings look like a fit, would you be open to connecting?",
+        "Hi {name}, I saw you are hiring .NET engineers. I build .NET microservices on Azure with Angular on top "
+        "and I am open to fully remote work, so I would be glad to connect.",
+        "Hello {name}, I am a Senior/Lead .NET developer with Azure and microservices background looking for "
+        "a remote role. Would be great to connect if you are still hiring.",
+    ),
+    "ai": (
+        "Hi {name}, I build RAG and LLM features on Azure OpenAI and Azure AI Search, with .NET and Python "
+        "services around them. If you are hiring for AI-adjacent engineering, I would be glad to connect.",
+        "Hi {name}, I am a Lead engineer working on RAG pipelines, embeddings and Azure OpenAI in production. "
+        "Looking for a fully remote role and your AI hiring caught my eye, may I connect?",
+        "Hello {name}, my recent work is LLM integration and vector search over Azure, on top of .NET backends. "
+        "If that matches what you are hiring for, I would be happy to connect.",
+    ),
+    "azure": (
+        "Hi {name}, I am a Lead .NET engineer working mostly on Azure: Functions, Service Bus, Kubernetes "
+        "and CI/CD. Looking for a fully remote role, would be glad to connect if you are hiring.",
+        "Hi {name}, I work with .NET, Azure and Terraform day to day, plus Angular on the front end. "
+        "If you are hiring remote engineers, I would like to connect.",
+        "Hello {name}, I saw your hiring post. I am a Senior .NET engineer with Azure and DevOps experience "
+        "looking for a remote role, happy to connect if it is still relevant.",
+    ),
+    "generic": (
+        "Hi {name}, I am a Lead .NET engineer with Azure, Angular and AI experience looking for a fully remote "
+        "role. Would be glad to connect and hear what you are hiring for.",
+        "Hi {name}, I am exploring fully remote engineering roles: .NET, Azure, Angular and RAG work. "
+        "If you are hiring, I would be happy to connect.",
+    ),
+}
+
+
+# Server config of the scout feature; each file can be pointed elsewhere by its own variable.
+CONFIG_DIR = Path("/etc/server-runner/scout")
+
+# Empty by default: the real list lives in CONFIG_DIR / "exclusions.txt".
+EXCLUDED_COMPANIES: tuple[str, ...] = ()
+
+RECRUITER_WORDS = re.compile(
+    r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
+    re.IGNORECASE,
+)
+STACK_TERMS = {
+    ".net": 3, "c#": 3, "csharp": 3, "asp.net": 3, "dotnet": 3,
+    "azure": 2, "angular": 2, "react": 2, "typescript": 2, "devops": 2,
+    "ai": 2, "llm": 2, "rag": 2, "openai": 2, "machine learning": 2, "ml": 1,
+    "python": 1, "fastapi": 1, "kubernetes": 1, "terraform": 1, "microservices": 1,
+    "full-stack": 1, "full stack": 1, "it": 1, "tech": 1,
+}
+COUNTRY_ALIASES = {
+    "Ukraine": ("ukraine", "ukraina", "україна", "украина", "київ", "киев", "kyiv", "kiev", "lviv", "львів",
+                "odesa", "одеса", "kharkiv", "харків", "харьков", "dnipro", "дніпро", "днепр", "zaporizhzhia"),
+    "Philippines": ("philippines", "pilipinas", "manila", "cebu", "davao", "quezon"),
+    "United States": ("united states", "usa", "u.s.", "california", "new york", "texas", "florida",
+                      "illinois", "washington", "boston", "chicago", "austin", "seattle", "atlanta", "denver"),
+    "Poland": ("poland", "polska", "warsaw", "krakow", "wroclaw", "poznan", "gdansk"),
+    "Romania": ("romania", "bucharest", "cluj", "timisoara", "iasi", "brasov"),
+    "Germany": ("germany", "deutschland", "berlin", "munich", "munchen", "hamburg", "frankfurt", "cologne"),
+    "Netherlands": ("netherlands", "amsterdam", "rotterdam", "utrecht", "eindhoven", "hague"),
+    "Spain": ("spain", "espana", "madrid", "barcelona", "valencia"),
+    "Portugal": ("portugal", "lisbon", "lisboa", "porto"),
+    "Czechia": ("czech", "prague", "brno"),
+    "Bulgaria": ("bulgaria", "sofia", "plovdiv", "varna"),
+    "Hungary": ("hungary", "budapest"),
+    "Serbia": ("serbia", "belgrade", "novi sad"),
+    "Lithuania": ("lithuania", "vilnius", "kaunas"),
+    "Latvia": ("latvia", "riga"),
+    "Estonia": ("estonia", "tallinn"),
+    "Turkey": ("turkey", "turkiye", "istanbul", "ankara", "izmir"),
+    "Georgia": ("georgia", "tbilisi", "batumi"),
+    "Armenia": ("armenia", "yerevan"),
+    "Kazakhstan": ("kazakhstan", "almaty", "astana"),
+    "Israel": ("israel", "tel aviv", "haifa"),
+    "United Arab Emirates": ("united arab emirates", "uae", "dubai", "abu dhabi"),
+    "United Kingdom": ("united kingdom", "uk ", "london", "manchester", "bristol", "edinburgh", "leeds"),
+    "Ireland": ("ireland", "dublin", "cork"),
+    "Canada": ("canada", "toronto", "vancouver", "montreal", "ottawa"),
+    "India": ("india", "bangalore", "bengaluru", "hyderabad", "pune", "noida", "mumbai", "delhi"),
+    "France": ("france", "paris", "lyon", "toulouse"),
+    "Italy": ("italy", "milan", "rome", "turin"),
+    "Austria": ("austria", "vienna", "wien"),
+    "Switzerland": ("switzerland", "zurich", "geneva"),
+    "Sweden": ("sweden", "stockholm", "gothenburg"),
+    "Norway": ("norway", "oslo"),
+    "Denmark": ("denmark", "copenhagen"),
+    "Finland": ("finland", "helsinki"),
+    "Belgium": ("belgium", "brussels", "antwerp"),
+    "Nigeria": ("nigeria", "lagos", "abuja"),
+    "Brazil": ("brazil", "sao paulo", "rio de janeiro"),
+    "Argentina": ("argentina", "buenos aires"),
+    "Mexico": ("mexico", "mexico city", "guadalajara"),
+    "Colombia": ("colombia", "bogota", "medellin"),
+}
+EU_COUNTRIES = {
+    "Poland", "Romania", "Germany", "Netherlands", "Spain", "Portugal", "Czechia", "Bulgaria",
+    "Hungary", "Serbia", "Lithuania", "Latvia", "Estonia", "Ireland", "France", "Italy",
+    "Austria", "Switzerland", "Sweden", "Norway", "Denmark", "Finland", "Belgium", "United Kingdom",
+}
+TIER_LABELS = {
+    1: "Украина, нанимает по профилю",
+    2: "украинец за границей",
+    3: "Филиппины",
+    4: "США",
+    5: "остальные",
+}
+UKRAINIAN_FIRST_NAMES = frozenset("""
+olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii andriy oleksii oleksiy
+dmytro serhii serhiy nadiia nadia svitlana halyna tetiana tetyana maksym bohdan vitalii artem uliana liliia
+mykola pavlo roman taras yana khrystyna lesya ruslana solomiia zoryana ostap yaroslav
+ivan petro vasyl volodymyr denys kyrylo nazar orest myroslava liubov valeriia kseniia
+""".split())
+
+
+def country_of(text: str) -> str:
+    lowered = f" {text.casefold()} "
+    for country, aliases in COUNTRY_ALIASES.items():
+        for alias in aliases:
+            if f" {alias}" in lowered or f"{alias} " in lowered:
+                return country
+    return ""
+
+
+def is_recruiter(text: str) -> bool:
+    return bool(RECRUITER_WORDS.search(text))
+
+
+def looks_ukrainian(name: str) -> bool:
+    first = (name or "").split()
+    if not first:
+        return False
+    token = first[0].strip(".,").casefold()
+    return token in UKRAINIAN_FIRST_NAMES
+
+
+def tier_of(location: str, headline: str, summary: str, name: str = "") -> int:
+    combined = f"{headline} {summary}"
+    country = country_of(location) or country_of(headline)
+    ukrainian = "ukrain" in combined.casefold() or looks_ukrainian(name)
+    if country == "Ukraine":
+        return 1
+    if country == "Philippines":
+        return 2 if "ukrain" in combined.casefold() else 3
+    if ukrainian and country:
+        return 2
+    if country == "United States":
+        return 4
+    return 5
+
+
+def card_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.split("\n") if line.strip()]
+
+
+def parse_card(text: str) -> dict:
+    lines = card_lines(text)
+    name = ""
+    degree = ""
+    index = -1
+    for position, line in enumerate(lines):
+        match = re.search(r"•\s*(1st|2nd|3rd\+?)", line)
+        if match:
+            degree = match.group(1)
+            name = re.sub(r"\s*•.*$", "", line).strip()
+            index = position
+            break
+    headline = ""
+    location = ""
+    summary = ""
+    if index >= 0:
+        rest = lines[index + 1:]
+        if rest:
+            headline = rest[0]
+            if "·" in headline:
+                parts = [part.strip() for part in headline.split("·") if part.strip()]
+                if len(parts) >= 2:
+                    headline = parts[0]
+                    location = parts[-1]
+        if not location:
+            for line in rest[1:4]:
+                if len(line) <= 70 and ("," in line or country_of(line)):
+                    location = line
+                    break
+        for line in rest[1:]:
+            if line != location and len(line) > 40:
+                summary = line
+                break
+    return {"name": name, "degree": degree, "headline": headline, "location": location, "summary": summary}
+
+
+def stack_terms() -> dict[str, int]:
+    """Stack keywords and weights; a config file replaces the built-in set."""
+    custom = config_lines("SERVER_RUNNER_SCOUT_STACK", CONFIG_DIR / "stack.txt")
+    if not custom:
+        return dict(STACK_TERMS)
+    terms: dict[str, int] = {}
+    for line in custom:
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            terms[parts[1].strip().casefold()] = int(parts[0])
+        else:
+            terms[line.casefold()] = 1
+    return terms
+
+
+def term_pattern(term: str) -> re.Pattern[str]:
+    escaped = re.escape(term)
+    if len(term) <= 4:
+        return re.compile(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])")
+    return re.compile(escaped)
+
+
+def stack_score(text: str, terms: dict[str, int] | None = None) -> int:
+    lowered = text.casefold()
+    return sum(weight for term, weight in (terms or stack_terms()).items()
+               if term_pattern(term).search(lowered))
+
+
+def is_hiring_for_stack(text: str, terms: dict[str, int] | None = None) -> bool:
+    """True when the card itself says this person is hiring for something in the owner's stack."""
+    if not HIRING_WORDS.search(text):
+        return False
+    lowered = text.casefold()
+    return any(term_pattern(term).search(lowered) for term in (terms or stack_terms()))
+
+
+def note_focus(text: str) -> str:
+    if AI_WORDS.search(text):
+        return "ai"
+    if AZURE_WORDS.search(text):
+        return "azure"
+    if DOTNET_WORDS.search(text):
+        return "dotnet"
+    return "generic"
+
+
+def config_lines(env_name: str, default_path: Path) -> list[str] | None:
+    """Read a config file when it exists, so a fresh install can be tuned without code changes."""
+    path = Path(os.environ.get(env_name, default_path))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return [line.strip() for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def note_variants(focus: str) -> tuple[str, ...]:
+    custom = config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
+    if custom:
+        return tuple(custom)
+    return NOTES.get(focus) or NOTES["generic"]
+
+
+def build_note(person: dict, template: str = "", rng: random.Random | None = None) -> str:
+    generator = rng or random
+    name = (person.get("name") or "there").split()[0]
+    if template:
+        return template.replace("{name}", name)[:NOTE_LIMIT]
+    variants = note_variants(person.get("focus") or "generic")
+    return generator.choice(variants).replace("{name}", name)[:NOTE_LIMIT]
+
+
+def excluded_companies() -> tuple[str, ...]:
+    """Companies to never write to: the config file wins when it exists."""
+    path = Path(os.environ.get("SERVER_RUNNER_SCOUT_EXCLUSIONS", CONFIG_DIR / "exclusions.txt"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return EXCLUDED_COMPANIES
+    lines = [line.strip().casefold() for line in text.splitlines()]
+    return tuple(line for line in lines if line and not line.startswith("#"))
+
+
+def is_excluded_company(text: str, companies: tuple[str, ...] | None = None) -> bool:
+    lowered = re.sub(r"[\s\-_]+", " ", text.casefold())
+    compact = lowered.replace(" ", "")
+    return any(
+        company in lowered or company.replace(" ", "") in compact
+        for company in (companies if companies is not None else excluded_companies())
+    )
+
+
+def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None,
+                        terms: dict[str, int] | None = None) -> dict | None:
+    parsed = parse_card(card["text"])
+    if not parsed["name"] or not is_recruiter(f'{parsed["headline"]} {parsed["summary"]}'):
+        return None
+    text = f'{parsed["headline"]} {parsed["summary"]}'
+    if is_excluded_company(card["text"], companies):
+        return None
+    tier = tier_of(parsed["location"], parsed["headline"], parsed["summary"], parsed["name"])
+    return {
+        "profile_url": "https://www.linkedin.com/in/" + card["slug"],
+        "slug": card["slug"],
+        "name": parsed["name"],
+        "headline": parsed["headline"],
+        "location": parsed["location"],
+        "tier": tier,
+        "stack": stack_score(text, terms),
+        "hiring": is_hiring_for_stack(text, terms),
+        "focus": note_focus(text),
+    }
+
+
+def rank(candidates: list[dict]) -> list[dict]:
+    return sorted(candidates, key=lambda item: (item["tier"], -item["stack"], item["name"]))
+
+
+QUERY_PLAN = (
+    ("IT recruiter .NET Ukraine", "technical recruiter C# Kyiv", "IT recruiter Azure Ukraine",
+     "IT recruiter Angular Ukraine", "рекрутер .NET Україна"),
+    ("Ukrainian IT recruiter Europe", "Ukrainian recruiter .NET Germany", "Ukrainian recruiter USA",
+     "Ukrainian IT recruiter Poland"),
+    ("IT recruiter .NET Philippines",),
+    ("IT recruiter .NET United States",),
+)
+
+
+def search_queries(profile: str = "", limit: int = 14) -> list[str]:
+    custom = config_lines("SERVER_RUNNER_SCOUT_QUERIES", CONFIG_DIR / "queries.txt")
+    if custom:
+        return custom[:limit]
+    queries = [query for group in QUERY_PLAN for query in group]
+    return queries[:limit]

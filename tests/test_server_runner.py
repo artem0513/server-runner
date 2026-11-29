@@ -180,13 +180,13 @@ class ScoutConfigDefaultsTest(unittest.TestCase):
                  "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_NOTES")
 
     def test_server_config_directory_matches_the_migration_target(self):
-        from runner.scout import scout_linkedin
+        from runner.scout import candidates
 
-        self.assertEqual(scout_linkedin.CONFIG_DIR, Path("/etc/server-runner/scout"))
+        self.assertEqual(candidates.CONFIG_DIR, Path("/etc/server-runner/scout"))
         self.assertIn('SCOUT_CONFIG=/etc/server-runner/scout', MIGRATION.read_text(encoding="utf-8"))
 
     def test_each_setting_comes_from_its_file_in_the_config_directory(self):
-        from runner.scout import scout_linkedin
+        from runner.scout import candidates
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -195,11 +195,11 @@ class ScoutConfigDefaultsTest(unittest.TestCase):
             (root / "stack.txt").write_text("9 cobol\n", encoding="utf-8")
             (root / "notes.txt").write_text("Hi {name}, example note.\n", encoding="utf-8")
             clean = {name: value for name, value in os.environ.items() if name not in self.VARIABLES}
-            with patch.dict(os.environ, clean, clear=True), patch.object(scout_linkedin, "CONFIG_DIR", root):
-                self.assertEqual(scout_linkedin.excluded_companies(), ("example staffing",))
-                self.assertEqual(scout_linkedin.search_queries("", 1), ["example recruiter query"])
-                self.assertEqual(scout_linkedin.stack_terms(), {"cobol": 9})
-                self.assertEqual(scout_linkedin.note_variants("ai"), ("Hi {name}, example note.",))
+            with patch.dict(os.environ, clean, clear=True), patch.object(candidates, "CONFIG_DIR", root):
+                self.assertEqual(candidates.excluded_companies(), ("example staffing",))
+                self.assertEqual(candidates.search_queries("", 1), ["example recruiter query"])
+                self.assertEqual(candidates.stack_terms(), {"cobol": 9})
+                self.assertEqual(candidates.note_variants("ai"), ("Hi {name}, example note.",))
         for name in ("exclusions.txt", "queries.txt", "stack.txt", "notes.txt"):
             self.assertIn(name, MIGRATION.read_text(encoding="utf-8"))
 

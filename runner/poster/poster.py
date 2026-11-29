@@ -14,14 +14,13 @@ import random
 import re
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 from runner.browser import cdp
 from runner.poster import content
 from runner.poster import images
 from runner.browser import linkedin_ui
-from runner.poster.store import Store, engagement
+from runner.poster.store import Store
 
 CONFIG_DIR = Path(os.environ.get("POSTER_CONFIG", "/etc/server-runner"))
 DATA_DIR = Path(os.environ.get("POSTER_DATA", "/var/lib/server-runner"))

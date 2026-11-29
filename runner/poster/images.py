@@ -8,7 +8,6 @@ services return JSON errors under burst load.
 
 import hashlib
 import html
-import io
 import json
 import os
 import re

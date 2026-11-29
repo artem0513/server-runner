@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT))
 import server_runner  # noqa: E402
 from runner.browser import cdp  # noqa: E402
 from runner.scout import scout_linkedin  # noqa: E402
-from runner.scout.scout_linkedin import InviteStore, invite, run  # noqa: E402
+from runner.scout.invite_store import InviteStore  # noqa: E402
+from runner.scout.scout_linkedin import invite, run  # noqa: E402
 
 DIALOG = "Add a note to your invitation"
 LIMIT = "You've reached the weekly invitation limit"

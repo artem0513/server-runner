@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner.scout.scout_linkedin import (  # noqa: E402
+from runner.scout.candidates import (  # noqa: E402
     candidate_from_card, country_of, parse_card, rank, stack_score, tier_of,
 )
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner.scout.scout_linkedin import candidate_from_card, excluded_companies, is_excluded_company  # noqa: E402
+from runner.scout.candidates import candidate_from_card, excluded_companies, is_excluded_company  # noqa: E402
 
 
 def card(name, headline, location, summary=""):
