@@ -333,6 +333,50 @@ class BrowserLockTest(unittest.TestCase):
         if sys.platform != "win32":
             self.assertIsNotNone(flock, "flock(1) is required on Linux, the units depend on it")
 
+    def test_the_linux_branch_uses_a_nonblocking_exclusive_flock_on_a_read_only_descriptor(self):
+        # The Linux branch is loaded with a recording fcntl on any OS; the host run covers real flock(1).
+        import importlib
+        import os
+        import types
+
+        held = {"busy_polls": 2}
+        calls = []
+
+        def flock(descriptor, operation):
+            calls.append(operation)
+            if operation == fake.LOCK_EX | fake.LOCK_NB and held["busy_polls"]:
+                held["busy_polls"] -= 1
+                raise BlockingIOError("held by flock(1)")
+
+        fake = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock)
+        opened = []
+        real_open = os.open
+
+        def recording_open(path, flags, mode=0o777):
+            opened.append(flags)
+            return real_open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), mode)
+
+        import runner.browser.lock as lock_module
+        with patch.dict(sys.modules, {"fcntl": fake}), patch.object(sys, "platform", "linux"):
+            linux_lock = importlib.reload(lock_module)
+            try:
+                with tempfile.TemporaryDirectory() as directory, \
+                        patch.object(linux_lock.os, "open", recording_open), \
+                        patch.object(linux_lock.time, "sleep"):
+                    with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=30, interval=0.1):
+                        self.assertEqual(calls, [fake.LOCK_EX | fake.LOCK_NB] * 3)
+                    held["busy_polls"] = 10**6
+                    clock = iter([0.0, 1.0, 99.0])
+                    with patch.object(linux_lock.time, "monotonic", lambda: next(clock)):
+                        with self.assertRaises(linux_lock.BrowserBusy):
+                            with linux_lock.browser_lock(Path(directory) / "browser.lock", timeout=5):
+                                pass
+            finally:
+                importlib.reload(lock_module)
+        self.assertEqual(calls[3], fake.LOCK_UN)
+        self.assertTrue(all(flags & os.O_CREAT for flags in opened))
+        self.assertFalse(any(flags & (os.O_WRONLY | os.O_RDWR) for flags in opened))
+
     def test_run_takes_the_lock_even_when_forced(self):
         with tempfile.TemporaryDirectory() as directory:
             store = InviteStore(Path(directory) / "invites.sqlite3")
