@@ -61,6 +61,10 @@ cleanup() {
             [[ -e $WORK/desktop-session.sh ]] && cp -a "$WORK/desktop-session.sh" "$BROWSER_SCRIPT"
             "$SYSTEMCTL" daemon-reload || true
         fi
+    elif (( status != 0 )) && [[ ! -e $APP_DIR && -d $APP_DIR.prev ]]; then
+        # Stopped right after the installed copy was moved aside, before the swap was recorded: put it back.
+        say "restoring the installed copy that was moved aside"
+        mv "$APP_DIR.prev" "$APP_DIR"
     fi
     rm -rf "$NEW" "$WORK"
     exit "$status"
