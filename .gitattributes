@@ -4,3 +4,5 @@
 *.timer text eol=lf
 *.md text eol=lf
 *.sh text eol=lf
+# git archive writes the commit hash into this file; tools and the setup script read it.
+deploy/ARCHIVE_REVISION export-subst

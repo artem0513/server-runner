@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# One-time setup of server-runner on a fresh Ubuntu 24.04 (amd64) server, run as root from the
+# unpacked archive. Running it again with a newer archive updates the code and keeps key and config.
+#
+#   sudo bash deploy/setup-new-server.sh [--deepseek-key-file PATH] [--replace-key] [--skip-key-check]
+#
+# It asks for your DeepSeek API key (input is not shown), checks it against the DeepSeek API,
+# installs the system packages, Google Chrome and websockify, creates the system users
+# server-runner (jobs) and scout-browser (the desktop with Chrome), installs the code and units,
+# copies example config files that do not exist yet and starts the browser desktop. The job timers
+# stay off until you have signed in to LinkedIn and edited your files; the script prints those steps.
+#
+# Test-only overrides: SERVER_RUNNER_PREFIX (a root for all paths), SERVER_RUNNER_SYSTEMCTL,
+# SERVER_RUNNER_SKIP_TESTS=1 and SERVER_RUNNER_OS_RELEASE.
+set -euo pipefail
+
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PREFIX=${SERVER_RUNNER_PREFIX:-}
+SYSTEMCTL=${SERVER_RUNNER_SYSTEMCTL:-systemctl}
+OS_RELEASE=${SERVER_RUNNER_OS_RELEASE:-/etc/os-release}
+
+CONFIG_DIR=$PREFIX/etc/server-runner
+KEY_FILE=$CONFIG_DIR/deepseek-api-key
+DATA_DIR=$PREFIX/var/lib/server-runner
+BROWSER_HOME=$PREFIX/var/lib/scout-browser
+BROWSER_DIR=$PREFIX/opt/scout-browser
+VENDOR_DIR=$BROWSER_DIR/vendor
+UNIT_DIR=$PREFIX/etc/systemd/system
+SUPPORTED_RELEASE="ubuntu 24.04"
+DEEPSEEK_CHECK_URL=https://api.deepseek.com/models
+CHROME_DEB_URL=https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+# Unix-socket listening (--unix-listen) needs websockify 0.11 or newer; Ubuntu 24.04 ships 0.10.
+WEBSOCKIFY_VERSION=0.13.0
+WEBSOCKIFY_URL=https://files.pythonhosted.org/packages/19/e8/6476cd85a71f7cfb04ca1e199809b75bc8580d075d4338ffcde4c761d620/websockify-0.13.0-py3-none-any.whl
+WEBSOCKIFY_SHA256=ac497a8dafc7f51d28ca989f01cdf5f8add663a497d425a56b159dcb8d6a314c
+PACKAGES=(python3 python3-requests python3-pil xvfb openbox x11vnc novnc xauth dbus-user-session dbus-x11
+          fonts-dejavu-core fonts-liberation curl ca-certificates util-linux)
+TIMERS=(server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer)
+
+say() { printf '\n== %s\n' "$*"; }
+fail() { printf 'SETUP FAIL: %s\n' "$*" >&2; exit 1; }
+
+key_source=""
+replace_key=0
+check_key=1
+while (( $# )); do
+    case $1 in
+        --deepseek-key-file) key_source=${2:?--deepseek-key-file needs a path}; shift 2 ;;
+        --replace-key) replace_key=1; shift ;;
+        --skip-key-check) check_key=0; shift ;;
+        -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) fail "unknown option $1 (see --help)" ;;
+    esac
+done
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/server-runner-setup.XXXXXX")
+chmod 0700 "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+
+# --- 1. Preflight: who, where, which revision ------------------------------------------------
+if [[ -z $PREFIX && $(id -u) != 0 ]]; then
+    fail "run it as root: sudo bash deploy/setup-new-server.sh"
+fi
+# shellcheck disable=SC1090
+release=$(. "$OS_RELEASE" && printf '%s %s' "${ID:-}" "${VERSION_ID:-}")
+[[ $release == "$SUPPORTED_RELEASE" ]] || fail "this script supports Ubuntu 24.04 only, found '$release'"
+[[ $(dpkg --print-architecture) == amd64 ]] || fail "Google Chrome for Linux needs an amd64 server"
+REVISION=$(tr -d '[:space:]' < "$SOURCE/deploy/ARCHIVE_REVISION")
+if [[ ! $REVISION =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ -d $SOURCE/.git ]]; then
+        REVISION=$(git -C "$SOURCE" rev-parse HEAD)
+    else
+        fail "deploy/ARCHIVE_REVISION holds no commit hash; use an archive made with git archive"
+    fi
+fi
+printf 'server-runner %s from %s\n' "${REVISION:0:12}" "$SOURCE"
+
+# --- 2. The DeepSeek key, asked first so the rest runs unattended ------------------------------
+key=""
+if [[ -e $KEY_FILE && $replace_key == 0 ]]; then
+    printf 'Keeping the DeepSeek key already in %s (use --replace-key to change it).\n' "$KEY_FILE"
+else
+    if [[ -n $key_source ]]; then
+        key=$(tr -d '\r\n' < "$key_source")
+    else
+        [[ -r /dev/tty ]] || fail "no terminal to ask for the key; pass --deepseek-key-file PATH"
+        read -rsp "DeepSeek API key (input is hidden): " key < /dev/tty
+        printf '\n'
+    fi
+    [[ -n $key ]] || fail "the DeepSeek key is empty"
+    [[ $key =~ ^[[:graph:]]+$ ]] || fail "the DeepSeek key must be one word without spaces"
+fi
+
+# --- 3. System packages, Chrome and websockify ------------------------------------------------
+say "Installing system packages"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
+if ! command -v google-chrome-stable > /dev/null; then
+    say "Installing Google Chrome"
+    curl -fsSL --retry 3 -o "$WORK/chrome.deb" "$CHROME_DEB_URL"
+    apt-get install -y -q "$WORK/chrome.deb"
+fi
+install -d -m 0755 "$BROWSER_DIR"
+if [[ ! -d $VENDOR_DIR/websockify-$WEBSOCKIFY_VERSION.dist-info ]]; then
+    say "Installing websockify $WEBSOCKIFY_VERSION"
+    curl -fsSL --retry 3 -o "$WORK/websockify.whl" "$WEBSOCKIFY_URL"
+    printf '%s  %s\n' "$WEBSOCKIFY_SHA256" "$WORK/websockify.whl" | sha256sum --quiet -c - \
+        || fail "the websockify download does not match its checksum"
+    rm -rf "$WORK/vendor"
+    python3 -m zipfile -e "$WORK/websockify.whl" "$WORK/vendor"
+    rm -rf "$VENDOR_DIR"
+    mv "$WORK/vendor" "$VENDOR_DIR"
+    chmod -R u=rwX,go=rX "$VENDOR_DIR"
+fi
+
+# --- 4. Check and store the key ---------------------------------------------------------------
+if [[ -n $key ]]; then
+    if (( check_key )); then
+        say "Checking the DeepSeek key"
+        # The key goes to curl in a private header file, never on a command line.
+        (umask 077 && printf 'Authorization: Bearer %s\n' "$key" > "$WORK/auth-header")
+        status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -H @"$WORK/auth-header" "$DEEPSEEK_CHECK_URL" \
+                 || true)
+        rm -f "$WORK/auth-header"
+        case $status in
+            200) printf 'DeepSeek accepted the key.\n' ;;
+            401|403) fail "DeepSeek rejected the key (HTTP $status); nothing was stored" ;;
+            *) fail "could not check the key (HTTP ${status:-none}); rerun later or add --skip-key-check" ;;
+        esac
+    fi
+    install -d -m 0755 "$CONFIG_DIR"
+    (umask 077 && printf '%s\n' "$key" > "$WORK/deepseek-api-key")
+    install -m 0600 "$WORK/deepseek-api-key" "$KEY_FILE"
+    chown root:root "$KEY_FILE"
+    rm -f "$WORK/deepseek-api-key"
+    key=""
+    printf 'Stored the key in %s (root only, mode 0600).\n' "$KEY_FILE"
+fi
+
+# --- 5. Users and their private directories ---------------------------------------------------
+say "Creating users and directories"
+for user in server-runner scout-browser; do
+    if ! id -u "$user" > /dev/null 2>&1; then
+        useradd --system --user-group --home-dir "/var/lib/$user" --no-create-home --shell /usr/sbin/nologin "$user"
+    fi
+done
+# The browser user reads the poster's images, so the jobs' home is traversable; scout data stays private.
+install -d -m 0755 "$DATA_DIR"
+install -d -m 0700 "$DATA_DIR/scout"
+chown server-runner:server-runner "$DATA_DIR" "$DATA_DIR/scout"
+install -d -m 0700 "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
+chown scout-browser:scout-browser "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
+
+# --- 6. Example config where none exists yet --------------------------------------------------
+copy_example() {  # source, target, mode
+    if [[ ! -e $2 ]]; then
+        install -m "$3" "$1" "$2"
+        chown server-runner:server-runner "$2"
+        printf 'Created %s from an example: edit it.\n' "$2"
+    fi
+}
+install -d -m 0755 "$CONFIG_DIR" "$CONFIG_DIR/scout"
+copy_example "$SOURCE/profile.example.md" "$DATA_DIR/scout/profile.local.md" 0600
+copy_example "$SOURCE/deploy/examples/topics.example.txt" "$CONFIG_DIR/topics.txt" 0600
+copy_example "$SOURCE/deploy/examples/style.example.md" "$CONFIG_DIR/style.md" 0644
+
+# --- 7. Code and units, through the same installer as every later update ----------------------
+say "Installing server-runner ${REVISION:0:12} (runs the test suite first)"
+SERVER_RUNNER_PREFIX=$PREFIX SERVER_RUNNER_SYSTEMCTL=$SYSTEMCTL \
+    bash "$SOURCE/deploy/install-revision.sh" "$SOURCE" "$REVISION" install
+install -d -m 0755 "$UNIT_DIR"
+install -m 0644 "$SOURCE/deploy/scout-browser/scout-browser.service" "$UNIT_DIR/"
+"$SYSTEMCTL" daemon-reload
+"$SYSTEMCTL" start scout-browser.service
+
+# --- 8. What is left for you ------------------------------------------------------------------
+enabled=()
+for timer in "${TIMERS[@]}"; do
+    "$SYSTEMCTL" is-enabled --quiet "$timer" && enabled+=("$timer")
+done
+cat <<EOF
+
+== Done. server-runner ${REVISION:0:12} is installed; the browser desktop is running.
+
+Next steps:
+
+1. Sign in to LinkedIn in the server's Chrome. On YOUR computer run
+       ssh -L 6080:/run/scout-browser/view.sock root@YOUR-SERVER
+   keep it open, then open http://localhost:6080/vnc.html in your browser, press Connect
+   and sign in to LinkedIn in the Chrome window you see there.
+
+2. Edit your files on the server:
+       $DATA_DIR/scout/profile.local.md     who you are and what you look for
+       $CONFIG_DIR/topics.txt               post topics, one per line
+       $CONFIG_DIR/style.md                 the voice of your posts
+   Optional, see README "Кому не пишем" and "Приоритет рекрутеров": exclusions.txt, queries.txt,
+   stack.txt and notes.txt in $CONFIG_DIR/scout/. The built-in invitation notes describe the
+   original author's profile; put your own texts in notes.txt before inviting anyone.
+
+3. Try it without sending anything:
+       runuser -u server-runner -- python3 -B /opt/server-runner/server_runner.py scout \\
+           --db /var/lib/server-runner/scout/scout.sqlite3 invite \\
+           --profile /var/lib/server-runner/scout/profile.local.md --dry-run --no-pause
+
+4. Switch the jobs on (schedules are in deploy/systemd/*.timer, Europe/Bucharest and Europe/Kyiv):
+       systemctl enable --now ${TIMERS[*]}
+EOF
+if (( ${#enabled[@]} )); then
+    printf '\nAlready enabled: %s\n' "${enabled[*]}"
+fi

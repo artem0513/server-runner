@@ -1,0 +1,7 @@
+# One post per line: format | topic | phrase for the image search (optional).
+# Formats: see runner/poster/content.py FORMATS. Lines without a known format become mini lessons.
+mini_lesson | Idempotent message handlers | message queue diagram
+mini_lesson | Retry budgets instead of endless retries | exponential backoff chart
+mini_lesson | Cache invalidation with versioned keys | cache architecture diagram
+diagram | How a load balancer picks a backend | load balancer diagram
+story | The night a cache stampede took down checkout | server room
