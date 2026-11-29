@@ -83,7 +83,8 @@ main() {
         fi
     done
     # Recorded before anything changes, so the printed rollback knows whether to give the boot start back.
-    if systemctl is-enabled --quiet scout-browser.service 2>/dev/null; then BROWSER_WAS_ENABLED=1; fi
+    # Only "enabled" is a boot start; a unit without [Install] reports "static" and also exits 0.
+    if [[ $(systemctl is-enabled scout-browser.service 2>/dev/null) == enabled ]]; then BROWSER_WAS_ENABLED=1; fi
     SWITCHING=1
     trap rollback_hint ERR
 

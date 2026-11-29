@@ -320,7 +320,7 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertLess(install, disable)
 
     def test_the_boot_start_is_recorded_before_the_switch_begins(self):
-        record = self.position("systemctl is-enabled --quiet scout-browser.service")
+        record = self.position("$(systemctl is-enabled scout-browser.service 2>/dev/null) == enabled")
         self.assertLess(record, self.position("SWITCHING=1"))
         self.assertLess(record, self.position("systemctl disable scout-browser.service"))
 

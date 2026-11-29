@@ -145,7 +145,13 @@ class InstallRevisionTest(unittest.TestCase):
             echo "$*" >> {self.log}
             case $1 in
               show) unit=${{@: -1}}; cat "{self.states}/$unit" 2>/dev/null || echo inactive ;;
-              is-enabled) [[ -e "{self.states}/enabled-${{@: -1}}" ]] ;;
+              is-enabled) if [[ -e "{self.states}/enabled-${{@: -1}}" ]]; then
+                            [[ $2 == --quiet ]] || echo enabled
+                          else
+                            # Like real systemd for a unit without [Install]: "static", exit 0.
+                            [[ $2 == --quiet ]] || echo static
+                            [[ ${{@: -1}} == scout-browser.service ]]
+                          fi ;;
               daemon-reload) [[ ! -e "{self.states}/fail-reload" ]] ;;
               *) exit 0 ;;
             esac
@@ -274,7 +280,7 @@ class InstallRevisionTest(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.systemctl_calls()
-        self.assertIn("is-enabled --quiet scout-browser.service", calls)
+        self.assertIn("is-enabled scout-browser.service", calls)
         self.assertNotIn("disable scout-browser.service", calls)
 
     def test_a_failed_move_of_the_installed_copy_leaves_it_in_place(self):
@@ -430,9 +436,12 @@ class RealSystemdBootStartTest(unittest.TestCase):
         self.unit.write_text("[Unit]\nDescription=probe\nStopWhenUnneeded=yes\n[Service]\nType=oneshot\n"
                              "ExecStart=/bin/true\n", encoding="utf-8")
         self.systemctl("daemon-reload")
-        self.assertEqual(self.systemctl("is-enabled", "--quiet", self.NAME).returncode, 0)
+        self.assertEqual(self.systemctl("is-enabled", self.NAME).stdout.strip(), "enabled")
         self.assertEqual(self.systemctl("disable", self.NAME).returncode, 0)
         self.assertFalse(self.link.exists() or self.link.is_symlink())
+        # Without the link the unit is "static", and is-enabled still exits 0: only the word tells.
+        self.assertEqual(self.systemctl("is-enabled", self.NAME).stdout.strip(), "static")
+        self.assertEqual(self.systemctl("is-enabled", "--quiet", self.NAME).returncode, 0)
 
 
 if __name__ == "__main__":

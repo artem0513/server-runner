@@ -161,7 +161,9 @@ fi
 # The browser desktop runs only while a job needs it (StopWhenUnneeded). An older install enabled it
 # at boot; that link would keep it needed, and so running, forever.
 # The rollback restores that boot start if this install fails later.
-if "$SYSTEMCTL" is-enabled --quiet scout-browser.service 2> /dev/null; then
+# Only the exact state "enabled" is a boot start: without [Install] the unit reports "static",
+# and is-enabled succeeds for that too.
+if [[ $("$SYSTEMCTL" is-enabled scout-browser.service 2> /dev/null) == enabled ]]; then
     BROWSER_WAS_ENABLED=1
     "$SYSTEMCTL" disable scout-browser.service > /dev/null 2>&1 || true
 fi
