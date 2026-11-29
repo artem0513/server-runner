@@ -238,6 +238,63 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(len(hidden.ws.sent), 1)
 
 
+DOCUMENT = {"root": {"nodeId": 1, "nodeName": "#document", "children": [
+    {"nodeId": 2, "nodeName": "DIV", "children": [
+        {"nodeId": 3, "nodeName": "BUTTON", "children": [{"nodeId": 4, "nodeType": 3, "nodeValue": "  Send  without a note "}]},
+    ], "shadowRoots": [
+        {"nodeId": 5, "nodeName": "#document-fragment", "children": [
+            {"nodeId": 6, "nodeName": "TEXTAREA", "children": []},
+            {"nodeId": 7, "nodeName": "A", "children": [{"nodeId": 8, "nodeType": 3, "nodeValue": "Connect"}]},
+        ]},
+    ]},
+]}}
+BOX = {"model": {"content": [10, 20, 30, 20, 30, 40, 10, 40], "width": 20, "height": 20}}
+
+
+class InviteHelperTest(unittest.TestCase):
+    """Methods only the invitations use; they must keep their protocol calls after the merge."""
+
+    def test_dom_click_text_finds_the_control_through_shadow_roots_and_clicks_its_centre(self):
+        session = session_with([answer({}), answer(DOCUMENT), answer(BOX), answer({}), answer({}), answer({})])
+        self.assertTrue(session.dom_click_text("connect"))
+        methods = [request["method"] for request in session.ws.sent]
+        self.assertEqual(methods, ["DOM.enable", "DOM.getDocument", "DOM.getBoxModel"] + ["Input.dispatchMouseEvent"] * 3)
+        self.assertEqual(session.ws.sent[1]["params"], {"depth": -1, "pierce": True})
+        self.assertEqual(session.ws.sent[2]["params"], {"nodeId": 7})
+        press = session.ws.sent[4]["params"]
+        self.assertEqual((press["type"], press["x"], press["y"]), ("mousePressed", 20, 30))
+
+    def test_dom_click_text_normalises_whitespace_and_skips_invisible_boxes(self):
+        session = session_with([answer({}), answer(DOCUMENT), answer({"model": {**BOX["model"], "width": 0}})])
+        self.assertFalse(session.dom_click_text("send without a note"))
+        self.assertEqual(session.ws.sent[2]["params"], {"nodeId": 3})
+        self.assertEqual(len(session.ws.sent), 3)
+        missing = session_with([answer({}), answer(DOCUMENT)])
+        self.assertFalse(missing.dom_click_text("Withdraw"))
+
+    def test_find_node_by_name_searches_shadow_roots(self):
+        session = session_with([answer({}), answer(DOCUMENT)])
+        self.assertEqual(session.find_node_by_name("textarea"), 6)
+        absent = session_with([answer({}), answer(DOCUMENT)])
+        self.assertIsNone(absent.find_node_by_name("select"))
+
+    def test_set_value_resolves_the_node_and_reports_whether_text_landed(self):
+        session = session_with([answer({"object": {"objectId": "obj-1"}}), answer({"result": {"value": 12}})])
+        self.assertTrue(session.set_value(6, "Hello there!"))
+        call = session.ws.sent[1]
+        self.assertEqual(call["method"], "Runtime.callFunctionOn")
+        self.assertEqual(call["params"]["objectId"], "obj-1")
+        self.assertEqual(call["params"]["arguments"], [{"value": "Hello there!"}])
+        empty = session_with([answer({"object": {"objectId": "obj-2"}}), answer({"result": {"value": 0}})])
+        self.assertFalse(empty.set_value(6, ""))
+
+    def test_deep_contains_returns_the_page_answer_as_a_boolean(self):
+        session = session_with([answer({"result": {"value": True}}), answer({"result": {"value": None}})])
+        self.assertIs(session.deep_contains("Invitation sent"), True)
+        self.assertIs(session.deep_contains("Invitation sent"), False)
+        self.assertIn('"Invitation sent"', session.ws.sent[0]["params"]["expression"])
+
+
 class PosterHelperTest(unittest.TestCase):
     def test_click_xy_and_insert_text_send_input_events(self):
         session = session_with([answer({})] * 4)
