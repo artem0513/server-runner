@@ -146,9 +146,12 @@ python -B server_runner.py scout demo-serve
 
 За прогон сохраняется не больше 5 страниц со сбоями шагов; у `scout invite` пустые страницы поиска идут по отдельной квоте — не больше 2 за прогон, чтобы они не съели снимки неудачных приглашений. В каталоге остаются 60 последних, каталог создаётся с правами `0700`: в сохранённых страницах данные аккаунта. Ошибка при сохранении только пишется в журнал и задачу не останавливает. Порядок разбора: открыть `.png`, найти в `.html` нужную кнопку или текст и поправить значение в `linkedin_page.py`.
 
+Юниты сами поднимают браузер на время задачи. Ручной запуск мимо юнита (`--dry-run`, `runuser … scout invite`) браузер не поднимает: перед ним нужно `systemctl start scout-browser-login.service` (браузер поднимется на час, остановить раньше — `systemctl stop scout-browser-login.service`), или передать ручному `systemd-run` зависимость от браузера, как ниже.
+
 ```sh
 systemctl start server-runner-post.service                       # опубликовать сейчас
 systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key \
+    -p Wants=scout-browser.service -p After=scout-browser.service \
     /usr/bin/python3 -B /opt/server-runner/server_runner.py post publish --dry-run
 runuser -u server-runner -- python3 -B /opt/server-runner/server_runner.py post status
 journalctl -u server-runner-post.service -n 50 --no-pager

@@ -405,6 +405,16 @@ class BrowserOnDemandTest(unittest.TestCase):
         for flag in ("--mute-audio", "--disable-extensions", "--disable-sync", "--disable-component-update"):
             self.assertIn(flag, text)
 
+    def test_manual_runs_are_told_how_to_get_the_browser(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        manual = readme.index("post publish --dry-run")
+        block = readme[readme.rindex("```sh", 0, manual):manual]
+        self.assertIn("-p Wants=scout-browser.service -p After=scout-browser.service", block)
+        self.assertIn("systemctl start scout-browser-login.service", readme[manual - 1500:manual])
+        setup = (ROOT / "deploy" / "setup-new-server.sh").read_text(encoding="utf-8")
+        dry_run = setup.index("--dry-run --no-pause")
+        self.assertIn("systemctl start scout-browser-login.service", setup[dry_run - 400:dry_run])
+
     def test_setup_starts_the_login_unit_and_disables_an_old_boot_start(self):
         text = (ROOT / "deploy" / "setup-new-server.sh").read_text(encoding="utf-8")
         self.assertIn('"$SYSTEMCTL" start scout-browser-login.service', text)

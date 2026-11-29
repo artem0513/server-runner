@@ -205,7 +205,8 @@ Next steps:
    stack.txt and notes.txt in $CONFIG_DIR/scout/. The built-in invitation notes describe the
    original author's profile; put your own texts in notes.txt before inviting anyone.
 
-3. Try it without sending anything:
+3. Try it without sending anything (the browser is up for the hour started above; later run
+   systemctl start scout-browser-login.service first):
        runuser -u server-runner -- python3 -B /opt/server-runner/server_runner.py scout \\
            --db /var/lib/server-runner/scout/scout.sqlite3 invite \\
            --profile /var/lib/server-runner/scout/profile.local.md --dry-run --no-pause
