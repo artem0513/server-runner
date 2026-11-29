@@ -286,21 +286,21 @@ def complete(api_key: str, payload: dict) -> str:
 
 def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]:
     payload = base64.b64encode(Path(image_path).read_bytes()).decode()
-    answer = _post(api_key, {
-        "model": MODEL,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": VISION_PROMPT.format(topic=topic)},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{payload}"}},
-            ],
-        }],
-        "max_tokens": 1200,
-        "response_format": {"type": "json_object"},
-    })
     try:
-        verdict = _json_block(_content(answer))
+        verdict = _json_block(complete(api_key, {
+            "model": MODEL,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": VISION_PROMPT.format(topic=topic)},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{payload}"}},
+                ],
+            }],
+            "max_tokens": 1200,
+            "response_format": {"type": "json_object"},
+        }))
     except LLMError:
+        # No readable verdict, even after the retry: the image is not approved.
         return False, "no verdict"
     return bool(verdict.get("relevant")), str(verdict.get("what", ""))[:120]
 
@@ -322,9 +322,8 @@ def learn(api_key: str, posts: list[dict]) -> str:
 Write at most 5 short bullet points about what actually earns reactions and comments here:
 which formats, topics, openings and lengths work, and what falls flat. Be specific and
 honest; if the data is too thin, say so in one sentence. Plain text, no preamble."""
-    answer = _post(api_key, {
+    return complete(api_key, {
         "model": MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 900,
-    })
-    return _content(answer).strip()[:1500]
+    }).strip()[:1500]

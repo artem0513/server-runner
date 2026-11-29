@@ -1,5 +1,6 @@
 """Post drafts and the critic, choice posts, English-only images, the on-demand browser and lighter invitations."""
 
+import argparse
 import contextlib
 import importlib
 import importlib.util
@@ -135,6 +136,36 @@ class DraftAndCriticTest(unittest.TestCase):
         self.assertIn("must be English", content.VISION_PROMPT)
 
 
+class EmptyAnswerElsewhereTest(unittest.TestCase):
+    """The image check and the insight note retry an empty answer like the post text does."""
+
+    def vision(self, api):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "image.jpg"
+            image.write_bytes(b"\xff\xd8\xff\xd9")
+            with patch.object(content, "_post", side_effect=api):
+                return content.vision_check("key", image, "OSI model")
+
+    def test_an_empty_vision_answer_is_retried_and_its_verdict_read(self):
+        api = ScriptedApi([answer("", finish="length")], {"relevant": True, "what": "OSI model diagram"})
+        self.assertEqual(self.vision(api), (True, "OSI model diagram"))
+        self.assertEqual([payload["max_tokens"] for payload in api.payloads], [1200, 2400])
+        self.assertEqual({payload["model"] for payload in api.payloads}, {"deepseek-flash"})
+
+    def test_a_vision_answer_that_stays_empty_rejects_the_image(self):
+        api = ScriptedApi([answer(""), answer("")], {})
+        self.assertEqual(self.vision(api), (False, "no verdict"))
+        self.assertEqual(len(api.payloads), 2)
+
+    def test_an_empty_insight_answer_is_retried(self):
+        api = ScriptedApi([answer("", finish="length"), answer("- choice posts get comments")], {})
+        posts = [{"format": "story", "topic": f"T{index}", "text": "x",
+                  "metrics": {"reactions": 1, "comments": 0}} for index in range(3)]
+        with patch.object(content, "_post", side_effect=api):
+            self.assertEqual(content.learn("key", posts), "- choice posts get comments")
+        self.assertEqual([payload["max_tokens"] for payload in api.payloads], [900, 1800])
+
+
 class ChoiceShareTest(unittest.TestCase):
     def test_about_a_quarter_of_posts_become_choice_questions_and_a_forced_format_wins(self):
         rng = random.Random(3)
@@ -181,6 +212,40 @@ class ImageLanguageTest(unittest.TestCase):
             found = images.find_image("OSI model", ["osi"], Path(directory), lambda path, topic: (True, "OSI diagram"))
         self.assertEqual(downloaded, ["OSI Model encapsulation"])
         self.assertEqual(found["title"], "OSI Model encapsulation")
+
+
+class DryRunFailureTest(unittest.TestCase):
+    def test_a_failed_dry_run_saves_the_page_and_marks_the_draft_failed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = types.SimpleNamespace(
+                evaluate=lambda expression, **_: ("https://example.invalid/" if "location.href" in expression
+                                                  else "<html></html>"),
+                screenshot=lambda path: Path(path).write_bytes(b"png"), close=lambda: None)
+            picked = {"title": "File:Diagram.png", "path": str(root / "image.jpg"), "source": "Openverse",
+                      "license": "CC0"}
+            generated = {"text": POST, "topic": "Queues", "format": "story", "image_queries": ["queue diagram"]}
+            error = poster.linkedin_ui.PublishError("LinkedIn composer did not open")
+            with contextlib.ExitStack() as stack:
+                for target, name, value in (
+                    (poster, "DB_FILE", root / "posts.sqlite3"),
+                    (poster, "IMAGE_DIR", root / "images"),
+                    (poster, "DIAGNOSTICS_DIR", root / "diagnostics"),
+                    (poster, "load_topics", lambda: [("story", "Queues", "")]),
+                    (poster, "load_style", lambda: ""),
+                    (poster, "key_file", lambda: None),
+                    (poster.content, "read_api_key", lambda path: "key"),
+                    (poster.content, "generate", lambda *a, **k: dict(generated)),
+                    (poster.images, "find_image", lambda *a, **k: dict(picked)),
+                    (poster.cdp, "attach", lambda: session),
+                ):
+                    stack.enter_context(patch.object(target, name, value))
+                stack.enter_context(patch.object(poster.linkedin_ui, "prepare", side_effect=error))
+                stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                with self.assertRaises(poster.linkedin_ui.PublishError):
+                    poster.publish(argparse.Namespace(topic=None, format="story", dry_run=True))
+            self.assertEqual(poster.Store(root / "posts.sqlite3").recent()[0]["status"], "failed")
+            self.assertEqual(len(list((root / "diagnostics").glob("*publish-failed.txt"))), 1)
 
 
 def unit(name):
@@ -240,6 +305,13 @@ class BrowserOnDemandTest(unittest.TestCase):
         self.assertIn('"$SYSTEMCTL" start scout-browser-login.service', text)
         self.assertIn('"$SYSTEMCTL" disable scout-browser.service', text)
         self.assertNotIn("enable --now scout-browser.service", text)
+
+    def test_an_update_drops_an_old_boot_start_of_the_browser(self):
+        # tools/deploy.py updates go through the installer only, not through the setup script.
+        text = (ROOT / "deploy" / "install-revision.sh").read_text(encoding="utf-8")
+        disable = text.index('"$SYSTEMCTL" disable scout-browser.service')
+        self.assertLess(text.index('install -m 0644 "$SOURCE"/deploy/systemd/'), disable)
+        self.assertLess(disable, text.index('"$SYSTEMCTL" daemon-reload\n'))
 
 
 class RecordingBrowser:

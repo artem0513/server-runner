@@ -170,8 +170,17 @@ def publish(args) -> None:
 
     session = cdp.attach()
     try:
+        try:
+            if args.dry_run:
+                linkedin_ui.prepare(session, text, picked["path"], alt)
+                url = ""
+            else:
+                url = linkedin_ui.publish(session, text, picked["path"], alt)
+        except Exception:
+            Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
+            store.mark_failed(post_id)
+            raise
         if args.dry_run:
-            linkedin_ui.prepare(session, text, picked["path"], alt)
             DRAFT_DIR.mkdir(parents=True, exist_ok=True)
             shot = DRAFT_DIR / f"draft-{int(time.time())}.png"
             session.screenshot(str(shot))
@@ -180,12 +189,6 @@ def publish(args) -> None:
                               "text": text, "image": picked["title"], "alt": alt,
                               "image_page": picked.get("page_url", "")}, ensure_ascii=False, indent=2))
             return
-        try:
-            url = linkedin_ui.publish(session, text, picked["path"], alt)
-        except Exception:
-            Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
-            store.mark_failed(post_id)
-            raise
         # From here the post is on LinkedIn: it stays published even if its URL is not found yet.
         store.mark_published(post_id, url)
         if not url:

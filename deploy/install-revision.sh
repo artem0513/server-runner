@@ -154,6 +154,9 @@ install -m 0644 "$SOURCE"/deploy/systemd/*.service "$SOURCE"/deploy/systemd/*.ti
 if [[ -d ${BROWSER_SCRIPT%/*} ]]; then
     install -m 0755 "$SOURCE/deploy/scout-browser/desktop-session.sh" "$BROWSER_SCRIPT"
 fi
+# The browser desktop runs only while a job needs it (StopWhenUnneeded). An older install enabled it
+# at boot; that link would keep it needed, and so running, forever.
+"$SYSTEMCTL" disable scout-browser.service > /dev/null 2>&1 || true
 "$SYSTEMCTL" daemon-reload
 for unit in "$SOURCE"/deploy/systemd/*.timer; do
     name=${unit##*/}
