@@ -237,11 +237,16 @@ class UnitTest(unittest.TestCase):
                         self.assertEqual(script, "/opt/server-runner/server_runner.py")
 
     def test_browser_jobs_keep_the_shared_lock(self):
-        for name in ("server-runner-invite.service", "server-runner-post.service", "server-runner-metrics.service"):
+        # The poster units lock in the unit; the invite run locks in code (runner/browser/lock.py).
+        for name in ("server-runner-post.service", "server-runner-metrics.service"):
             with self.subTest(unit=name):
                 for line in unit_values(UNIT_DIR / name)["ExecStart"]:
                     self.assertIn(f"/usr/bin/flock -w", line)
                     self.assertIn(BROWSER_LOCK, line)
+        from runner.browser.lock import BROWSER_LOCK as CODE_LOCK
+        if sys.platform != "win32":
+            self.assertEqual(str(CODE_LOCK), BROWSER_LOCK)
+        self.assertIn("linkedin-browser.lock", str(CODE_LOCK))
 
     def test_scout_data_and_key_use_the_server_runner_paths(self):
         for name in ("server-runner-scout.service", "server-runner-invite.service"):

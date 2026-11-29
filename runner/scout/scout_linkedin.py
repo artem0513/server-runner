@@ -10,9 +10,10 @@ import time
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from runner.browser import cdp
+from runner.browser.lock import browser_lock
 
 SEARCH_URL = (
     "https://www.linkedin.com/search/results/people/?keywords={keywords}"
@@ -23,6 +24,14 @@ SEARCH_URL = (
 # the person was found on, which is what breaks when results are paginated.
 PRELOAD_URL = "https://www.linkedin.com/preload/search-custom-invite/?vanityName={vanity}"
 PAGES_PER_QUERY = 2
+# LinkedIn sends a signed-out or challenged session to these paths instead of the page asked for.
+SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
+# Shown by LinkedIn's weekly-limit window, before the dialog or instead of a sent invitation.
+LIMIT_TEXT = "invitation limit"
+DIALOG_TEXT = "Add a note to your invitation"
+# Exit code of a run stopped by a sign-in page or security check; the unit's
+# RestartPreventExitStatus keeps systemd from retrying it until someone signs in.
+BLOCKED_EXIT = 3
 RUN_INTERVAL = timedelta(days=2)
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
 QUERY_PAUSE_SECONDS = (8, 25)
@@ -484,18 +493,32 @@ def cards(session: cdp.Session) -> list[dict]:
     """) or []
 
 
+class SessionBlocked(RuntimeError):
+    """LinkedIn shows a sign-in page or a security check instead of the page asked for."""
+
+
+def session_blocked(session: cdp.Session) -> bool:
+    url = session.evaluate("location.href") or ""
+    path = urlsplit(str(url)).path
+    return any(path == marker or path.startswith(marker + "/") for marker in SIGNED_OUT_PATHS)
+
+
 def open_invite_dialog(session: cdp.Session, slug: str) -> bool:
     """Open the invitation dialog for one profile, wherever it was discovered."""
     session.navigate(PRELOAD_URL.format(vanity=quote(slug, safe="")))
+    if session_blocked(session):
+        return False
     for _ in range(15):
         time.sleep(1.0)
-        if session.deep_contains("Add a note to your invitation"):
+        if session.deep_contains(DIALOG_TEXT):
             return True
     return False
 
 
 def open_search(session: cdp.Session, query: str, page: int = 1) -> bool:
     session.navigate(SEARCH_URL.format(keywords=quote(query), page=page))
+    if session_blocked(session):
+        raise SessionBlocked(f"search for {query!r} landed on a sign-in or security page")
     if not session.wait_for("document.querySelectorAll('a[aria-label^=\"Invite \"]').length > 0", timeout=30):
         return False
     for _ in range(3):
@@ -541,7 +564,9 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
 
 def invite(session: cdp.Session, slug: str, note: str = "") -> str:
     if not open_invite_dialog(session, slug):
-        if session.deep_contains("invitation limit"):
+        if session_blocked(session):
+            return "blocked"
+        if session.deep_contains(LIMIT_TEXT):
             return "limit_reached"
         return "no_dialog"
 
@@ -560,9 +585,14 @@ def invite(session: cdp.Session, slug: str, note: str = "") -> str:
 
     for _ in range(12):
         time.sleep(1.5)
-        if not session.deep_contains("Add a note to your invitation"):
+        if not session.deep_contains(DIALOG_TEXT):
             break
-    if session.deep_contains("Add a note to your invitation"):
+    # A closed dialog alone proves nothing: the limit window or a sign-in page also replace it.
+    if session_blocked(session):
+        return "blocked"
+    if session.deep_contains(LIMIT_TEXT):
+        return "limit_reached"
+    if session.deep_contains(DIALOG_TEXT):
         return "unconfirmed"
     return "sent"
 
@@ -581,56 +611,66 @@ def run(
     current_day = today or date.today()
     if not dry_run and not force and not store.is_due(current_day):
         return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
-    session = cdp.attach()
+    # Manual runs (--force, --dry-run) wait for the scheduled jobs exactly like the units do.
+    with browser_lock():
+        session = cdp.attach()
+        try:
+            return _run_in_browser(session, store, profile_text, limit=limit, dry_run=dry_run, pause=pause,
+                                   note_template=note_template, current_day=current_day)
+        finally:
+            session.close()
+
+
+def _run_in_browser(session, store, profile_text, *, limit, dry_run, pause, note_template, current_day) -> dict:
+    session.call("Page.enable")
+    session.call("Runtime.enable")
+    attempted = store.attempted()
     try:
-        session.call("Page.enable")
-        session.call("Runtime.enable")
-        attempted = store.attempted()
-        candidates = [
-            person for person in collect(session, search_queries(profile_text), limit * 4, pause=not dry_run)
-            if person["profile_url"] not in attempted
-        ]
-        ordered = rank(candidates)
-        results = []
-        sent = 0
-        for person in ordered:
-            if sent >= limit:
-                break
-            if dry_run:
-                results.append({
-                    "name": person["name"], "tier": person["tier"], "stack": person["stack"],
-                    "headline": person["headline"], "location": person["location"],
-                    "hiring": person["hiring"], "outcome": "candidate",
-                    "note": build_note(person, note_template) if person["hiring"] else "",
-                })
-                sent += 1
-                continue
-            note = build_note(person, note_template) if person["hiring"] else ""
-            try:
-                outcome = invite(session, person["slug"], note)
-            except (cdp.BrowserError, OSError) as error:
-                print(f"browser problem during invite: {error}", file=sys.stderr, flush=True)
-                store.record(person, "browser_error", note)
-                results.append({
-                    "name": person["name"], "tier": person["tier"], "stack": person["stack"],
-                    "headline": person["headline"], "location": person["location"],
-                    "hiring": person["hiring"], "note": note, "outcome": "browser_error",
-                })
-                return {"status": "browser_error", "sent": sent, "results": results}
-            store.record(person, outcome, note)
+        found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run)
+    except SessionBlocked as error:
+        print(f"session blocked: {error}", file=sys.stderr, flush=True)
+        return {"status": "blocked", "sent": 0, "results": []}
+    ordered = rank([person for person in found if person["profile_url"] not in attempted])
+    results = []
+    sent = 0
+    for person in ordered:
+        if sent >= limit:
+            break
+        if dry_run:
             results.append({
                 "name": person["name"], "tier": person["tier"], "stack": person["stack"],
                 "headline": person["headline"], "location": person["location"],
-                "hiring": person["hiring"], "note": note, "outcome": outcome,
+                "hiring": person["hiring"], "outcome": "candidate",
+                "note": build_note(person, note_template) if person["hiring"] else "",
             })
-            if outcome == "sent":
-                sent += 1
-            if outcome == "limit_reached":
-                return {"status": "limit_reached", "sent": sent, "results": results}
-            if sent < limit and pause and outcome == "sent":
-                time.sleep(next_pause_seconds())
-        if sent and not dry_run:
-            store.mark_run(current_day)
-        return {"status": "ok", "sent": sent, "dry_run": dry_run, "results": results}
-    finally:
-        session.close()
+            sent += 1
+            continue
+        note = build_note(person, note_template) if person["hiring"] else ""
+        try:
+            outcome = invite(session, person["slug"], note)
+        except (cdp.BrowserError, OSError) as error:
+            print(f"browser problem during invite: {error}", file=sys.stderr, flush=True)
+            store.record(person, "browser_error", note)
+            results.append({
+                "name": person["name"], "tier": person["tier"], "stack": person["stack"],
+                "headline": person["headline"], "location": person["location"],
+                "hiring": person["hiring"], "note": note, "outcome": "browser_error",
+            })
+            return {"status": "browser_error", "sent": sent, "results": results}
+        store.record(person, outcome, note)
+        results.append({
+            "name": person["name"], "tier": person["tier"], "stack": person["stack"],
+            "headline": person["headline"], "location": person["location"],
+            "hiring": person["hiring"], "note": note, "outcome": outcome,
+        })
+        if outcome == "sent":
+            sent += 1
+            if sent == 1:
+                # Count the run as soon as anything went out: a limit, an error, a crash or a
+                # systemd restart later in this run must not start a second batch.
+                store.mark_run(current_day)
+        if outcome in ("limit_reached", "blocked"):
+            return {"status": outcome, "sent": sent, "results": results}
+        if sent < limit and pause and outcome == "sent":
+            time.sleep(next_pause_seconds())
+    return {"status": "ok", "sent": sent, "dry_run": dry_run, "results": results}
