@@ -254,7 +254,12 @@ class InstallRevisionTest(unittest.TestCase):
     def test_a_failure_after_the_swap_restores_the_previous_code_and_units(self):
         self.previous_install()
         self.fail_reload = True
+        # An older install started the browser at boot; the rollback must give that back.
+        self.enabled.add("scout-browser.service")
         result = self.install()
+        calls = self.systemctl_calls()
+        self.assertIn("disable scout-browser.service", calls)
+        self.assertGreater(calls.index("enable scout-browser.service"), calls.index("disable scout-browser.service"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rolling back", result.stdout)
         self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
@@ -264,6 +269,13 @@ class InstallRevisionTest(unittest.TestCase):
         self.assertEqual((self.prefix / "opt/scout-browser/desktop-session.sh").read_text(encoding="utf-8"),
                          "old desktop\n")
         self.assertFalse((self.app().parent / "server-runner.new").exists())
+
+    def test_a_browser_without_a_boot_start_is_left_alone(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.systemctl_calls()
+        self.assertIn("is-enabled --quiet scout-browser.service", calls)
+        self.assertNotIn("disable scout-browser.service", calls)
 
     def test_a_failed_move_of_the_installed_copy_leaves_it_in_place(self):
         self.previous_install()

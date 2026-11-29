@@ -44,6 +44,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/server-runner-install.XXXXXX")
 NEW=$APP_DIR.new
 SWAPPED=0
 UNITS_INSTALLED=0
+BROWSER_WAS_ENABLED=0
 cleanup() {
     status=$?
     if (( status != 0 && SWAPPED )); then
@@ -59,6 +60,9 @@ cleanup() {
                 [[ -e $WORK/units-before/$name ]] || rm -f "$UNIT_DIR/$name"
             done
             [[ -e $WORK/desktop-session.sh ]] && cp -a "$WORK/desktop-session.sh" "$BROWSER_SCRIPT"
+            if (( BROWSER_WAS_ENABLED )); then
+                "$SYSTEMCTL" enable scout-browser.service > /dev/null 2>&1 || true
+            fi
             "$SYSTEMCTL" daemon-reload || true
         fi
     elif (( status != 0 )) && [[ ! -e $APP_DIR && -d $APP_DIR.prev ]]; then
@@ -156,7 +160,11 @@ if [[ -d ${BROWSER_SCRIPT%/*} ]]; then
 fi
 # The browser desktop runs only while a job needs it (StopWhenUnneeded). An older install enabled it
 # at boot; that link would keep it needed, and so running, forever.
-"$SYSTEMCTL" disable scout-browser.service > /dev/null 2>&1 || true
+# The rollback restores that boot start if this install fails later.
+if "$SYSTEMCTL" is-enabled --quiet scout-browser.service 2> /dev/null; then
+    BROWSER_WAS_ENABLED=1
+    "$SYSTEMCTL" disable scout-browser.service > /dev/null 2>&1 || true
+fi
 "$SYSTEMCTL" daemon-reload
 for unit in "$SOURCE"/deploy/systemd/*.timer; do
     name=${unit##*/}
