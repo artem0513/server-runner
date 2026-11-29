@@ -20,6 +20,7 @@ POSTER_TIMERS=(server-runner-post.timer server-runner-metrics.timer)
 ALL_SERVICES=(recruiter-scout.service recruiter-scout-invite.service server-runner-post.service server-runner-metrics.service)
 
 BROWSER_SCRIPT=/opt/scout-browser/desktop-session.sh
+BROWSER_HOME=/var/lib/scout-browser
 # Both jobs now read one DeepSeek key; the scout's old key must be the same key, or its account would change.
 SHARED_KEY=/etc/server-runner/deepseek-api-key
 OLD_KEY=/etc/recruiter-scout/deepseek-api-key
@@ -126,6 +127,8 @@ main() {
     say "Checking that the new code runs as server-runner"
     runuser -u server-runner -- /usr/bin/python3 -B "$APP_DIR/server_runner.py" scout --db "$SCOUT_DATA/scout.sqlite3" list >/dev/null
     runuser -u server-runner -- env HOME=/var/lib/server-runner /usr/bin/python3 -B "$APP_DIR/server_runner.py" post status >/dev/null
+    # desktop-session.sh starts the demo page this way under set -e; if it failed, Chrome would never start.
+    runuser -u scout-browser -- env HOME="$BROWSER_HOME" /usr/bin/python3 -B "$APP_DIR/server_runner.py" scout --db "$BROWSER_HOME/data/demo.sqlite3" list >/dev/null
 
     say "Enabling the new timers and restarting the poster timers"
     systemctl enable --now "${NEW_TIMERS[@]}"
