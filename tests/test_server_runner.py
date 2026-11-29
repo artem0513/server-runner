@@ -205,13 +205,16 @@ class ScoutConfigDefaultsTest(unittest.TestCase):
 
 
 class ReadmeInstallTest(unittest.TestCase):
-    def test_manual_install_matches_the_migration_for_ownership_and_the_browser_script(self):
-        text = (ROOT / "README.md").read_text(encoding="utf-8")
-        block = text.split("Установка или обновление кода:", 1)[1].split("```", 2)[1]
-        self.assertIn("chown -R root:root /opt/server-runner", block)
-        self.assertIn("chmod -R u=rwX,go=rX /opt/server-runner", block)
-        self.assertIn("deploy/scout-browser/desktop-session.sh /opt/scout-browser/desktop-session.sh", block)
+    def test_the_installer_matches_the_migration_for_ownership_and_the_browser_script(self):
+        installer = (ROOT / "deploy" / "install-revision.sh").read_text(encoding="utf-8")
+        self.assertIn("APP_DIR=$PREFIX/opt/server-runner\n", installer)
+        self.assertIn('NEW=$APP_DIR.new', installer)
+        self.assertIn('chown -R root:root "$NEW"', installer)
+        self.assertIn('chmod -R u=rwX,go=rX "$NEW"', installer)
+        self.assertIn("BROWSER_SCRIPT=$PREFIX/opt/scout-browser/desktop-session.sh", installer)
+        self.assertIn('install -m 0755 "$SOURCE/deploy/scout-browser/desktop-session.sh" "$BROWSER_SCRIPT"', installer)
         migration = MIGRATION.read_text(encoding="utf-8")
+        self.assertIn('chown -R root:root "$APP_DIR.new"', migration)
         self.assertIn('chmod -R u=rwX,go=rX "$APP_DIR.new"', migration)
 
 
