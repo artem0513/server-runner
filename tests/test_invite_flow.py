@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,63 @@ class RunAccountingTest(unittest.TestCase):
         self.assertNotIn(person(1)["profile_url"], self.store.attempted())
 
 
+class SearchPhaseTest(unittest.TestCase):
+    """A signed-out or challenged session found during the search, through the real collect/open_search."""
+
+    class SignedOutBrowser(FakeBrowser):
+        def __init__(self, landing):
+            self.landing = landing
+            self.navigations = []
+            self.url = "about:blank"
+
+        def navigate(self, url, timeout=90.0):
+            self.navigations.append(url)
+            self.url = self.landing
+
+        def evaluate(self, expression, **_):
+            return self.url if "location.href" in expression else None
+
+        def wait_for(self, *args, **kwargs):
+            raise AssertionError("a blocked page must not be polled for results")
+
+        def _landed(self):
+            self.url = self.landing
+            return self
+
+    def run_signed_out(self, landing):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = InviteStore(Path(directory.name) / "invites.sqlite3")
+        browser = self.SignedOutBrowser(landing)
+        with patch.object(scout_linkedin.cdp, "attach", return_value=browser),                 patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()),                 patch.object(scout_linkedin, "invite") as invite_call,                 patch.object(scout_linkedin.time, "sleep"),                 contextlib.redirect_stderr(io.StringIO()):
+            result = run(store, "brief", limit=30, today=date(2026, 3, 10))
+        return result, browser, invite_call, store
+
+    def test_a_sign_in_page_on_the_first_search_stops_the_run_as_blocked(self):
+        for landing in (SIGN_IN_URL, CHECKPOINT_URL, "https://www.linkedin.com/authwall?trk=x"):
+            with self.subTest(landing=landing):
+                result, browser, invite_call, store = self.run_signed_out(landing)
+                self.assertEqual((result["status"], result["sent"]), ("blocked", 0))
+                self.assertEqual(len(browser.navigations), 1)
+                invite_call.assert_not_called()
+                self.assertTrue(store.is_due(date(2026, 3, 10)))
+
+    def test_the_cli_turns_a_search_phase_block_into_the_blocked_exit_code(self):
+        browser = self.SignedOutBrowser(SIGN_IN_URL)
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "profile.md"
+            profile.write_text("brief", encoding="utf-8")
+            argv = ["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite", "--profile", str(profile)]
+            with patch.object(scout_linkedin.cdp, "attach", return_value=browser),                     patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()),                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(server_runner.main(argv), scout_linkedin.BLOCKED_EXIT)
+
+    def test_an_ordinary_linkedin_page_is_not_blocked(self):
+        for url in ("https://www.linkedin.com/search/results/people/?keywords=login",
+                    "https://www.linkedin.com/in/login-expert/", "https://www.linkedin.com/feed/",
+                    "https://www.linkedin.com/loginhelp-articles/"):
+            with self.subTest(url=url):
+                self.assertFalse(scout_linkedin.session_blocked(self.SignedOutBrowser(url)._landed()))
+
 class BlockedExitTest(unittest.TestCase):
     def test_a_blocked_run_exits_with_the_code_systemd_does_not_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -219,6 +277,46 @@ class BrowserLockTest(unittest.TestCase):
                 holder.wait(10)
             with browser_lock(path, timeout=1, interval=0.1):
                 pass
+
+    def test_a_run_that_waited_for_the_lock_rechecks_the_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = InviteStore(Path(directory) / "invites.sqlite3")
+            today = date(2026, 3, 10)
+
+            @contextlib.contextmanager
+            def lock_after_another_run(*args, **kwargs):
+                store.mark_run(today)  # the run that held the lock sent its batch meanwhile
+                yield
+
+            with patch.object(scout_linkedin, "browser_lock", lock_after_another_run),                     patch.object(scout_linkedin.cdp, "attach", return_value=FakeBrowser()) as attach,                     patch.object(scout_linkedin, "collect", return_value=[person(1)]),                     patch.object(scout_linkedin, "invite", return_value="sent") as invite_call,                     patch.object(scout_linkedin.time, "sleep"):
+                result = run(store, "brief", limit=30, today=today)
+        self.assertEqual(result["status"], "not_due")
+        attach.assert_not_called()
+        invite_call.assert_not_called()
+
+    def test_a_flock1_holder_excludes_the_code_lock_where_flock_exists(self):
+        """On Linux the competing holder is flock(1), exactly as in the units."""
+        from runner.browser.lock import BrowserBusy, browser_lock
+
+        flock = shutil.which("flock")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "browser.lock"
+            if flock:
+                command = [flock, "-x", str(path), "-c", "echo held; sleep 3"]
+            else:
+                command = [sys.executable, "-c", self.HOLDER, str(ROOT), str(path), "3"]
+            holder = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), "held")
+                with self.assertRaises(BrowserBusy):
+                    with browser_lock(path, timeout=0.5, interval=0.1):
+                        pass
+            finally:
+                holder.wait(10)
+            with browser_lock(path, timeout=1, interval=0.1):
+                pass
+        if sys.platform != "win32":
+            self.assertIsNotNone(flock, "flock(1) is required on Linux, the units depend on it")
 
     def test_run_takes_the_lock_even_when_forced(self):
         with tempfile.TemporaryDirectory() as directory:
