@@ -66,7 +66,7 @@ class SetupScriptTest(unittest.TestCase):
         self.bin.mkdir()
         for name in ("apt-get", "useradd", "chown"):
             self.stub(name, STUB)
-        self.stub("dpkg", STUB + 'echo "${STUB_ARCH:-amd64}"\n')
+        self.stub("dpkg", STUB + 'echo "${{STUB_ARCH:-amd64}}"\n')
         self.stub("curl", CURL)
         self.stub("systemctl", SYSTEMCTL)
         self.os_release = self.base / "os-release"
@@ -193,9 +193,12 @@ class SetupScriptTest(unittest.TestCase):
 class ArchiveRevisionTest(unittest.TestCase):
     def test_git_archive_substitutes_the_commit_into_the_revision_file(self):
         self.assertIn("deploy/ARCHIVE_REVISION export-subst", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
-        self.assertEqual((ROOT / "deploy/ARCHIVE_REVISION").read_text(encoding="utf-8"), "$Format:%H$\n")
+        stamped = (ROOT / "deploy/ARCHIVE_REVISION").read_text(encoding="utf-8").strip()
         if shutil.which("git") is None or not (ROOT / ".git").exists():
-            self.skipTest("not a git checkout")
+            # Running from an archive (as on the host): the placeholder must already be the commit hash.
+            self.assertRegex(stamped, r"^[0-9a-f]{40}$")
+            return
+        self.assertEqual(stamped, "$Format:%H$")
         archived = subprocess.run(["git", "archive", "HEAD", "deploy/ARCHIVE_REVISION"], cwd=ROOT,
                                   capture_output=True, check=True).stdout
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True,
