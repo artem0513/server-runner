@@ -160,6 +160,9 @@ journalctl -u server-runner-post.service -n 50 --no-pager
 ```sh
 install -d /opt/server-runner
 cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/
+chown -R root:root /opt/server-runner
+chmod -R u=rwX,go=rX /opt/server-runner          # server-runner и scout-browser читают код, менять может только root
+install -m 0755 -o root -g root deploy/scout-browser/desktop-session.sh /opt/scout-browser/desktop-session.sh
 install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
