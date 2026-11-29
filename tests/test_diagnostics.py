@@ -89,10 +89,21 @@ class RecorderTest(unittest.TestCase):
         self.assertFalse((self.directory / "20260101-000000-1-1-old.png").exists())
 
     def test_a_broken_page_still_leaves_what_could_be_saved(self):
-        stem = Recorder("publish", self.directory).capture(PageSession(fail=("png", "html", "url")), "publish-failed")
-        self.assertEqual(stem.with_suffix(".txt").read_text(encoding="utf-8"), "publish-failed\n\n")
+        stem = Recorder("publish", self.directory).capture(PageSession(fail=("png",)), "publish-failed")
+        self.assertTrue(stem.with_suffix(".html").exists())
         self.assertFalse(stem.with_suffix(".png").exists())
         self.assertIn("no screenshot", self.log.getvalue())
+
+    def test_a_browser_that_does_not_answer_is_not_asked_again(self):
+        session = PageSession(fail=("url",))
+        calls = []
+        original = session.evaluate
+        session.evaluate = lambda expression, **kw: calls.append(expression) or original(expression, **kw)
+        session.screenshot = lambda path: calls.append("screenshot")
+        stem = Recorder("publish", self.directory).capture(session, "publish-failed")
+        self.assertEqual(stem.with_suffix(".txt").read_text(encoding="utf-8"), "publish-failed\n\n")
+        self.assertEqual(calls, ["location.href"])
+        self.assertIn("browser not answering", self.log.getvalue())
 
     def test_an_unusable_directory_never_raises(self):
         blocker = self.directory.parent / "file"
@@ -150,6 +161,20 @@ class InviteCaptureTest(unittest.TestCase):
     def test_a_run_full_of_failures_saves_a_bounded_number(self):
         self.run_with(["no_dialog"] * 12)
         self.assertEqual(len(self.reasons()), 5)
+
+    def test_empty_search_pages_do_not_use_up_the_invite_captures(self):
+        def collect_with_empty_pages(session, queries, wanted, *, pause=True, recorder=None):
+            for _ in range(6):
+                recorder.capture(session, "search-no-results")
+            return [person(i) for i in range(8)]
+        outcomes = ["no_dialog"] * 8
+        with patch.object(scout_linkedin, "collect", side_effect=collect_with_empty_pages), \
+                patch.object(scout_linkedin, "invite", side_effect=lambda *a, **k: outcomes.pop(0)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.run(self.store, "brief", limit=30, pause=False, today=date(2026, 3, 10))
+        reasons = self.reasons()
+        self.assertEqual(reasons.count("search-no-results"), scout_linkedin.SEARCH_CAPTURES)
+        self.assertEqual(reasons.count("no_dialog"), 5)
 
     def test_a_search_page_without_results_is_saved(self):
         session = PageSession()

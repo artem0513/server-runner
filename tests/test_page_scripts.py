@@ -111,6 +111,10 @@ SEARCH = """<!doctype html><html><body><ul>
   <div>IT Recruiter at Example Staffing · Kyiv, Ukraine</div>
   <a aria-label="Invite Example Person to connect"
      href="https://example.invalid/preload/search-custom-invite/?vanityName=example-person">Connect</a></li>
+<li><div><span>Twice Linked</span><span> • 2nd</span></div><div>Technical recruiter · Lviv, Ukraine</div>
+  <a aria-label="Invite Twice Linked to connect"
+     href="https://example.invalid/preload/search-custom-invite/?vanityName=twice-linked">Connect</a>
+  <a aria-label="Invite Twice Linked to connect" href="https://example.invalid/?vanityName=twice-linked&x=1">+</a></li>
 <li><div>Too short</div>
   <a aria-label="Invite Short to connect" href="https://example.invalid/?vanityName=short">Connect</a></li>
 <li><div><span>Other Person</span><span> • 3rd</span></div><div>Talent partner, remote teams</div>
@@ -255,7 +259,10 @@ class PageScriptTest(unittest.TestCase):
     def test_search_cards_are_read_from_invite_links(self):
         self.session.navigate(self.url("search.html"))
         cards = scout_linkedin.cards(self.session)
-        self.assertEqual([card["slug"] for card in cards], ["example-person"])
+        # A duplicate invite link to the same person stays inside that person's card.
+        self.assertEqual([card["slug"] for card in cards], ["example-person", "twice-linked", "twice-linked"])
+        self.assertIn("Technical recruiter", cards[1]["text"])
+        self.assertNotIn("Example Person", cards[1]["text"])
         self.assertIn("IT Recruiter at Example Staffing", cards[0]["text"])
         # The short card's own text has no degree, and the list around it holds two people.
         self.assertNotIn("Other Person", cards[0]["text"])

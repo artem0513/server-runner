@@ -84,7 +84,7 @@ python -B server_runner.py scout demo-serve
 | `stack.txt` | `SERVER_RUNNER_SCOUT_STACK` | ключевые слова стека и их вес |
 | `notes.txt` | `SERVER_RUNNER_SCOUT_NOTES` | тексты заметок к приглашениям |
 
-Без файла используются значения по умолчанию из `runner/scout/scout_linkedin.py`. `SERVER_RUNNER_SCOUT_DEBUG=1` включает отладочный вывод поиска.
+Без файла используются значения по умолчанию из `runner/scout/candidates.py`. `SERVER_RUNNER_SCOUT_DEBUG=1` включает отладочный вывод поиска.
 
 ### Приоритет рекрутеров
 

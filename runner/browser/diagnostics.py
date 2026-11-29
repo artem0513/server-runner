@@ -41,24 +41,29 @@ class Recorder:
             _log(f"cannot prepare {self.directory}: {error}")
             return None
         url = ""
+        reachable = True
         try:
             url = str(session.evaluate("location.href") or "")
         except Exception as error:  # noqa: BLE001
-            _log(f"no URL: {error}")
+            # Reading the URL cannot fail in the page itself: the browser is gone or hung, and every
+            # further call would only wait out its own DevTools timeout before failing the same way.
+            reachable = False
+            _log(f"no URL, browser not answering: {error}")
         try:
             stem.with_suffix(".txt").write_text(f"{reason}\n{url}\n", encoding="utf-8")
         except Exception as error:  # noqa: BLE001
             _log(f"cannot write {stem}.txt: {error}")
             return None
-        try:
-            html = session.evaluate("document.documentElement ? document.documentElement.outerHTML : ''")
-            stem.with_suffix(".html").write_text(str(html or ""), encoding="utf-8")
-        except Exception as error:  # noqa: BLE001
-            _log(f"no HTML: {error}")
-        try:
-            session.screenshot(str(stem.with_suffix(".png")))
-        except Exception as error:  # noqa: BLE001
-            _log(f"no screenshot: {error}")
+        if reachable:
+            try:
+                html = session.evaluate("document.documentElement ? document.documentElement.outerHTML : ''")
+                stem.with_suffix(".html").write_text(str(html or ""), encoding="utf-8")
+            except Exception as error:  # noqa: BLE001
+                _log(f"no HTML: {error}")
+            try:
+                session.screenshot(str(stem.with_suffix(".png")))
+            except Exception as error:  # noqa: BLE001
+                _log(f"no screenshot: {error}")
         self.saved.append(stem)
         _log(f"saved {stem.name} ({reason})")
         self.prune()

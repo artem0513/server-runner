@@ -25,6 +25,8 @@ from runner.scout.invite_store import WEEKLY_COUNTED, InviteStore
 PAGES_PER_QUERY = 2
 # Invite outcomes after which the page is saved for diagnosis: LinkedIn may have changed it.
 DIAGNOSED_OUTCOMES = ("no_dialog", "no_send_button", "unconfirmed")
+# Empty search pages saved per run; the same layout change usually empties every query.
+SEARCH_CAPTURES = 2
 # Exit code of a run stopped by a sign-in page or security check; the unit's
 # RestartPreventExitStatus keeps systemd from retrying it until someone signs in.
 BLOCKED_EXIT = 3
@@ -52,21 +54,23 @@ def cards(session: cdp.Session) -> list[dict]:
     return session.evaluate("""
         (() => {
           const out = [];
+          const slugOf = (link) => ((link.getAttribute('href') || '').match(/vanityName=([^&]+)/) || [])[1];
           for (const invite of document.querySelectorAll(%s)) {
-            const href = invite.getAttribute('href') || '';
-            const match = href.match(/vanityName=([^&]+)/);
-            if (!match) continue;
+            const slug = slugOf(invite);
+            if (!slug) continue;
             let node = invite, card = '';
             for (let i = 0; i < 8 && node; i++) {
               const text = (node.innerText || '').trim();
               // Stop at the first ancestor that also holds another person: its text would mix two cards.
+              // A second invite link to the same person (a duplicate control) stays inside one card.
               const degrees = (text.match(/•\\s*(1st|2nd|3rd)/g) || []).length;
-              if (degrees > 1 || node.querySelectorAll(%s).length > 1) break;
+              const others = Array.from(node.querySelectorAll(%s)).some(link => (slugOf(link) || slug) !== slug);
+              if (degrees > 1 || others) break;
               if (text.length > 20 && text.length < 500 && degrees === 1) card = text;
               node = node.parentElement;
             }
             if (!card) continue;
-            out.push({slug: decodeURIComponent(match[1]), text: card});
+            out.push({slug: decodeURIComponent(slug), text: card});
           }
           return out;
         })()
@@ -222,14 +226,17 @@ def run(
         if answer:
             return answer
         session = cdp.attach()
-        recorder = Recorder("invite", store.path.parent / "diagnostics")
+        diagnostics_dir = store.path.parent / "diagnostics"
+        # Separate quotas: empty search pages must not use up the captures of failed invitations.
+        recorder = Recorder("invite", diagnostics_dir)
+        search_recorder = Recorder("search", diagnostics_dir, per_run=SEARCH_CAPTURES)
         try:
             session.call("Page.enable")
             session.call("Runtime.enable")
             attempted = store.attempted()
             try:
                 found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run,
-                                recorder=recorder)
+                                recorder=search_recorder)
             except SessionBlocked as error:
                 print(f"session blocked: {error}", file=sys.stderr, flush=True)
                 return {"status": "blocked", "sent": 0, "results": []}
