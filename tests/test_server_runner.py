@@ -4,7 +4,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -318,12 +317,10 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertIn('is-active --quiet "$old" && fail', verify)
         self.assertIn('is-active --quiet "$new" || fail', verify)
 
-    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
     def test_script_is_valid_bash(self):
         subprocess.run(["bash", "-n", str(MIGRATION)], check=True)
 
 
-@unittest.skipUnless(shutil.which("bash"), "bash is not installed")
 class MigrationFunctionsTest(unittest.TestCase):
     """Runs the script's own functions in bash with a fake systemctl."""
 
