@@ -180,6 +180,54 @@ class ChoiceShareTest(unittest.TestCase):
         self.assertGreaterEqual(poster.TOPIC_ATTEMPTS, 5)
 
 
+class VisionOutageTest(unittest.TestCase):
+    def test_an_api_outage_is_not_an_image_rejection(self):
+        failure = content.APIError("DeepSeek HTTP 503: unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "x.jpg"
+            image.write_bytes(b"x")
+            with patch.object(content, "_post", side_effect=failure):
+                with self.assertRaises(content.APIError):
+                    content.vision_check("key", image, "OSI model")
+            with patch.object(content, "_post", return_value=answer("not json at all")):
+                self.assertEqual(content.vision_check("key", image, "OSI model"), (False, "no verdict"))
+
+    def test_an_outage_during_the_image_search_does_not_shelve_the_topic(self):
+        stored = []
+
+        class Store:
+            def __init__(self, path):
+                pass
+
+            def recent(self, limit=10):
+                return []
+
+            def ranked(self, limit=10):
+                return []
+
+            def latest_insight(self):
+                return ""
+
+            def recent_topic_failures(self):
+                return set()
+
+            def record_topic_failure(self, topic):
+                stored.append(topic)
+        failure = content.APIError("DeepSeek HTTP 503: unavailable")
+        with patch.object(poster, "Store", Store), \
+                patch.object(poster, "load_topics", return_value=[("diagram", "OSI model", "")]), \
+                patch.object(poster, "load_style", return_value=""), \
+                patch.object(poster, "key_file", return_value=None), \
+                patch.object(poster.content, "read_api_key", return_value="key"), \
+                patch.object(poster.content, "generate", return_value={"text": POST, "topic": "OSI model",
+                                                                      "format": "diagram", "image_queries": ["osi"]}), \
+                patch.object(poster.images, "find_image", side_effect=failure), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(content.APIError):
+                poster.publish(types.SimpleNamespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(stored, [])
+
+
 class ToastUrlTest(unittest.TestCase):
     def test_a_page_that_does_not_answer_gives_no_url_instead_of_an_error(self):
         from runner.browser import linkedin_ui

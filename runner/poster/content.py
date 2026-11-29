@@ -84,6 +84,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class APIError(LLMError):
+    """DeepSeek did not answer (HTTP error): nothing is known about the text or the image."""
+
+
 def read_api_key(key_file: Path | None) -> str:
     value = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if value:
@@ -105,7 +109,7 @@ def _post(api_key: str, payload: dict) -> dict:
         json=payload, timeout=TIMEOUT,
     )
     if response.status_code != 200:
-        raise LLMError(f"DeepSeek HTTP {response.status_code}: {response.text[:300]}")
+        raise APIError(f"DeepSeek HTTP {response.status_code}: {response.text[:300]}")
     return response.json()
 
 
@@ -299,6 +303,9 @@ def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]
             "max_tokens": 1200,
             "response_format": {"type": "json_object"},
         }))
+    except APIError:
+        # An outage says nothing about the image: stop the run instead of shelving good topics.
+        raise
     except LLMError:
         # No readable verdict, even after the retry: the image is not approved.
         return False, "no verdict"
