@@ -84,7 +84,9 @@ main() {
     install -d -m 0700 "$BACKUP_DIR" "$BACKUP_DIR/units"
     tar -czf "$BACKUP_DIR/server-runner-before.tgz" -C / \
         opt/recruiter-scout opt/server-runner var/lib/recruiter-scout var/lib/server-runner etc/recruiter-scout etc/server-runner
-    for unit in "${OLD_UNITS[@]}" server-runner-post.service server-runner-post.timer server-runner-metrics.service server-runner-metrics.timer; do
+    # deploy/systemd/ now also holds the browser units, which the install step below overwrites.
+    for unit in "${OLD_UNITS[@]}" server-runner-post.service server-runner-post.timer server-runner-metrics.service server-runner-metrics.timer \
+            scout-browser.service scout-browser-login.service; do
         [[ -e "$UNIT_DIR/$unit" ]] && cp -a "$UNIT_DIR/$unit" "$BACKUP_DIR/units/"
     done
     cp -a "$BROWSER_SCRIPT" "$BACKUP_DIR/desktop-session.sh"
@@ -122,6 +124,8 @@ main() {
     say "Installing units and the browser session script (used from the next browser restart)"
     install -m 0644 "$SOURCE"/deploy/systemd/*.service "$SOURCE"/deploy/systemd/*.timer "$UNIT_DIR/"
     install -m 0755 -o root -g root "$SOURCE/deploy/scout-browser/desktop-session.sh" "$BROWSER_SCRIPT"
+    # The browser now runs only while a job needs it; an old boot start would keep it running forever.
+    systemctl disable scout-browser.service > /dev/null 2>&1 || true
     systemctl daemon-reload
 
     say "Checking that the new code runs as server-runner"

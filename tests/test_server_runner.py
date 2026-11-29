@@ -311,6 +311,14 @@ class MigrationScriptTest(unittest.TestCase):
                         "server-runner-post.service", "server-runner-metrics.service"):
             self.assertIn(service, self.text[:guard])
 
+    def test_the_browser_units_are_backed_up_and_lose_their_boot_start(self):
+        backup = self.position('cp -a "$UNIT_DIR/$unit" "$BACKUP_DIR/units/"')
+        self.assertIn("scout-browser.service scout-browser-login.service", self.text[backup - 400:backup])
+        install = self.position('"$SOURCE"/deploy/systemd/*.service')
+        disable = self.position("systemctl disable scout-browser.service")
+        self.assertLess(backup, install)
+        self.assertLess(install, disable)
+
     def test_the_browser_user_can_run_the_new_demo_command_before_timers_start(self):
         smoke = self.position('runuser -u scout-browser -- env HOME="$BROWSER_HOME"')
         self.assertIn('server_runner.py" scout --db "$BROWSER_HOME/data/demo.sqlite3"', self.text[smoke:smoke + 200])

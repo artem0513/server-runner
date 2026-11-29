@@ -16,7 +16,7 @@
 | `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
 | `runner/browser/` | общая работа с Chrome через DevTools: клиент `cdp.py` (им пользуются и приглашения, и постер), `linkedin_ui.py` для постера, `tidy_tabs.py`; `linkedin_page.py` — все адреса, селекторы и надписи кнопок LinkedIn в одном месте; `diagnostics.py` — сохранение страницы при сбое |
 | `deploy/systemd/` | юниты и таймеры всех задач |
-| `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome; его демо-страница запускается через `/opt/server-runner/server_runner.py scout` |
+| `deploy/scout-browser/` | скрипт виртуального рабочего стола с Chrome (`desktop-session.sh`); сами юниты браузера `scout-browser.service` и `scout-browser-login.service` лежат в `deploy/systemd/` |
 | `deploy/migrate-from-recruiter-scout.sh` | разовый перенос сервера со старой установки |
 | `tests/` | тесты |
 
