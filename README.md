@@ -14,7 +14,7 @@
 | `server_runner.py` | единая точка входа: `scout`, `post`, `tidy-tabs` |
 | `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn |
 | `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
-| `runner/browser/` | работа с Chrome через DevTools для постера и `tidy-tabs`: `cdp.py`, `linkedin_ui.py`, `tidy_tabs.py`; приглашения пока ходят через свой клиент `runner/scout/scout_browser.py` |
+| `runner/browser/` | общая работа с Chrome через DevTools: клиент `cdp.py` (им пользуются и приглашения, и постер), `linkedin_ui.py` для постера, `tidy_tabs.py` |
 | `deploy/systemd/` | юниты и таймеры всех задач |
 | `deploy/scout-browser/` | сервис виртуального рабочего стола с Chrome; его демо-страница запускается через `/opt/server-runner/server_runner.py scout` |
 | `deploy/migrate-from-recruiter-scout.sh` | разовый перенос сервера со старой установки |

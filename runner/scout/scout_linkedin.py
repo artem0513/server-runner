@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from runner.scout import scout_browser
+from runner.browser import cdp
 
 SEARCH_URL = (
     "https://www.linkedin.com/search/results/people/?keywords={keywords}"
@@ -462,7 +462,7 @@ def search_queries(profile: str = "", limit: int = 14) -> list[str]:
     return queries[:limit]
 
 
-def cards(session: scout_browser.Session) -> list[dict]:
+def cards(session: cdp.Session) -> list[dict]:
     return session.evaluate("""
         (() => {
           const out = [];
@@ -484,7 +484,7 @@ def cards(session: scout_browser.Session) -> list[dict]:
     """) or []
 
 
-def open_invite_dialog(session: scout_browser.Session, slug: str) -> bool:
+def open_invite_dialog(session: cdp.Session, slug: str) -> bool:
     """Open the invitation dialog for one profile, wherever it was discovered."""
     session.navigate(PRELOAD_URL.format(vanity=quote(slug, safe="")))
     for _ in range(15):
@@ -494,7 +494,7 @@ def open_invite_dialog(session: scout_browser.Session, slug: str) -> bool:
     return False
 
 
-def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bool:
+def open_search(session: cdp.Session, query: str, page: int = 1) -> bool:
     session.navigate(SEARCH_URL.format(keywords=quote(query), page=page))
     if not session.wait_for("document.querySelectorAll('a[aria-label^=\"Invite \"]').length > 0", timeout=30):
         return False
@@ -504,7 +504,7 @@ def open_search(session: scout_browser.Session, query: str, page: int = 1) -> bo
     return True
 
 
-def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
+def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: bool = True) -> list[dict]:
     found: dict[str, dict] = {}
     companies = excluded_companies()
     terms = stack_terms()
@@ -528,7 +528,7 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
                 failures = 0
                 print(f"[{step}/{total_steps}] {query} p{page} -> {len(found)} candidates",
                       file=sys.stderr, flush=True)
-            except (scout_browser.BrowserError, OSError) as error:
+            except (cdp.BrowserError, OSError) as error:
                 failures += 1
                 print(f"[{step}/{total_steps}] browser problem: {error}", file=sys.stderr, flush=True)
                 if failures >= 2:
@@ -539,7 +539,7 @@ def collect(session: scout_browser.Session, queries: list[str], wanted: int, *, 
     return list(found.values())
 
 
-def invite(session: scout_browser.Session, slug: str, note: str = "") -> str:
+def invite(session: cdp.Session, slug: str, note: str = "") -> str:
     if not open_invite_dialog(session, slug):
         if session.deep_contains("invitation limit"):
             return "limit_reached"
@@ -581,7 +581,7 @@ def run(
     current_day = today or date.today()
     if not dry_run and not force and not store.is_due(current_day):
         return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}
-    session = scout_browser.attach()
+    session = cdp.attach()
     try:
         session.call("Page.enable")
         session.call("Runtime.enable")
@@ -608,7 +608,7 @@ def run(
             note = build_note(person, note_template) if person["hiring"] else ""
             try:
                 outcome = invite(session, person["slug"], note)
-            except (scout_browser.BrowserError, OSError) as error:
+            except (cdp.BrowserError, OSError) as error:
                 print(f"browser problem during invite: {error}", file=sys.stderr, flush=True)
                 store.record(person, "browser_error", note)
                 results.append({
