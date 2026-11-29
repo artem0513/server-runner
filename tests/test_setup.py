@@ -66,6 +66,8 @@ class SetupScriptTest(unittest.TestCase):
         self.bin.mkdir()
         for name in ("apt-get", "useradd", "chown"):
             self.stub(name, STUB)
+        # A fresh server has neither user; the host running the suite may have both.
+        self.stub("id", STUB + "exit 1\n")
         self.stub("dpkg", STUB + 'echo "${{STUB_ARCH:-amd64}}"\n')
         self.stub("curl", CURL)
         self.stub("systemctl", SYSTEMCTL)
