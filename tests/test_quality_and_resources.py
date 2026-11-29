@@ -368,8 +368,14 @@ class BrowserOnDemandTest(unittest.TestCase):
                 values = unit(name)
                 self.assertIn("scout-browser.service", " ".join(values.get("Wants", [])))
                 self.assertIn("scout-browser.service", " ".join(values.get("After", [])))
-                self.assertTrue(any("tidy-tabs" in line for line in values.get("ExecStartPre", [])))
+                if name != "server-runner-post.service":
+                    self.assertTrue(any("tidy-tabs" in line for line in values.get("ExecStartPre", [])))
         self.assertFalse(any("sleep" in line for line in unit("server-runner-invite.service")["ExecStartPre"]))
+        # Publishing waits for the lock in code (up to PUBLISH_LOCK_WAIT_SECONDS), so no 30-minute
+        # flock step may stand before it in the unit.
+        self.assertFalse(any("flock" in line for line in unit("server-runner-post.service").get("ExecStartPre", [])))
+        source = (ROOT / "runner" / "poster" / "poster.py").read_text(encoding="utf-8")
+        self.assertLess(source.index("tidy_tabs.main([])"), source.index("    session = cdp.attach()\n    try:\n        # The draft"))
 
     def test_the_login_unit_keeps_the_browser_up_for_a_bounded_time(self):
         values = unit("scout-browser-login.service")

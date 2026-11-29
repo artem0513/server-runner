@@ -402,10 +402,11 @@ class BrowserLockTest(unittest.TestCase):
         units = ROOT / "deploy" / "systemd"
         invite_unit = (units / "server-runner-invite.service").read_text(encoding="utf-8")
         post_unit = (units / "server-runner-post.service").read_text(encoding="utf-8")
-        for text in (invite_unit, post_unit):
-            tidy = [line for line in text.splitlines() if "tidy-tabs" in line]
-            self.assertEqual(len(tidy), 1)
-            self.assertIn("/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock", tidy[0])
+        tidy = [line for line in invite_unit.splitlines() if "tidy-tabs" in line]
+        self.assertEqual(len(tidy), 1)
+        self.assertIn("/usr/bin/flock -w 1800 /run/lock/linkedin-browser.lock", tidy[0])
+        # Publishing tidies the tabs in code, under the lock it waits for (runner/poster/poster.py).
+        self.assertFalse([line for line in post_unit.splitlines() if line.startswith("ExecStartPre=") and "tidy-tabs" in line])
         start = [line for line in invite_unit.splitlines() if line.startswith("ExecStart=")]
         self.assertEqual(len(start), 1)
         self.assertNotIn("flock", start[0])

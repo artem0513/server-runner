@@ -18,6 +18,7 @@ from pathlib import Path
 
 from runner.browser import cdp
 from runner.browser import linkedin_page as page
+from runner.browser import tidy_tabs
 from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.poster import content
@@ -185,6 +186,8 @@ def publish(args) -> None:
 
 
 def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -> None:
+    # Under the lock: one tab left and the browser answering, however long the wait for the lock was.
+    tidy_tabs.main([])
     session = cdp.attach()
     try:
         # The draft row is written only once the browser is ours: a busy lock or a browser that cannot

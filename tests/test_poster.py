@@ -256,6 +256,7 @@ class PublishFailureTest(TemporaryStore):
             (poster.images, "find_image", lambda *a, **k: dict(picked)),
             (poster.cdp, "attach", lambda: self.session),
             (poster, "browser_lock", self.recording_lock),
+            (poster.tidy_tabs, "main", lambda argv=None: self.events.append("tidy") or 0),
         ):
             patcher = patch.object(target, name, value)
             patcher.start()
@@ -285,7 +286,7 @@ class PublishFailureTest(TemporaryStore):
                 patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/3"), \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
-        self.assertEqual(self.events, ["generate", "lock", "attach", "unlock"])
+        self.assertEqual(self.events, ["generate", "lock", "tidy", "attach", "unlock"])
         # A written post outwaits a whole invitation run instead of giving up after half an hour.
         self.assertGreaterEqual(self.lock_timeout, 4 * 3600)
         unit = (Path(poster.__file__).resolve().parents[2] / "deploy/systemd/server-runner-post.service").read_text(
@@ -316,7 +317,7 @@ class PublishFailureTest(TemporaryStore):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(poster.cdp.BrowserError):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
         self.assertEqual(self.store.recent(), [])
-        self.assertEqual(self.events, ["lock", "unlock"])
+        self.assertEqual(self.events, ["lock", "tidy", "unlock"])
 
     def test_no_image_for_any_topic_publishes_nothing(self):
         def no_image(*args, **kwargs):
