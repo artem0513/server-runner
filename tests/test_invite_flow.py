@@ -275,6 +275,7 @@ class BrowserLockTest(unittest.TestCase):
                         pass
             finally:
                 holder.wait(10)
+                holder.stdout.close()
             with browser_lock(path, timeout=1, interval=0.1):
                 pass
 
@@ -313,6 +314,7 @@ class BrowserLockTest(unittest.TestCase):
                         pass
             finally:
                 holder.wait(10)
+                holder.stdout.close()
             with browser_lock(path, timeout=1, interval=0.1):
                 pass
         if sys.platform != "win32":
