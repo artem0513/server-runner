@@ -171,16 +171,25 @@ journalctl -u server-runner-post.service -n 50 --no-pager
 
 Данные scout лежат в `/var/lib/server-runner/scout/` (каталог `0700`): `profile.local.md`, `scout.sqlite3`, `invites.sqlite3`. Ключ DeepSeek у задач общий: `/etc/server-runner/deepseek-api-key` с владельцем root и правами `0600`; systemd передаёт его процессу как защищённый файл. [Учётные данные systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
 
-Установка или обновление кода:
+Установка или обновление кода — с рабочей машины, из чистого дерева, где `HEAD` уже есть в `origin/main`:
 
 ```sh
-install -d /opt/server-runner
-cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/
-chown -R root:root /opt/server-runner
-chmod -R u=rwX,go=rX /opt/server-runner          # server-runner и scout-browser читают код, менять может только root
-install -m 0755 -o root -g root deploy/scout-browser/desktop-session.sh /opt/scout-browser/desktop-session.sh
-install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
-systemctl daemon-reload
+python -B tools/deploy.py root@HOST --key ~/.ssh/KEY --check    # тесты и проверки на сервере, ничего не меняет
+python -B tools/deploy.py root@HOST --key ~/.ssh/KEY            # установка
+```
+
+Инструмент отправляет `git archive HEAD` на сервер во временный каталог, и там `deploy/install-revision.sh` той же ревизии:
+
+1. снимает контрольные суммы кода и юнитов из архива и собирает новую копию в `/opt/server-runner.new` (владелец root, права `u=rwX,go=rX`: задачи и браузер читают код, менять может только root) с файлом `REVISION`;
+2. прогоняет на сервере весь набор тестов этой ревизии; при падении ничего не ставит;
+3. отказывается (код 4), если какая-то задача `server-runner-*` сейчас работает или кто-то держит `/run/lock/linkedin-browser.lock`, и держит эту блокировку до конца установки;
+4. меняет каталоги: старая копия остаётся в `/opt/server-runner.prev`;
+5. ставит `deploy/systemd/*` в `/etc/systemd/system/` и `desktop-session.sh` в `/opt/scout-browser/` (браузер подхватит его при следующем перезапуске), делает `daemon-reload` и перезапускает включённые таймеры; выключенные таймеры не трогает;
+6. сверяет каждый установленный файл с суммами из шага 1 и печатает `VERIFY PASS`.
+
+Если что-то падает после шага 4, скрипт возвращает прежний код, юниты и `desktop-session.sh`. Данные в `/var/lib/server-runner` и конфиги в `/etc/server-runner` он не трогает. Откат на прошлую версию — `git checkout <коммит>` и тот же `tools/deploy.py`; какая ревизия стоит сейчас, видно в `/opt/server-runner/REVISION`. Таймеры при первой установке включаются вручную:
+
+```sh
 systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
 systemctl list-timers 'server-runner-*'
 ```

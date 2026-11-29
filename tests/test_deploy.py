@@ -1,0 +1,294 @@
+"""tools/deploy.py and deploy/install-revision.sh: what is installed, when it is refused, how it rolls back."""
+
+import hashlib
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "deploy" / "install-revision.sh"
+REVISION = "0123456789abcdef0123456789abcdef01234567"
+
+
+def load_deploy_tool():
+    spec = importlib.util.spec_from_file_location("deploy_tool", ROOT / "tools" / "deploy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Completed:
+    def __init__(self, returncode=0, stdout=b"", stderr=b""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+class DeployToolTest(unittest.TestCase):
+    def setUp(self):
+        self.tool = load_deploy_tool()
+        self.calls = []
+        self.dirty = b""
+        self.published = 0
+        self.remote = Completed(0, b"VERIFY PASS\n")
+
+    def fake_run(self, command, **kwargs):
+        self.calls.append((command, kwargs))
+        if command[0] == "git":
+            action = command[1]
+            if action == "status":
+                return Completed(stdout=self.dirty)
+            if action == "rev-parse":
+                return Completed(stdout=REVISION.encode() + b"\n")
+            if action == "merge-base":
+                return Completed(returncode=self.published)
+            if action == "archive":
+                return Completed(stdout=b"TAR")
+            return Completed()
+        return self.remote
+
+    def deploy(self, *extra):
+        with patch.object(self.tool.subprocess, "run", side_effect=self.fake_run), \
+                patch.object(self.tool.sys, "stdout") as out:
+            code = self.tool.main(["root@host.invalid", "--key", "key", *extra])
+        printed = "".join(call.args[0] for call in out.write.call_args_list)
+        return code, printed
+
+    def ssh_call(self):
+        return next(((command, kwargs) for command, kwargs in self.calls if command[0] == "ssh"), None)
+
+    def test_a_dirty_tree_is_refused_before_anything_is_sent(self):
+        self.dirty = b" M runner/scout/cli.py\n"
+        code, printed = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("dirty", printed)
+        self.assertIsNone(self.ssh_call())
+
+    def test_a_head_that_is_not_on_origin_main_is_refused(self):
+        self.published = 1
+        code, printed = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("not on origin/main", printed)
+        self.assertIsNone(self.ssh_call())
+
+    def test_allow_unpushed_skips_the_published_check(self):
+        self.published = 1
+        code, _ = self.deploy("--allow-unpushed")
+        self.assertEqual(code, 0)
+        self.assertFalse(any(command[1] == "merge-base" for command, _ in self.calls if command[0] == "git"))
+
+    def test_the_archive_goes_to_the_installer_of_the_same_revision(self):
+        code, printed = self.deploy()
+        command, kwargs = self.ssh_call()
+        self.assertEqual(code, 0)
+        self.assertEqual(kwargs["input"], b"TAR")
+        self.assertEqual(command[:4], ["ssh", "-i", "key", "-o"])
+        self.assertIn("IdentitiesOnly=yes", command)
+        self.assertTrue(command[-1].endswith(f'install-revision.sh" "$d" {REVISION} install'))
+        self.assertIn("trap 'rm -rf \"$d\"' EXIT", command[-1])
+        self.assertIn(f"RESULT PASS: {REVISION[:12]} deployed", printed)
+
+    def test_check_mode_and_a_failing_host_are_reported(self):
+        self.remote = Completed(4, b"", b"DEPLOY REFUSED: running now\n")
+        code, printed = self.deploy("--check")
+        self.assertEqual(code, 4)
+        self.assertTrue(self.ssh_call()[0][-1].endswith(" check"))
+        self.assertIn("DEPLOY REFUSED", printed)
+        self.assertIn("RESULT FAIL", printed)
+
+
+def shell_tools_missing():
+    if os.name == "nt":
+        return "the installer runs on the Linux host"
+    missing = [tool for tool in ("bash", "flock", "sha256sum", "install") if shutil.which(tool) is None]
+    return f"missing {', '.join(missing)}" if missing else ""
+
+
+@unittest.skipIf(shell_tools_missing(), shell_tools_missing() or "")
+class InstallRevisionTest(unittest.TestCase):
+    """The installer in a scratch root with a scripted systemctl."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.prefix = self.base / "root"
+        self.source = self.base / "source"
+        self.source.mkdir()
+        for item in ("server_runner.py", "runner", "README.md", "profile.example.md", "deploy"):
+            target = self.source / item
+            if (ROOT / item).is_dir():
+                shutil.copytree(ROOT / item, target, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(ROOT / item, target)
+        (self.prefix / "opt/scout-browser").mkdir(parents=True)
+        (self.prefix / "opt/scout-browser/desktop-session.sh").write_text("old desktop\n", encoding="utf-8")
+        self.data = self.prefix / "var/lib/server-runner/scout/invites.sqlite3"
+        self.data.parent.mkdir(parents=True)
+        self.data.write_bytes(b"data that must stay")
+        self.config = self.prefix / "etc/server-runner/topics.txt"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text("config that must stay\n", encoding="utf-8")
+        self.log = self.base / "systemctl.log"
+        self.states = self.base / "states"
+        self.states.mkdir()
+        self.enabled = {"server-runner-scout.timer", "server-runner-invite.timer"}
+        self.fail_reload = False
+        self.systemctl = self.base / "systemctl"
+        self.systemctl.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            echo "$*" >> {self.log}
+            case $1 in
+              show) unit=${{@: -1}}; cat "{self.states}/$unit" 2>/dev/null || echo inactive ;;
+              is-enabled) [[ -e "{self.states}/enabled-${{@: -1}}" ]] ;;
+              daemon-reload) [[ ! -e "{self.states}/fail-reload" ]] ;;
+              *) exit 0 ;;
+            esac
+            """), encoding="utf-8")
+        self.systemctl.chmod(0o755)
+
+    def install(self, mode="install", skip_tests=True):
+        for name in self.enabled:
+            (self.states / f"enabled-{name}").touch()
+        if self.fail_reload:
+            (self.states / "fail-reload").touch()
+        environment = {**os.environ, "SERVER_RUNNER_PREFIX": str(self.prefix),
+                       "SERVER_RUNNER_SYSTEMCTL": str(self.systemctl), "SERVER_RUNNER_PYTHON": sys.executable}
+        if skip_tests:
+            environment["SERVER_RUNNER_SKIP_TESTS"] = "1"
+        return subprocess.run(["bash", str(SCRIPT), str(self.source), REVISION, mode], env=environment,
+                              capture_output=True, text=True, timeout=300)
+
+    def systemctl_calls(self):
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def app(self):
+        return self.prefix / "opt/server-runner"
+
+    def previous_install(self):
+        app = self.app()
+        (app / "runner").mkdir(parents=True)
+        (app / "server_runner.py").write_text("old code\n", encoding="utf-8")
+        units = self.prefix / "etc/systemd/system"
+        units.mkdir(parents=True)
+        (units / "server-runner-invite.service").write_text("old unit\n", encoding="utf-8")
+
+    def assert_data_untouched(self):
+        self.assertEqual(self.data.read_bytes(), b"data that must stay")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "config that must stay\n")
+
+    def test_a_fresh_install_copies_code_units_and_desktop_script_and_verifies_them(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VERIFY PASS", result.stdout)
+        app = self.app()
+        self.assertEqual((app / "REVISION").read_text(encoding="utf-8").strip(), REVISION)
+        self.assertEqual((app / "server_runner.py").read_bytes(), (ROOT / "server_runner.py").read_bytes())
+        self.assertFalse((app / "deploy").exists())
+        self.assertFalse((app / "tests").exists())
+        for unit in (ROOT / "deploy/systemd").iterdir():
+            installed = self.prefix / "etc/systemd/system" / unit.name
+            self.assertEqual(hashlib.sha256(installed.read_bytes()).digest(), hashlib.sha256(unit.read_bytes()).digest())
+        self.assertEqual((self.prefix / "opt/scout-browser/desktop-session.sh").read_bytes(),
+                         (ROOT / "deploy/scout-browser/desktop-session.sh").read_bytes())
+        calls = self.systemctl_calls()
+        self.assertIn("daemon-reload", calls)
+        self.assertIn("restart server-runner-scout.timer", calls)
+        self.assertIn("restart server-runner-invite.timer", calls)
+        self.assertNotIn("restart server-runner-post.timer", calls)
+        self.assertIn("server-runner-post.timer is not enabled", result.stdout)
+        self.assert_data_untouched()
+
+    def test_the_previous_copy_is_kept_beside_the_new_one(self):
+        self.previous_install()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app().parent / "server-runner.prev/server_runner.py").read_text(encoding="utf-8"),
+                         "old code\n")
+        self.assert_data_untouched()
+
+    def test_a_running_job_refuses_the_deploy_and_changes_nothing(self):
+        self.previous_install()
+        (self.states / "server-runner-invite.service").write_text("active\n", encoding="utf-8")
+        result = self.install()
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("server-runner-invite(active)", result.stderr)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+        self.assertFalse((self.app().parent / "server-runner.new").exists())
+        self.assertNotIn("daemon-reload", self.systemctl_calls())
+
+    def test_a_held_browser_lock_refuses_the_deploy(self):
+        self.previous_install()
+        lock = self.prefix / "run/lock/linkedin-browser.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        holder = subprocess.Popen(["flock", str(lock), "sleep", "30"])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        for _ in range(50):
+            if subprocess.run(["flock", "-n", str(lock), "true"]).returncode != 0:
+                break
+            subprocess.run(["sleep", "0.1"])
+        result = self.install()
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("is held by a job", result.stderr)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+
+    def test_check_mode_reports_and_changes_nothing(self):
+        self.previous_install()
+        result = self.install(mode="check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CHECK PASS", result.stdout)
+        self.assertIn("unit would change: server-runner-invite.service", result.stdout)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+        self.assertEqual((self.prefix / "etc/systemd/system/server-runner-invite.service").read_text(encoding="utf-8"),
+                         "old unit\n")
+        self.assertEqual(self.systemctl_calls(), [line for line in self.systemctl_calls() if line.startswith("show")])
+
+    def test_a_failure_after_the_swap_restores_the_previous_code_and_units(self):
+        self.previous_install()
+        self.fail_reload = True
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rolling back", result.stdout)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+        units = self.prefix / "etc/systemd/system"
+        self.assertEqual((units / "server-runner-invite.service").read_text(encoding="utf-8"), "old unit\n")
+        self.assertFalse((units / "server-runner-scout.service").exists())
+        self.assertEqual((self.prefix / "opt/scout-browser/desktop-session.sh").read_text(encoding="utf-8"),
+                         "old desktop\n")
+        self.assertFalse((self.app().parent / "server-runner.new").exists())
+
+    def test_a_failing_suite_installs_nothing(self):
+        self.previous_install()
+        tests = self.source / "tests"
+        tests.mkdir()
+        (tests / "test_broken.py").write_text(
+            "import unittest\nclass Broken(unittest.TestCase):\n    def test_broken(self):\n        self.fail('x')\n",
+            encoding="utf-8")
+        result = self.install(skip_tests=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("test suite failed", result.stderr)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+
+    def test_a_short_or_malformed_revision_is_refused(self):
+        result = subprocess.run(["bash", str(SCRIPT), str(self.source), "abc123"], capture_output=True, text=True,
+                                env={**os.environ, "SERVER_RUNNER_PREFIX": str(self.prefix)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("full commit hash", result.stderr)
+
+
+class DeployDocsTest(unittest.TestCase):
+    def test_the_readme_installs_through_the_tool_not_by_hand(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("tools/deploy.py", text)
+        self.assertNotIn("cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
