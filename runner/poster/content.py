@@ -191,6 +191,9 @@ Return exactly this JSON shape:
     for _ in range(DRAFTS):
         try:
             drafts.append(_draft(api_key, prompt, fmt))
+        except APIError:
+            # DeepSeek is not answering: that says nothing about the topic, so stop the run.
+            raise
         except LLMError as error:
             problems.append(str(error))
     if not drafts:

@@ -228,6 +228,46 @@ class VisionOutageTest(unittest.TestCase):
         self.assertEqual(stored, [])
 
 
+class TextOutageTest(unittest.TestCase):
+    def test_an_outage_while_drafting_stops_generate_with_the_api_error(self):
+        with patch.object(content, "_post", side_effect=content.APIError("DeepSeek HTTP 503: unavailable")):
+            with self.assertRaises(content.APIError):
+                content.generate("key", "", "Retries", "story", [], [], "")
+
+    def test_an_outage_while_drafting_stops_the_run_after_one_topic(self):
+        calls = []
+
+        def generate(*args, **kwargs):
+            calls.append(args[2])
+            raise content.APIError("DeepSeek HTTP 503: unavailable")
+
+        class Store:
+            def __init__(self, path):
+                pass
+
+            def recent(self, limit=10):
+                return []
+
+            def ranked(self, limit=10):
+                return []
+
+            def latest_insight(self):
+                return ""
+
+            def recent_topic_failures(self):
+                return set()
+        with patch.object(poster, "Store", Store), \
+                patch.object(poster, "load_topics", return_value=[("diagram", f"Topic {i}", "") for i in range(5)]), \
+                patch.object(poster, "load_style", return_value=""), \
+                patch.object(poster, "key_file", return_value=None), \
+                patch.object(poster.content, "read_api_key", return_value="key"), \
+                patch.object(poster.content, "generate", side_effect=generate), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(content.APIError):
+                poster.publish(types.SimpleNamespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(len(calls), 1)
+
+
 class ToastUrlTest(unittest.TestCase):
     def test_a_page_that_does_not_answer_gives_no_url_instead_of_an_error(self):
         from runner.browser import linkedin_ui

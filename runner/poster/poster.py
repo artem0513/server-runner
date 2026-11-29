@@ -139,6 +139,9 @@ def publish(args) -> None:
         log(f"[{attempt + 1}/{TOPIC_ATTEMPTS}] topic: {topic} [{fmt}]")
         try:
             candidate = content.generate(api_key, style, topic, fmt, recent, top, insight)
+        except content.APIError:
+            # An outage is not a weak text: stop the run with that error instead of trying more topics.
+            raise
         except content.LLMError as error:
             log(f"no good text: {error}")
             continue

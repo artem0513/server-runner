@@ -138,8 +138,8 @@ main() {
     say "Checking that the new code runs as server-runner"
     runuser -u server-runner -- /usr/bin/python3 -B "$APP_DIR/server_runner.py" scout --db "$SCOUT_DATA/scout.sqlite3" list >/dev/null
     runuser -u server-runner -- env HOME=/var/lib/server-runner /usr/bin/python3 -B "$APP_DIR/server_runner.py" post status >/dev/null
-    # desktop-session.sh starts the demo page this way under set -e; if it failed, Chrome would never start.
-    runuser -u scout-browser -- env HOME="$BROWSER_HOME" /usr/bin/python3 -B "$APP_DIR/server_runner.py" scout --db "$BROWSER_HOME/data/demo.sqlite3" list >/dev/null
+    # The browser user only needs to read the code now: the desktop no longer starts the demo page.
+    runuser -u scout-browser -- /usr/bin/python3 -B -c "import sys; sys.path.insert(0, '$APP_DIR'); import runner.browser.tidy_tabs"
 
     say "Enabling the new timers and restarting the poster timers"
     systemctl enable --now "${NEW_TIMERS[@]}"

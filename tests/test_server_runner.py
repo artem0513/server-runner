@@ -324,9 +324,10 @@ class MigrationScriptTest(unittest.TestCase):
         self.assertLess(record, self.position("SWITCHING=1"))
         self.assertLess(record, self.position("systemctl disable scout-browser.service"))
 
-    def test_the_browser_user_can_run_the_new_demo_command_before_timers_start(self):
-        smoke = self.position('runuser -u scout-browser -- env HOME="$BROWSER_HOME"')
-        self.assertIn('server_runner.py" scout --db "$BROWSER_HOME/data/demo.sqlite3"', self.text[smoke:smoke + 200])
+    def test_the_browser_user_can_read_the_new_code_before_timers_start(self):
+        smoke = self.position('runuser -u scout-browser -- /usr/bin/python3 -B -c')
+        self.assertIn("import runner.browser.tidy_tabs", self.text[smoke:smoke + 200])
+        self.assertNotIn("demo.sqlite3", self.text)
         self.assertLess(self.position('deploy/scout-browser/desktop-session.sh" "$BROWSER_SCRIPT"'), smoke)
         self.assertLess(smoke, self.position('systemctl enable --now "${NEW_TIMERS[@]}"'))
 
