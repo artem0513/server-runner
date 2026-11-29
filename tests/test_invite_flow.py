@@ -141,7 +141,9 @@ class RunAccountingTest(unittest.TestCase):
             if isinstance(outcome, BaseException):
                 raise outcome
             return outcome
-        with patch.object(scout_linkedin, "invite", side_effect=scripted):
+        # The run reports browser problems on stderr; keep them out of the verbose test log.
+        with patch.object(scout_linkedin, "invite", side_effect=scripted), \
+                contextlib.redirect_stderr(io.StringIO()):
             return run(self.store, "brief", limit=30, pause=False, today=self.today)
 
     def test_a_limit_after_sends_still_counts_the_run(self):
@@ -204,7 +206,11 @@ class SearchPhaseTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         store = InviteStore(Path(directory.name) / "invites.sqlite3")
         browser = self.SignedOutBrowser(landing)
-        with patch.object(scout_linkedin.cdp, "attach", return_value=browser),                 patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()),                 patch.object(scout_linkedin, "invite") as invite_call,                 patch.object(scout_linkedin.time, "sleep"),                 contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(scout_linkedin.cdp, "attach", return_value=browser), \
+                patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()), \
+                patch.object(scout_linkedin, "invite") as invite_call, \
+                patch.object(scout_linkedin.time, "sleep"), \
+                contextlib.redirect_stderr(io.StringIO()):
             result = run(store, "brief", limit=30, today=date(2026, 3, 10))
         return result, browser, invite_call, store
 
@@ -223,7 +229,9 @@ class SearchPhaseTest(unittest.TestCase):
             profile = Path(directory) / "profile.md"
             profile.write_text("brief", encoding="utf-8")
             argv = ["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite", "--profile", str(profile)]
-            with patch.object(scout_linkedin.cdp, "attach", return_value=browser),                     patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()),                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(scout_linkedin.cdp, "attach", return_value=browser), \
+                    patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(server_runner.main(argv), scout_linkedin.BLOCKED_EXIT)
 
     def test_an_ordinary_linkedin_page_is_not_blocked(self):
@@ -232,6 +240,7 @@ class SearchPhaseTest(unittest.TestCase):
                     "https://www.linkedin.com/loginhelp-articles/"):
             with self.subTest(url=url):
                 self.assertFalse(scout_linkedin.session_blocked(self.SignedOutBrowser(url)._landed()))
+
 
 class BlockedExitTest(unittest.TestCase):
     def test_a_blocked_run_exits_with_the_code_systemd_does_not_restart(self):
@@ -289,7 +298,11 @@ class BrowserLockTest(unittest.TestCase):
                 store.mark_run(today)  # the run that held the lock sent its batch meanwhile
                 yield
 
-            with patch.object(scout_linkedin, "browser_lock", lock_after_another_run),                     patch.object(scout_linkedin.cdp, "attach", return_value=FakeBrowser()) as attach,                     patch.object(scout_linkedin, "collect", return_value=[person(1)]),                     patch.object(scout_linkedin, "invite", return_value="sent") as invite_call,                     patch.object(scout_linkedin.time, "sleep"):
+            with patch.object(scout_linkedin, "browser_lock", lock_after_another_run), \
+                    patch.object(scout_linkedin.cdp, "attach", return_value=FakeBrowser()) as attach, \
+                    patch.object(scout_linkedin, "collect", return_value=[person(1)]), \
+                    patch.object(scout_linkedin, "invite", return_value="sent") as invite_call, \
+                    patch.object(scout_linkedin.time, "sleep"):
                 result = run(store, "brief", limit=30, today=today)
         self.assertEqual(result["status"], "not_due")
         attach.assert_not_called()
