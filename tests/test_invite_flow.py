@@ -131,7 +131,7 @@ class RunAccountingTest(unittest.TestCase):
         patcher = patch.object(scout_linkedin, "collect", return_value=[person(1), person(2), person(3)])
         patcher.start()
         self.addCleanup(patcher.stop)
-        patcher = patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext(), create=True)
+        patcher = patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext())
         patcher.start()
         self.addCleanup(patcher.stop)
 
