@@ -86,3 +86,7 @@ COMMENT_AUTHOR_PREFIX = "View more options for "
 COMMENT_AUTHOR_SUFFIX = "’s comment."
 # Feed items with this text are ads.
 PROMOTED_TEXT = "Promoted"
+# The feed's comment button only opens other people's comments; a post's own page has the editor.
+# The post menu's item copies the post's link, which the job reads instead of the clipboard.
+MENU_ITEM = '[role="menuitem"]'
+POST_COPY_LINK_TEXT = "Copy link to post"

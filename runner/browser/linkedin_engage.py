@@ -80,7 +80,7 @@ const submitNear = (editor) => {
 CONSTANTS = json.dumps({name: getattr(page, name) for name in (
     "FEED_ITEM", "POST_AUTHOR_PREFIX", "POST_UNLIKED", "COMMENT_LABEL", "REPLY_LABEL", "COMMENT_EDITOR",
     "COMMENT_SUBMIT_TEXTS", "COMMENT_NODE", "COMMENT_ID_PREFIX", "COMMENT_AUTHOR_PREFIX", "COMMENT_AUTHOR_SUFFIX",
-    "PROMOTED_TEXT")})
+    "PROMOTED_TEXT", "MENU_ITEM", "POST_COPY_LINK_TEXT")})
 
 
 class EngageError(RuntimeError):
@@ -192,19 +192,54 @@ def reply(session: cdp.Session, comment_urn: str, text: str, *, dry_run: bool = 
     return _type_and_send(session, anchor, text, dry_run)
 
 
-def comment(session: cdp.Session, author: str, text_head: str, text: str, *, dry_run: bool = False) -> bool:
-    """Comment on the feed post by `author` whose text starts with `text_head`."""
-    target = session.evaluate(_js(f"""
+def _escape(session: cdp.Session) -> None:
+    for kind in ("keyDown", "keyUp"):
+        session.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape",
+                                                "windowsVirtualKeyCode": 27})
+
+
+def post_link(session: cdp.Session, author: str, text_head: str) -> str:
+    """The link of a feed post, taken from its menu's copy-link item with the page clipboard captured."""
+    session.evaluate("""(() => {
+      window.__copiedLinks = [];
+      const capture = (text) => { window.__copiedLinks.push(String(text)); return Promise.resolve(); };
+      try {
+        if (navigator.clipboard) navigator.clipboard.writeText = capture;
+        else Object.defineProperty(navigator, 'clipboard', {value: {writeText: capture}, configurable: true});
+      } catch (error) {}
+    })()""")
+    menu = session.evaluate(_js(f"""
       const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
       if (!item) return null;
-      return center(Array.from(item.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === C.COMMENT_LABEL));
+      return center(Array.from(item.querySelectorAll('button'))
+        .find(b => b.getAttribute('aria-label') === C.POST_AUTHOR_PREFIX + {json.dumps(author)}));
     """))
-    if not target:
+    if not menu:
         raise EngageError(f"post by {author} is no longer in the feed")
-    session.click_xy(target["x"], target["y"])
-    time.sleep(2.5)
-    anchor = f"findItem({json.dumps(author)}, {json.dumps(text_head)})"
-    return _type_and_send(session, anchor, text, dry_run)
+    session.click_xy(menu["x"], menu["y"])
+    time.sleep(1.5)
+    copy = session.evaluate(_js("""
+      return center(Array.from(document.querySelectorAll(C.MENU_ITEM))
+        .find(item => (item.innerText || '').trim() === C.POST_COPY_LINK_TEXT));
+    """))
+    if not copy:
+        _escape(session)
+        raise EngageError(f"no copy-link item in the menu of the post by {author}")
+    session.click_xy(copy["x"], copy["y"])
+    time.sleep(1.5)
+    links = session.evaluate("window.__copiedLinks || []") or []
+    _escape(session)
+    if not links or "://" not in str(links[-1]):
+        raise EngageError(f"the copy-link item gave no link for the post by {author}")
+    return str(links[-1])
+
+
+def comment(session: cdp.Session, author: str, text_head: str, text: str, *, dry_run: bool = False) -> bool:
+    """Comment on the feed post by `author` whose text starts with `text_head`, on the post's own page."""
+    link = post_link(session, author, text_head)
+    session.navigate(link)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    return _type_and_send(session, "document.body", text, dry_run)
 
 
 def like(session: cdp.Session, author: str, text_head: str, *, dry_run: bool = False) -> bool:

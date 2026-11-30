@@ -225,19 +225,35 @@ function commentNode(author, text) {
 """
 
 ENGAGE_FEED = """<!doctype html><html><head><meta charset="utf-8"></head><body><div role="list">
-<div role="listitem" id="dana"><button aria-label="Open control menu for post by Dana Reed">...</button>
+<div role="listitem" id="dana"><button aria-label="Open control menu for post by Dana Reed" class="menu">...</button>
   <p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
   <button aria-label="Reaction button state: no reaction">12</button>
   <button aria-label="Comment">3</button></div>
-<div role="listitem" id="ad"><span>Promoted</span><button aria-label="Open control menu for post by Ad Corp">...</button>
+<div role="listitem" id="ad"><span>Promoted</span><button aria-label="Open control menu for post by Ad Corp" class="menu">...</button>
   <p>Buy our cloud now and save a lot of money on every deployment.</p>
   <button aria-label="Reaction button state: no reaction">1</button><button aria-label="Comment">0</button></div>
 </div>
 <script>""" + EDITOR_JS + """
 for (const item of document.querySelectorAll('[role="listitem"]')) {
   item.querySelector('button[aria-label^="Reaction"]').onclick = (event) => event.target.setAttribute('aria-label', 'Reaction button state: Like');
-  item.querySelector('button[aria-label="Comment"]').onclick = () => openEditor(item, 'Comment', (text) => item.appendChild(commentNode('Owner Name', text)));
+  // Like the real feed: the comment button only shows other comments, no editor.
+  item.querySelector('button[aria-label="Comment"]').onclick = () => item.appendChild(commentNode('Somebody', 'An older comment'));
+  item.querySelector('button.menu').onclick = () => {
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML = '<div role="menuitem">Save</div><div role="menuitem">Copy link to post</div>';
+    menu.children[1].onclick = () => { navigator.clipboard.writeText(location.href.replace('engage-feed.html', 'engage-target.html')); menu.remove(); };
+    document.body.appendChild(menu);
+  };
 }
+</script></body></html>"""
+
+ENGAGE_TARGET = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<button aria-label="Open control menu for post by Dana Reed">...</button>
+<p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
+<div id="editor-host"></div>
+<script>""" + EDITOR_JS + """
+openEditor(document.getElementById('editor-host'), 'Comment', (text) => document.body.appendChild(commentNode('Owner Name', text)));
 </script></body></html>"""
 
 ENGAGE_POST = """<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -280,7 +296,7 @@ class PageScriptTest(unittest.TestCase):
         cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
         for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
                            ("search.html", SEARCH), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
-                           ("engage-post.html", ENGAGE_POST),
+                           ("engage-post.html", ENGAGE_POST), ("engage-target.html", ENGAGE_TARGET),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
             (cls.pages / name).write_text(text, encoding="utf-8")
