@@ -204,11 +204,13 @@ function openEditor(host, submitText, onSend) {
   box.append(editor, tools);
   host.appendChild(box);
   editor.addEventListener('input', () => {
+    localStorage.setItem('draft', editor.innerText.trim());
     if (!tools.querySelector('.send') && editor.innerText.trim()) {
       const send = document.createElement('button');
       send.className = 'send';
       send.innerText = submitText;
-      send.onclick = () => { if (stuck) return; window.__sent.push(editor.innerText.trim()); onSend(editor.innerText.trim()); editor.innerText = ''; };
+      send.onclick = () => { if (stuck) return; window.__sent.push(editor.innerText.trim());
+        localStorage.setItem('sent', JSON.stringify(JSON.parse(localStorage.getItem('sent') || '[]').concat([editor.innerText.trim()]))); onSend(editor.innerText.trim()); editor.innerText = ''; };
       tools.appendChild(send);
     }
   });
@@ -426,27 +428,33 @@ class PageScriptTest(unittest.TestCase):
         self.assertTrue(linkedin_engage.like(self.session, "Dana Reed", head))
         self.assertEqual(linkedin_engage.feed_items(self.session, 10)[0]["liked"], False)  # reloaded page: fresh state
 
-    def test_a_comment_is_typed_sent_and_confirmed_on_the_page(self):
-        self.use(FEED_URL=self.url("engage-feed.html"))
-        item = linkedin_engage.feed_items(self.session, 10)[0]
-        head = linkedin_engage.head_of(item["text"])
-        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
-        self.assertEqual(self.session.evaluate("window.__sent"), [self.ANSWER])
+    def stored(self, key):
+        return self.session.evaluate(f"localStorage.getItem({key!r})")
 
-    def test_an_editor_that_does_not_take_the_focus_is_found_next_to_the_post(self):
-        self.use(FEED_URL=self.url("engage-feed.html", "?nofocus"))
+    def feed_with_storage_cleared(self, query=""):
+        self.use(FEED_URL=self.url("engage-feed.html", query))
         item = linkedin_engage.feed_items(self.session, 10)[0]
-        head = linkedin_engage.head_of(item["text"])
+        self.session.evaluate("localStorage.clear()")
+        return linkedin_engage.head_of(item["text"])
+
+    def test_a_comment_is_typed_on_the_post_page_sent_and_confirmed(self):
+        head = self.feed_with_storage_cleared()
         self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
-        self.assertEqual(self.session.evaluate("window.__sent"), [self.ANSWER])
+        self.assertIn("engage-target.html", self.session.evaluate("location.href"))
+        self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
+        linkedin_engage.back_to_feed(self.session)
+        self.assertIn("engage-feed.html", self.session.evaluate("location.href"))
+
+    def test_an_editor_that_does_not_take_the_focus_is_found_on_the_page(self):
+        head = self.feed_with_storage_cleared("?nofocus")
+        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
+        self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
 
     def test_a_dry_run_comment_stops_at_the_send_button_and_clears_the_draft(self):
-        self.use(FEED_URL=self.url("engage-feed.html"))
-        item = linkedin_engage.feed_items(self.session, 10)[0]
-        head = linkedin_engage.head_of(item["text"])
+        head = self.feed_with_storage_cleared()
         self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER, dry_run=True))
-        self.assertEqual(self.session.evaluate("window.__sent"), [])
-        self.assertEqual(self.session.evaluate("document.activeElement.innerText.trim()"), "")
+        self.assertIsNone(self.stored("sent"))
+        self.assertEqual(self.stored("draft"), "")
 
     def test_comments_are_read_with_their_urn_author_own_text_and_thread_level(self):
         owner, comments = linkedin_engage.read_comments(self.session, self.url("engage-post.html"))

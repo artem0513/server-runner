@@ -94,7 +94,16 @@ def engage_feed(session, engaged: EngagementLog, api_key: str, style: str, owner
             action = "skip"
         try:
             if action == "comment":
-                ok = linkedin_engage.comment(session, item["author"], head, text, dry_run=dry_run)
+                try:
+                    ok = linkedin_engage.comment(session, item["author"], head, text, dry_run=dry_run)
+                    if not ok:
+                        recorder.capture(session, "comment-unconfirmed")
+                except linkedin_engage.EngageError:
+                    # Saved while still on the post page, before going back to the feed.
+                    recorder.capture(session, "comment-failed")
+                    linkedin_engage.back_to_feed(session)
+                    raise
+                linkedin_engage.back_to_feed(session)
                 if ok and not dry_run:
                     comments_left -= 1
             elif action == "like":
@@ -105,7 +114,8 @@ def engage_feed(session, engaged: EngagementLog, api_key: str, style: str, owner
                 ok = True
         except linkedin_engage.EngageError as error:
             log(f"{action} on {item['author']} failed: {error}")
-            recorder.capture(session, f"{action}-failed")
+            if action != "comment":
+                recorder.capture(session, f"{action}-failed")
             continue
         done.append({"kind": action, "author": item["author"], "text": text if action == "comment" else "",
                      "sent": ok and not dry_run and action != "skip"})
@@ -113,7 +123,7 @@ def engage_feed(session, engaged: EngagementLog, api_key: str, style: str, owner
             engaged.record(item["key"], action, item["author"], text if action == "comment" else "")
             if action != "skip":
                 pause(pauses)
-        elif not ok:
+        elif not ok and action != "comment":
             recorder.capture(session, f"{action}-unconfirmed")
     return done
 

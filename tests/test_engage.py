@@ -91,6 +91,7 @@ class EngageJobTest(unittest.TestCase):
             (engage.linkedin_engage, "reply", self.fake_reply),
             (engage.linkedin_engage, "comment", self.fake_comment),
             (engage.linkedin_engage, "like", self.fake_like),
+            (engage.linkedin_engage, "back_to_feed", lambda session: self.actions.append(("back",))),
             (engage.content, "decide_reply", lambda *a: dict(self.reply_decision)),
             (engage.content, "decide_post", lambda *a: dict(self.post_decision)),
             (engage.content, "check_engage_text", lambda *a: self.check),
@@ -146,13 +147,13 @@ class EngageJobTest(unittest.TestCase):
     def test_a_dry_run_records_nothing(self):
         self.replies(dry_run=True)
         self.feed(dry_run=True)
-        self.assertEqual(self.actions, [("reply", comment(1)["urn"], True), ("comment", "Author 1", True)])
+        self.assertEqual(self.actions, [("reply", comment(1)["urn"], True), ("comment", "Author 1", True), ("back",)])
         self.assertFalse(self.log.seen(comment(1)["urn"]))
         self.assertFalse(self.log.seen(feed_item(1)["key"]))
 
     def test_ads_liked_posts_and_own_posts_are_skipped_and_a_specific_comment_is_sent(self):
         done = self.feed()
-        self.assertEqual(self.actions, [("comment", "Author 1", False)])
+        self.assertEqual(self.actions, [("comment", "Author 1", False), ("back",)])
         self.assertEqual(done[0]["kind"], "comment")
         self.assertTrue(self.log.seen(feed_item(1)["key"]))
         self.assertEqual(self.log.count_today("comment"), 1)
@@ -167,7 +168,7 @@ class EngageJobTest(unittest.TestCase):
         self.items = [feed_item(index) for index in range(30)]
         with patch.object(engage, "FEED_ITEMS", 30):
             self.feed()
-        kinds = [action[0] for action in self.actions]
+        kinds = [action[0] for action in self.actions if action[0] != "back"]
         self.assertEqual(kinds.count("comment"), engage.MAX_COMMENTS_PER_DAY)
         self.assertEqual(kinds.count("like"), engage.MAX_LIKES_PER_DAY)
         self.actions.clear()
@@ -175,6 +176,15 @@ class EngageJobTest(unittest.TestCase):
         with patch.object(engage, "FEED_ITEMS", 30):
             self.feed()
         self.assertEqual(self.actions, [])
+
+    def test_a_failed_comment_is_saved_on_the_post_page_then_the_feed_is_reopened(self):
+        order = []
+        self.recorder.capture = lambda session, reason: order.append(("capture", reason))
+        with patch.object(engage.linkedin_engage, "comment", side_effect=linkedin_engage.EngageError("no editor")),                 patch.object(engage.linkedin_engage, "back_to_feed", lambda session: order.append(("back",))):
+            done = self.feed()
+        self.assertEqual(order, [("capture", "comment-failed"), ("back",)])
+        self.assertEqual(done, [])
+        self.assertFalse(self.log.seen(feed_item(1)["key"]))
 
     def test_a_browser_step_that_fails_is_captured_and_the_run_goes_on(self):
         def broken(*args, **kwargs):
