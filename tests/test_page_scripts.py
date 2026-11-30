@@ -481,6 +481,10 @@ class PageScriptTest(unittest.TestCase):
         with self.assertRaises(linkedin_engage.EngageError):
             linkedin_engage.like_here(self.session)
 
+    def test_the_owner_name_comes_from_an_own_post_before_the_activity_page(self):
+        self.use(ACTIVITY_URL=self.url("engage-target.html"))  # would say Dana Reed
+        self.assertEqual(linkedin_engage.owner_name(self.session, self.url("engage-post.html")), "Owner Name")
+
     def test_the_owner_name_comes_from_the_own_activity_page(self):
         self.use(ACTIVITY_URL=self.url("engage-post.html"))
         self.assertEqual(linkedin_engage.owner_name(self.session), "Owner Name")

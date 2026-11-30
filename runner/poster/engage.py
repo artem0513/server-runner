@@ -11,6 +11,7 @@ its id is recorded when acted on, skipped, or sent without confirmation (it may 
 With --dry-run the browser goes up to the send button and nothing is recorded.
 """
 
+import contextlib
 import json
 import random
 import sys
@@ -46,39 +47,31 @@ def pause(enabled: bool) -> None:
         time.sleep(random.uniform(*ACTION_PAUSE_SECONDS))
 
 
-class Browser:
+@contextlib.contextmanager
+def Browser():  # noqa: N802 - used like a class: `with Browser() as session`
     """One locked browser visit: lock, tidy tabs, attach; release everything on exit."""
-
-    def __enter__(self):
-        self._lock = browser_lock(timeout=ENGAGE_LOCK_WAIT_SECONDS)
-        self._lock.__enter__()
+    with browser_lock(timeout=ENGAGE_LOCK_WAIT_SECONDS):
+        tidy_tabs.main([])
+        session = cdp.attach()
         try:
-            tidy_tabs.main([])
-            self.session = cdp.attach()
-        except BaseException:
-            self._lock.__exit__(*sys.exc_info())
-            raise
-        return self.session
-
-    def __exit__(self, *exc):
-        try:
-            self.session.close()
-        except Exception as error:  # noqa: BLE001 - a dead socket must not keep the lock
-            log(f"closing the browser session failed: {error}")
-        return self._lock.__exit__(*exc)
+            yield session
+        finally:
+            try:
+                session.close()
+            except Exception as error:  # noqa: BLE001 - a dead socket must not keep the lock
+                log(f"closing the browser session failed: {error}")
 
 
 def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[dict]]:
     """Phase 1, under the lock: the owner's name, new comments to consider, feed posts with ids."""
     comments, posts = [], []
+    own_posts = [post for post in store.posts_to_measure(OWN_POST_DAYS) if post.get("linkedin_url")]
     with Browser() as session:
-        owner = linkedin_engage.owner_name(session)
+        owner = linkedin_engage.owner_name(session, own_posts[0]["linkedin_url"] if own_posts else "")
         if not owner:
             # Without the owner's name their own posts and comments cannot be told apart: do nothing.
             raise linkedin_engage.EngageError("could not read the owner's name")
-        for post in store.posts_to_measure(OWN_POST_DAYS):
-            if not post.get("linkedin_url"):
-                continue
+        for post in own_posts:
             _, found = linkedin_engage.read_comments(session, post["linkedin_url"])
             for item in found:
                 if item["reply"] or not item["author"] or item["author"] == owner or engaged.seen(item["urn"]):
@@ -147,15 +140,18 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
                 engaged.record(step["target"], "skip", step["author"])
             done.append({"kind": "skip", "author": step["author"]})
             continue
+        clicked = []
         try:
             with Browser() as session:
                 try:
                     if step["kind"] == "reply":
                         linkedin_engage.read_comments(session, step["url"])
-                        ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run)
+                        ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run,
+                                                   on_send=lambda: clicked.append(True))
                     elif step["kind"] == "comment":
                         linkedin_engage.open_post(session, step["url"])
-                        ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run)
+                        ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run,
+                                                          on_send=lambda: clicked.append(True))
                     else:
                         linkedin_engage.open_post(session, step["url"])
                         ok = linkedin_engage.like_here(session, dry_run=dry_run)
@@ -169,9 +165,10 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
             log(f"{step['kind']} for {step['author']} failed: {error}")
             continue
         except (cdp.BrowserError, OSError) as error:
-            # The browser broke mid-step: a reply or comment may already be out, so never resend it.
+            # The browser broke mid-step. Once the send button was clicked the text may be out: never resend it.
+            # Before that click nothing left the page, and the target is tried again another day.
             log(f"{step['kind']} for {step['author']} broke off: {error}")
-            if not dry_run and step["kind"] in ("reply", "comment"):
+            if clicked and not dry_run and step["kind"] in ("reply", "comment"):
                 engaged.record(step["target"], step["kind"], step["author"], step["text"])
                 engaged.record(step["target"] + "#" + UNCONFIRMED, UNCONFIRMED, step["author"], step["text"])
             continue

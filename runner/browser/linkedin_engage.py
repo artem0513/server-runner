@@ -145,7 +145,7 @@ def feed_items(session: cdp.Session, limit: int) -> list[dict]:
     return items[:limit]
 
 
-def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: bool) -> bool:
+def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: bool, on_send=None) -> bool:
     """Type into the comment editor near the anchor and press its send button; with dry_run, clear instead."""
     focused = session.evaluate(_js(f"return focusEditorNear({anchor_js});"))
     if isinstance(focused, dict):
@@ -163,6 +163,8 @@ def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: boo
     if dry_run:
         session.evaluate("(() => { document.execCommand('selectAll'); document.execCommand('delete'); })()")
         return True
+    if on_send is not None:
+        on_send()  # from here on the text may be out, whatever happens next
     session.click_xy(button["x"], button["y"])
     probe = json.dumps(head_of(text)[:60])
     deadline = time.monotonic() + CONFIRM_SECONDS
@@ -181,7 +183,7 @@ def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: boo
     return False
 
 
-def reply(session: cdp.Session, comment_urn: str, text: str, *, dry_run: bool = False) -> bool:
+def reply(session: cdp.Session, comment_urn: str, text: str, *, dry_run: bool = False, on_send=None) -> bool:
     """Reply to one comment on the open post page; True once the reply shows up (or, dry, is ready)."""
     target = session.evaluate(_js(f"""
       const node = document.getElementById(C.COMMENT_ID_PREFIX + {json.dumps(comment_urn)});
@@ -195,7 +197,7 @@ def reply(session: cdp.Session, comment_urn: str, text: str, *, dry_run: bool = 
     session.click_xy(target["x"], target["y"])
     time.sleep(2.0)
     anchor = f"document.getElementById(C.COMMENT_ID_PREFIX + {json.dumps(comment_urn)})"
-    return _type_and_send(session, anchor, text, dry_run)
+    return _type_and_send(session, anchor, text, dry_run, on_send)
 
 
 def _escape(session: cdp.Session) -> None:
@@ -250,7 +252,7 @@ def open_post(session: cdp.Session, link: str) -> tuple[str, str]:
     return url, key
 
 
-def comment_here(session: cdp.Session, text: str, *, dry_run: bool = False) -> bool:
+def comment_here(session: cdp.Session, text: str, *, dry_run: bool = False, on_send=None) -> bool:
     """Comment on the post open in the page, through its editor (clicked awake when a placeholder).
 
     On other people's posts LinkedIn mounts the editor only after the post's Comment button is pressed.
@@ -267,7 +269,7 @@ def comment_here(session: cdp.Session, text: str, *, dry_run: bool = False) -> b
             time.sleep(1.0)
             if session.evaluate(_js("return !!document.querySelector(C.COMMENT_EDITOR);")):
                 break
-    return _type_and_send(session, "document.body", text, dry_run)
+    return _type_and_send(session, "document.body", text, dry_run, on_send)
 
 
 def like_here(session: cdp.Session, *, dry_run: bool = False) -> bool:
@@ -285,9 +287,13 @@ def like_here(session: cdp.Session, *, dry_run: bool = False) -> bool:
     return False
 
 
-def owner_name(session: cdp.Session) -> str:
-    """The account owner's name, from the post menus on their own recent-activity page."""
-    session.navigate(page.ACTIVITY_URL)
+def owner_name(session: cdp.Session, own_post_url: str = "") -> str:
+    """The account owner's name: the author of one of their own published posts.
+
+    The activity page is only the fallback when no own post is known: it can open with a repost,
+    whose menu names the original author.
+    """
+    session.navigate(own_post_url or page.ACTIVITY_URL)
     time.sleep(PAGE_SETTLE_SECONDS)
     return str(session.evaluate(_js("""
       const menu = Array.from(document.querySelectorAll('button'))

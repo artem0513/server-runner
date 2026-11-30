@@ -103,7 +103,7 @@ class EngageJobTest(unittest.TestCase):
             (engage, "Browser", FakeBrowser),
             (engage, "Recorder", lambda job, directory: FakeRecorder(self.events)),
             (engage, "pause", lambda enabled: self.events.append(("pause",))),
-            (engage.linkedin_engage, "owner_name", lambda session: self.owner),
+            (engage.linkedin_engage, "owner_name", self.fake_owner),
             (engage.linkedin_engage, "read_comments", lambda session, url: (self.owner, list(self.comments))),
             (engage.linkedin_engage, "feed_items", lambda session, limit: list(self.items)[:limit]),
             (engage.linkedin_engage, "post_link", lambda session, author, head: f"https://example.invalid/l/{author}"),
@@ -124,12 +124,22 @@ class EngageJobTest(unittest.TestCase):
         author = link.rsplit("/", 1)[-1]
         return f"https://example.invalid/posts/{author}", f"post:{author}"
 
-    def fake_reply(self, session, urn, text, *, dry_run=False):
+    def fake_owner(self, session, own_post_url=""):
+        self.events.append(("owner-from", own_post_url))
+        return self.owner
+
+    def fake_reply(self, session, urn, text, *, dry_run=False, on_send=None):
         self.events.append(("reply", urn, dry_run))
+        if on_send and not dry_run:
+            on_send()
+        if getattr(self, "break_after_send", None):
+            raise self.break_after_send
         return self.confirm
 
-    def fake_comment(self, session, text, *, dry_run=False):
+    def fake_comment(self, session, text, *, dry_run=False, on_send=None):
         self.events.append(("comment", dry_run))
+        if on_send and not dry_run:
+            on_send()
         return self.confirm
 
     def fake_like(self, session, *, dry_run=False):
@@ -174,7 +184,7 @@ class EngageJobTest(unittest.TestCase):
     def test_the_browser_lock_is_held_only_while_looking_and_for_each_action_never_while_pausing(self):
         self.run_job()
         # look; reply; pause; comment; pause
-        self.assertEqual([event[0] for event in self.events],
+        self.assertEqual([event[0] for event in self.events if event[0] != "owner-from"],
                          ["lock", "unlock", "lock", "reply", "unlock", "pause", "lock", "comment", "unlock", "pause"])
 
     def test_replies_stop_at_the_daily_limit(self):
@@ -240,10 +250,21 @@ class EngageJobTest(unittest.TestCase):
         self.run_job()
         self.assertEqual(self.actions(), [])
 
-    def test_a_browser_that_breaks_after_sending_never_gets_the_text_sent_again(self):
+    def test_the_owners_name_comes_from_their_own_post(self):
+        self.run_job()
+        self.assertIn(("owner-from", "https://example.invalid/post/1"), self.events)
+
+    def test_a_browser_that_breaks_before_sending_lets_the_comment_be_tried_again(self):
         self.items = []
         with patch.object(engage.linkedin_engage, "reply", side_effect=engage.cdp.BrowserError("socket closed")):
-            result = self.run_job()
+            self.run_job()
+        self.assertFalse(self.log.seen(comment(1)["urn"]))
+
+    def test_a_browser_that_breaks_after_sending_never_gets_the_text_sent_again(self):
+        self.items = []
+        self.break_after_send = engage.cdp.BrowserError("socket closed")
+        result = self.run_job()
+        self.break_after_send = None
         self.assertEqual(result["done"], [])
         self.assertTrue(self.log.seen(comment(1)["urn"]))
         self.assertTrue(self.log.seen(comment(1)["urn"] + "#unconfirmed"))
@@ -268,9 +289,8 @@ class EngageJobTest(unittest.TestCase):
         with patch.object(engage, "browser_lock", lambda timeout: Lock()), \
                 patch.object(engage.tidy_tabs, "main", lambda argv: 0), \
                 patch.object(engage.cdp, "attach", lambda: Dead()), \
-                patch.object(engage, "Browser", engage.Browser.__wrapped__ if hasattr(engage.Browser, "__wrapped__") else self.real_browser), \
                 contextlib.redirect_stderr(io.StringIO()):
-            with engage.Browser():
+            with self.real_browser():
                 pass
         self.assertEqual(released, [None])
 
