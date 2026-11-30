@@ -316,6 +316,28 @@ class EngageJobTest(unittest.TestCase):
         self.assertTrue(self.log.seen("post:Author 5"))
 
 
+class PostIdTest(unittest.TestCase):
+    """The shapes LinkedIn gave for real posts in the live runs (names invented): one id per post."""
+
+    def test_share_activity_and_ugc_addresses_give_the_post_id(self):
+        cases = {
+            "https://www.linkedin.com/posts/example-person_devops-share-7530910930289790976-GDbD/?utm_source=share&rcm=x":
+                "7530910930289790976",
+            "https://www.linkedin.com/feed/update/urn:li:activity:7532943358156152832/": "7532943358156152832",
+            "https://www.linkedin.com/feed/update/urn:li:ugcPost:7533089903837122561/?commentUrn=x": "7533089903837122561",
+            "https://www.linkedin.com/posts/example_ai-activity-7533054940500516864-q4Us": "7533054940500516864",
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(linkedin_engage.POST_ID.search(url).group(1), expected)
+
+    def test_tracking_parameters_do_not_change_the_key(self):
+        base = "https://www.linkedin.com/posts/example-person_devops-share-7530910930289790976-GDbD/"
+        keys = {linkedin_engage.POST_ID.search(base + suffix).group(1)
+                for suffix in ("", "?utm_source=share", "?utm_source=share&utm_medium=member_desktop&rcm=abc")}
+        self.assertEqual(keys, {"7530910930289790976"})
+
+
 class ApiStub:
     def __init__(self, answers):
         self.answers = list(answers)
