@@ -1,7 +1,9 @@
 """The engage job: replies under own posts, likes and comments in the feed, limits, dedupe, dry run."""
 
+import contextlib
 import importlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -57,17 +59,16 @@ def comment(index, author="Dana Reed", reply=False):
 
 def feed_item(index, author=None, promoted=False, liked=False):
     author = author or f"Author {index}"
-    text = f"Post {index} about idempotent consumers and retries"
-    return {"author": author, "text": text, "promoted": promoted, "liked": liked, "commentable": True,
-            "key": linkedin_engage.fingerprint(author, text)}
+    return {"author": author, "text": f"Post {index} about idempotent consumers and retries", "promoted": promoted,
+            "liked": liked, "commentable": True}
 
 
 class FakeRecorder:
-    def __init__(self):
-        self.reasons = []
+    def __init__(self, events):
+        self.events = events
 
     def capture(self, session, reason):
-        self.reasons.append(reason)
+        self.events.append(("capture", reason))
 
 
 class EngageJobTest(unittest.TestCase):
@@ -78,124 +79,167 @@ class EngageJobTest(unittest.TestCase):
         post_id = self.store.save_draft({"topic": "Retries", "format": "story", "text": "My post about retry budgets"})
         self.store.mark_published(post_id, "https://example.invalid/post/1")
         self.log = store_module.EngagementLog(self.store)
-        self.recorder = FakeRecorder()
+        self.events = []
+        self.owner = "Owner Name"
         self.comments = [comment(1), comment(2, author="Owner Name"), comment(3, reply=True)]
         self.items = [feed_item(1), feed_item(2, promoted=True), feed_item(3, liked=True), feed_item(4, author="Owner Name")]
-        self.actions = []
         self.reply_decision = {"action": "reply", "text": SPECIFIC}
         self.post_decision = {"action": "comment", "text": SPECIFIC}
         self.check = True
+        self.confirm = True
+        test = self
+
+        class FakeBrowser:
+            def __enter__(self):
+                test.events.append(("lock",))
+                return object()
+
+            def __exit__(self, *exc):
+                test.events.append(("unlock",))
+                return False
+
         for target, name, value in (
-            (engage.linkedin_engage, "read_comments", lambda session, url: ("Owner Name", list(self.comments))),
+            (engage, "Browser", FakeBrowser),
+            (engage, "Recorder", lambda job, directory: FakeRecorder(self.events)),
+            (engage, "pause", lambda enabled: self.events.append(("pause",))),
+            (engage.linkedin_engage, "owner_name", lambda session: self.owner),
+            (engage.linkedin_engage, "read_comments", lambda session, url: (self.owner, list(self.comments))),
             (engage.linkedin_engage, "feed_items", lambda session, limit: list(self.items)[:limit]),
+            (engage.linkedin_engage, "post_link", lambda session, author, head: f"https://example.invalid/l/{author}"),
+            (engage.linkedin_engage, "open_post", self.fake_open),
+            (engage.linkedin_engage, "back_to_feed", lambda session: None),
             (engage.linkedin_engage, "reply", self.fake_reply),
-            (engage.linkedin_engage, "comment", self.fake_comment),
-            (engage.linkedin_engage, "like", self.fake_like),
-            (engage.linkedin_engage, "back_to_feed", lambda session: self.actions.append(("back",))),
+            (engage.linkedin_engage, "comment_here", self.fake_comment),
+            (engage.linkedin_engage, "like_here", self.fake_like),
             (engage.content, "decide_reply", lambda *a: dict(self.reply_decision)),
             (engage.content, "decide_post", lambda *a: dict(self.post_decision)),
             (engage.content, "check_engage_text", lambda *a: self.check),
-            (engage, "pause", lambda enabled: None),
         ):
             patcher = patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def fake_open(self, session, link):
+        author = link.rsplit("/", 1)[-1]
+        return f"https://example.invalid/posts/{author}", f"post:{author}"
+
     def fake_reply(self, session, urn, text, *, dry_run=False):
-        self.actions.append(("reply", urn, dry_run))
-        return True
+        self.events.append(("reply", urn, dry_run))
+        return self.confirm
 
-    def fake_comment(self, session, author, head, text, *, dry_run=False):
-        self.actions.append(("comment", author, dry_run))
-        return True
+    def fake_comment(self, session, text, *, dry_run=False):
+        self.events.append(("comment", dry_run))
+        return self.confirm
 
-    def fake_like(self, session, author, head, *, dry_run=False):
-        self.actions.append(("like", author, dry_run))
-        return True
+    def fake_like(self, session, *, dry_run=False):
+        self.events.append(("like", dry_run))
+        return self.confirm
 
-    def replies(self, dry_run=False):
-        return engage.answer_comments(object(), self.store, self.log, "key", "", dry_run, self.recorder, False)
+    def run_job(self, dry_run=False):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return engage.run(types.SimpleNamespace(dry_run=dry_run), store=self.store, api_key="key", style="",
+                              diagnostics_dir=None)
 
-    def feed(self, dry_run=False):
-        return engage.engage_feed(object(), self.log, "key", "", "Owner Name", dry_run, self.recorder, False)
+    def actions(self):
+        return [event for event in self.events if event[0] in ("reply", "comment", "like")]
 
-    def test_only_new_top_level_comments_by_others_are_answered_once(self):
-        done = self.replies()
-        self.assertEqual([action for action in self.actions], [("reply", comment(1)["urn"], False)])
-        self.assertEqual(done[0]["text"], SPECIFIC)
+    def test_only_new_top_level_comments_by_others_and_new_posts_by_others_are_used(self):
+        result = self.run_job()
+        self.assertEqual(self.actions(), [("reply", comment(1)["urn"], False), ("comment", False)])
+        self.assertEqual(result["owner"], "Owner Name")
         self.assertTrue(self.log.seen(comment(1)["urn"]))
-        self.actions.clear()
-        self.replies()
-        self.assertEqual(self.actions, [])
+        self.assertTrue(self.log.seen("post:Author 1"))
+        self.events.clear()
+        self.run_job()
+        self.assertEqual(self.actions(), [])
+
+    def test_without_the_owners_name_nothing_is_done(self):
+        self.owner = ""
+        with self.assertRaises(linkedin_engage.EngageError):
+            self.run_job()
+        self.assertEqual(self.actions(), [])
+
+    def test_the_browser_lock_is_held_only_while_looking_and_for_each_action_never_while_pausing(self):
+        self.run_job()
+        # look; reply; pause; comment; pause
+        self.assertEqual([event[0] for event in self.events],
+                         ["lock", "unlock", "lock", "reply", "unlock", "pause", "lock", "comment", "unlock", "pause"])
 
     def test_replies_stop_at_the_daily_limit(self):
         self.comments = [comment(index) for index in range(10)]
-        self.replies()
-        self.assertEqual(len(self.actions), engage.MAX_REPLIES_PER_DAY)
-        self.actions.clear()
+        self.items = []
+        self.run_job()
+        self.assertEqual(len(self.actions()), engage.MAX_REPLIES_PER_DAY)
+        self.events.clear()
         self.comments = [comment(index) for index in range(10, 20)]
-        self.replies()
-        self.assertEqual(self.actions, [])
+        self.run_job()
+        self.assertEqual(self.actions(), [])
 
     def test_a_skipped_or_rejected_reply_is_remembered_and_not_sent(self):
         self.check = False
-        done = self.replies()
-        self.assertEqual(self.actions, [])
-        self.assertEqual(done, [{"kind": "skip", "author": "Dana Reed"}])
+        self.items = []
+        result = self.run_job()
+        self.assertEqual(self.actions(), [])
+        self.assertEqual(result["done"], [{"kind": "skip", "author": "Dana Reed"}])
         self.assertTrue(self.log.seen(comment(1)["urn"]))
 
     def test_a_dry_run_records_nothing(self):
-        self.replies(dry_run=True)
-        self.feed(dry_run=True)
-        self.assertEqual(self.actions, [("reply", comment(1)["urn"], True), ("comment", "Author 1", True), ("back",)])
+        result = self.run_job(dry_run=True)
+        self.assertEqual(self.actions(), [("reply", comment(1)["urn"], True), ("comment", True)])
+        self.assertEqual(result["status"], "dry_run")
         self.assertFalse(self.log.seen(comment(1)["urn"]))
-        self.assertFalse(self.log.seen(feed_item(1)["key"]))
+        self.assertFalse(self.log.seen("post:Author 1"))
+        self.assertNotIn(("pause",), self.events)
 
-    def test_ads_liked_posts_and_own_posts_are_skipped_and_a_specific_comment_is_sent(self):
-        done = self.feed()
-        self.assertEqual(self.actions, [("comment", "Author 1", False), ("back",)])
-        self.assertEqual(done[0]["kind"], "comment")
-        self.assertTrue(self.log.seen(feed_item(1)["key"]))
-        self.assertEqual(self.log.count_today("comment"), 1)
-
-    def test_a_comment_that_fails_the_check_becomes_a_like(self):
+    def test_a_comment_that_fails_the_check_becomes_a_like_and_a_job_ad_is_skipped(self):
+        self.comments = []
+        self.items = [feed_item(1), feed_item(5, author="Hiring Corp")]
+        decisions = iter([{"action": "comment", "text": "Great post!"}, {"action": "skip", "text": ""}])
         self.check = False
-        self.feed()
-        self.assertEqual(self.actions, [("like", "Author 1", False)])
+        with patch.object(engage.content, "decide_post", side_effect=lambda *a: next(decisions)):
+            self.run_job()
+        self.assertEqual(self.actions(), [("like", False)])
         self.assertEqual(self.log.count_today("like"), 1)
+        self.assertEqual(self.log.count_today("skip"), 1)
+        self.assertTrue(self.log.seen("post:Hiring Corp"))
 
     def test_comments_and_likes_stop_at_their_daily_limits(self):
+        self.comments = []
         self.items = [feed_item(index) for index in range(30)]
         with patch.object(engage, "FEED_ITEMS", 30):
-            self.feed()
-        kinds = [action[0] for action in self.actions if action[0] != "back"]
+            self.run_job()
+        kinds = [event[0] for event in self.actions()]
         self.assertEqual(kinds.count("comment"), engage.MAX_COMMENTS_PER_DAY)
         self.assertEqual(kinds.count("like"), engage.MAX_LIKES_PER_DAY)
-        self.actions.clear()
+        self.events.clear()
         self.items = [feed_item(index) for index in range(30, 40)]
         with patch.object(engage, "FEED_ITEMS", 30):
-            self.feed()
-        self.assertEqual(self.actions, [])
+            self.run_job()
+        self.assertEqual(self.actions(), [])
 
-    def test_a_failed_comment_is_saved_on_the_post_page_then_the_feed_is_reopened(self):
-        order = []
-        self.recorder.capture = lambda session, reason: order.append(("capture", reason))
-        with patch.object(engage.linkedin_engage, "comment", side_effect=linkedin_engage.EngageError("no editor")),                 patch.object(engage.linkedin_engage, "back_to_feed", lambda session: order.append(("back",))):
-            done = self.feed()
-        self.assertEqual(order, [("capture", "comment-failed"), ("back",)])
-        self.assertEqual(done, [])
-        self.assertFalse(self.log.seen(feed_item(1)["key"]))
+    def test_an_unconfirmed_reply_is_recorded_so_it_is_never_sent_again(self):
+        self.confirm = False
+        self.items = []
+        self.run_job()
+        self.assertIn(("capture", "reply-unconfirmed"), self.events)
+        self.assertTrue(self.log.seen(comment(1)["urn"]))
+        self.assertTrue(self.log.seen(comment(1)["urn"] + "#unconfirmed"))
+        self.events.clear()
+        self.run_job()
+        self.assertEqual(self.actions(), [])
 
-    def test_a_browser_step_that_fails_is_captured_and_the_run_goes_on(self):
-        def broken(*args, **kwargs):
-            raise linkedin_engage.EngageError("post by Author 1 is no longer in the feed")
+    def test_a_failed_step_is_saved_inside_its_lock_and_the_run_goes_on(self):
+        self.comments = []
         self.items = [feed_item(1), feed_item(5)]
         self.post_decision = {"action": "like", "text": ""}
-        with patch.object(engage.linkedin_engage, "like", side_effect=[linkedin_engage.EngageError("gone"), True]):
-            done = self.feed()
-        self.assertEqual(self.recorder.reasons, ["like-failed"])
-        self.assertEqual([item["author"] for item in done], ["Author 5"])
-        self.assertIsNotNone(broken)
+        with patch.object(engage.linkedin_engage, "like_here",
+                          side_effect=[linkedin_engage.EngageError("no like button"), True]):
+            result = self.run_job()
+        order = [event for event in self.events if event[0] in ("lock", "unlock", "capture")]
+        self.assertEqual(order[2:5], [("lock",), ("capture", "like-failed"), ("unlock",)])
+        self.assertEqual([item["author"] for item in result["done"]], ["Author 5"])
+        self.assertFalse(self.log.seen("post:Author 1"))
+        self.assertTrue(self.log.seen("post:Author 5"))
 
 
 class ApiStub:

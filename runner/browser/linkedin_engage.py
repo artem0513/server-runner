@@ -18,6 +18,8 @@ FEED_SCROLLS = 4
 # How long a sent reply or comment may take to appear on the page.
 CONFIRM_SECONDS = 20.0
 TEXT_HEAD = 80
+# A post address carries its activity id: /feed/update/urn:li:activity:123..., /posts/name-share-123...
+POST_ID = re.compile(r"(?:activity[:-]|share-|ugcPost[:-])(\d{15,})")
 
 _COMMON = """
 const short = (s, n) => (s || '').replace(/\\s+/g, ' ').trim().slice(0, n);
@@ -101,12 +103,6 @@ def head_of(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()[:TEXT_HEAD]
 
 
-def fingerprint(author: str, text: str) -> str:
-    """A stable key for a feed post: LinkedIn's feed markup carries no post id."""
-    digest = hashlib.sha1(f"{author}|{head_of(text)}".encode("utf-8")).hexdigest()[:16]
-    return f"post:{digest}"
-
-
 def read_comments(session: cdp.Session, post_url: str) -> tuple[str, list[dict]]:
     """The post's author (the owner on their own post) and its top-level comments."""
     session.navigate(post_url)
@@ -146,7 +142,7 @@ def feed_items(session: cdp.Session, limit: int) -> list[dict]:
         commentable: !!Array.from(item.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === C.COMMENT_LABEL),
       })).filter(item => item.author);
     """)) or []
-    return [dict(item, key=fingerprint(item["author"], item["text"])) for item in items[:limit]]
+    return items[:limit]
 
 
 def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: bool) -> bool:
@@ -244,13 +240,45 @@ def post_link(session: cdp.Session, author: str, text_head: str) -> str:
     return str(links[-1])
 
 
-def comment(session: cdp.Session, author: str, text_head: str, text: str, *, dry_run: bool = False) -> bool:
-    """Comment on the feed post by `author` whose text starts with `text_head`, on the post's own page."""
-    link = post_link(session, author, text_head)
+def open_post(session: cdp.Session, link: str) -> tuple[str, str]:
+    """Open a post by any of its links; return its address and a stable key from its activity id."""
     session.navigate(link)
     time.sleep(PAGE_SETTLE_SECONDS)
-    # Stays on the post page; the job saves it on failure and then calls back_to_feed.
+    url = str(session.evaluate("location.href") or link)
+    match = POST_ID.search(url)
+    key = f"post:{match.group(1)}" if match else "post:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+    return url, key
+
+
+def comment_here(session: cdp.Session, text: str, *, dry_run: bool = False) -> bool:
+    """Comment on the post open in the page, through its editor (clicked awake when a placeholder)."""
     return _type_and_send(session, "document.body", text, dry_run)
+
+
+def like_here(session: cdp.Session, *, dry_run: bool = False) -> bool:
+    """Like the post open in the page; True once its like button no longer shows 'no reaction'."""
+    target = session.evaluate(_js("return center(document.querySelector(C.POST_UNLIKED));"))
+    if not target:
+        raise EngageError("the post has no unliked like button")
+    if dry_run:
+        return True
+    session.click_xy(target["x"], target["y"])
+    for _ in range(8):
+        time.sleep(1.0)
+        if session.evaluate(_js("return !document.querySelector(C.POST_UNLIKED);")):
+            return True
+    return False
+
+
+def owner_name(session: cdp.Session) -> str:
+    """The account owner's name, from the post menus on their own recent-activity page."""
+    session.navigate(page.ACTIVITY_URL)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    return str(session.evaluate(_js("""
+      const menu = Array.from(document.querySelectorAll('button'))
+        .find(b => (b.getAttribute('aria-label') || '').startsWith(C.POST_AUTHOR_PREFIX));
+      return menu ? menu.getAttribute('aria-label').slice(C.POST_AUTHOR_PREFIX.length) : '';
+    """)) or "")
 
 
 def back_to_feed(session: cdp.Session) -> None:
@@ -260,25 +288,3 @@ def back_to_feed(session: cdp.Session) -> None:
     for _ in range(FEED_SCROLLS):
         session.evaluate("window.scrollBy(0, 1400)")
         time.sleep(2.0)
-
-
-def like(session: cdp.Session, author: str, text_head: str, *, dry_run: bool = False) -> bool:
-    """Like the feed post by `author`; True once its like button no longer shows 'no reaction'."""
-    target = session.evaluate(_js(f"""
-      const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
-      if (!item) return null;
-      return center(item.querySelector(C.POST_UNLIKED));
-    """))
-    if not target:
-        raise EngageError(f"post by {author} has no unliked like button")
-    if dry_run:
-        return True
-    session.click_xy(target["x"], target["y"])
-    for _ in range(8):
-        time.sleep(1.0)
-        if session.evaluate(_js(f"""
-          const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
-          return !!item && !item.querySelector(C.POST_UNLIKED);
-        """)):
-            return True
-    return False

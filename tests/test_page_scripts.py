@@ -253,9 +253,11 @@ for (const item of document.querySelectorAll('[role="listitem"]')) {
 ENGAGE_TARGET = """<!doctype html><html><head><meta charset="utf-8"></head><body>
 <button aria-label="Open control menu for post by Dana Reed">...</button>
 <p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
+<button id="like" aria-label="Reaction button state: no reaction">12</button>
 <div id="editor-host"><div id="placeholder" role="textbox" aria-label="Text editor for creating comment"
   style="min-height:30px;border:1px solid #999">Add a comment...</div></div>
 <script>""" + EDITOR_JS + """
+document.getElementById('like').onclick = (event) => event.target.setAttribute('aria-label', 'Reaction button state: Like');
 // Like a LinkedIn post page: an inactive placeholder that becomes the editor when clicked.
 document.getElementById('placeholder').onclick = (event) => {
   event.target.remove();
@@ -418,48 +420,57 @@ class PageScriptTest(unittest.TestCase):
     # --- engagement ---------------------------------------------------------------------------
     ANSWER = "You mention the dedupe key: where do you keep it so it survives a restart, Redis or the database?"
 
+    def stored(self, key):
+        return self.session.evaluate(f"localStorage.getItem({key!r})")
+
+    def open_target_from_feed(self, query=""):
+        """Feed -> the post menu's copy link -> the post page, as the engage job does."""
+        self.use(FEED_URL=self.url("engage-feed.html", query))
+        item = linkedin_engage.feed_items(self.session, 10)[0]
+        self.session.evaluate("localStorage.clear()")
+        link = linkedin_engage.post_link(self.session, item["author"], linkedin_engage.head_of(item["text"]))
+        return linkedin_engage.open_post(self.session, link + query)
+
     def test_feed_items_carry_author_text_ads_and_reaction_state(self):
         self.use(FEED_URL=self.url("engage-feed.html"))
         items = linkedin_engage.feed_items(self.session, 10)
         self.assertEqual([(item["author"], item["promoted"], item["liked"], item["commentable"]) for item in items],
                          [("Dana Reed", False, False, True), ("Ad Corp", True, False, True)])
-        self.assertTrue(items[0]["key"].startswith("post:"))
-        self.assertEqual(items[0]["key"], linkedin_engage.fingerprint("Dana Reed", items[0]["text"]))
 
-    def test_a_like_is_confirmed_by_the_changed_reaction_button(self):
-        self.use(FEED_URL=self.url("engage-feed.html"))
-        item = linkedin_engage.feed_items(self.session, 10)[0]
-        head = linkedin_engage.head_of(item["text"])
-        self.assertTrue(linkedin_engage.like(self.session, "Dana Reed", head))
-        self.assertEqual(linkedin_engage.feed_items(self.session, 10)[0]["liked"], False)  # reloaded page: fresh state
+    def test_the_copy_link_item_leads_to_the_post_page_with_a_stable_key(self):
+        url, key = self.open_target_from_feed()
+        self.assertIn("engage-target.html", url)
+        self.assertTrue(key.startswith("post:"))
+        self.assertEqual(linkedin_engage.open_post(self.session, url)[1], key)
 
-    def stored(self, key):
-        return self.session.evaluate(f"localStorage.getItem({key!r})")
-
-    def feed_with_storage_cleared(self, query=""):
-        self.use(FEED_URL=self.url("engage-feed.html", query))
-        item = linkedin_engage.feed_items(self.session, 10)[0]
-        self.session.evaluate("localStorage.clear()")
-        return linkedin_engage.head_of(item["text"])
-
-    def test_a_comment_is_typed_on_the_post_page_sent_and_confirmed(self):
-        head = self.feed_with_storage_cleared()
-        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
-        self.assertIn("engage-target.html", self.session.evaluate("location.href"))
+    def test_a_comment_on_the_post_page_wakes_the_placeholder_and_is_confirmed(self):
+        self.open_target_from_feed()
+        self.assertTrue(linkedin_engage.comment_here(self.session, self.ANSWER))
         self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
-        linkedin_engage.back_to_feed(self.session)
-        self.assertIn("engage-feed.html", self.session.evaluate("location.href"))
 
-    def test_an_editor_that_does_not_take_the_focus_is_found_on_the_page(self):
-        head = self.feed_with_storage_cleared("?nofocus")
-        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
+    def test_a_placeholder_that_does_not_focus_by_itself_still_gets_the_comment(self):
+        self.open_target_from_feed("?nofocus")
+        self.assertTrue(linkedin_engage.comment_here(self.session, self.ANSWER))
         self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
 
     def test_a_dry_run_comment_stops_at_the_send_button_and_clears_the_draft(self):
-        head = self.feed_with_storage_cleared()
-        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER, dry_run=True))
+        self.open_target_from_feed()
+        self.assertTrue(linkedin_engage.comment_here(self.session, self.ANSWER, dry_run=True))
         self.assertIsNone(self.stored("sent"))
         self.assertEqual(self.stored("draft"), "")
+
+    def test_a_like_on_the_post_page_is_confirmed_and_a_dry_run_clicks_nothing(self):
+        self.open_target_from_feed()
+        self.assertTrue(linkedin_engage.like_here(self.session, dry_run=True))
+        self.assertEqual(self.session.evaluate("document.getElementById('like').getAttribute('aria-label')"),
+                         "Reaction button state: no reaction")
+        self.assertTrue(linkedin_engage.like_here(self.session))
+        with self.assertRaises(linkedin_engage.EngageError):
+            linkedin_engage.like_here(self.session)
+
+    def test_the_owner_name_comes_from_the_own_activity_page(self):
+        self.use(ACTIVITY_URL=self.url("engage-post.html"))
+        self.assertEqual(linkedin_engage.owner_name(self.session), "Owner Name")
 
     def test_comments_are_read_with_their_urn_author_own_text_and_thread_level(self):
         owner, comments = linkedin_engage.read_comments(self.session, self.url("engage-post.html"))

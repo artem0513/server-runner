@@ -1,7 +1,13 @@
 """Reply to comments under the owner's posts, and like or comment on other people's feed posts.
 
-Limits per day keep the account looking like a person: a few replies and comments, some likes.
-Every comment or post is handled once (its URN or fingerprint is recorded, also when skipped).
+Three phases keep the shared browser free for the other jobs:
+1. look, under the browser lock: comments under the owner's recent posts, and feed posts with
+   their own address (taken from the menu's copy-link item, so each post has a stable id);
+2. decide, without the lock: the model writes texts, a separate check rejects generic ones;
+3. act, each action under a short lock on the post's own page; pauses happen outside the lock.
+
+Limits per day keep the account looking like a person. Every comment or post is handled once:
+its id is recorded when acted on, skipped, or sent without confirmation (it may have gone out).
 With --dry-run the browser goes up to the send button and nothing is recorded.
 """
 
@@ -21,12 +27,14 @@ MAX_COMMENTS_PER_DAY = 3
 MAX_LIKES_PER_DAY = 10
 # Own posts younger than this get their new comments answered.
 OWN_POST_DAYS = 14
-# Feed posts looked at per run; each costs a model call.
+# Feed posts looked at per run; each costs a page visit and a model call.
 FEED_ITEMS = 12
-# Pause between actions, seconds: people do not reply to five comments in five seconds.
+# Pause between actions, seconds, outside the browser lock: people do not act every few seconds.
 ACTION_PAUSE_SECONDS = (40, 160)
 # Engagement is the least urgent job: it gives up after this wait for the browser.
 ENGAGE_LOCK_WAIT_SECONDS = 1800
+# Recorded for a text that may have been sent although the page did not show it in time.
+UNCONFIRMED = "unconfirmed"
 
 
 def log(message: str) -> None:
@@ -38,112 +46,139 @@ def pause(enabled: bool) -> None:
         time.sleep(random.uniform(*ACTION_PAUSE_SECONDS))
 
 
-def answer_comments(session, store: Store, engaged: EngagementLog, api_key: str, style: str,
-                    dry_run: bool, recorder: Recorder, pauses: bool) -> list[dict]:
-    done = []
-    left = MAX_REPLIES_PER_DAY - engaged.count_today("reply")
-    for post in store.posts_to_measure(OWN_POST_DAYS):
-        if left <= 0 or not post.get("linkedin_url"):
-            continue
-        owner, comments = linkedin_engage.read_comments(session, post["linkedin_url"])
-        for item in comments:
-            if left <= 0:
-                break
-            if item["reply"] or not item["author"] or item["author"] == owner or engaged.seen(item["urn"]):
+class Browser:
+    """One locked browser visit: lock, tidy tabs, attach; release everything on exit."""
+
+    def __enter__(self):
+        self._lock = browser_lock(timeout=ENGAGE_LOCK_WAIT_SECONDS)
+        self._lock.__enter__()
+        try:
+            tidy_tabs.main([])
+            self.session = cdp.attach()
+        except BaseException:
+            self._lock.__exit__(*sys.exc_info())
+            raise
+        return self.session
+
+    def __exit__(self, *exc):
+        try:
+            self.session.close()
+        finally:
+            return self._lock.__exit__(*exc)
+
+
+def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[dict]]:
+    """Phase 1, under the lock: the owner's name, new comments to consider, feed posts with ids."""
+    comments, posts = [], []
+    with Browser() as session:
+        owner = linkedin_engage.owner_name(session)
+        if not owner:
+            # Without the owner's name their own posts and comments cannot be told apart: do nothing.
+            raise linkedin_engage.EngageError("could not read the owner's name")
+        for post in store.posts_to_measure(OWN_POST_DAYS):
+            if not post.get("linkedin_url"):
                 continue
-            decision = content.decide_reply(api_key, style, post["text"], item["author"], item["text"])
-            text = decision["text"]
-            if decision["action"] != "reply" or not content.check_engage_text(api_key, item["text"], text):
-                if not dry_run:
-                    engaged.record(item["urn"], "skip", item["author"])
-                done.append({"kind": "skip", "author": item["author"]})
+            _, found = linkedin_engage.read_comments(session, post["linkedin_url"])
+            for item in found:
+                if item["reply"] or not item["author"] or item["author"] == owner or engaged.seen(item["urn"]):
+                    continue
+                comments.append(dict(item, post_url=post["linkedin_url"], post_text=post["text"]))
+        for item in linkedin_engage.feed_items(session, FEED_ITEMS):
+            if item["promoted"] or item["liked"] or item["author"] == owner:
                 continue
             try:
-                ok = linkedin_engage.reply(session, item["urn"], text, dry_run=dry_run)
+                link = linkedin_engage.post_link(session, item["author"], linkedin_engage.head_of(item["text"]))
+                url, key = linkedin_engage.open_post(session, link)
             except linkedin_engage.EngageError as error:
-                log(f"reply to {item['author']} failed: {error}")
-                recorder.capture(session, "reply-failed")
-                continue
-            done.append({"kind": "reply", "author": item["author"], "text": text, "sent": ok and not dry_run})
-            if ok and not dry_run:
-                engaged.record(item["urn"], "reply", item["author"], text)
-                left -= 1
-                pause(pauses)
-            elif not ok:
-                recorder.capture(session, "reply-unconfirmed")
-    return done
-
-
-def engage_feed(session, engaged: EngagementLog, api_key: str, style: str, owner: str,
-                dry_run: bool, recorder: Recorder, pauses: bool) -> list[dict]:
-    done = []
-    comments_left = MAX_COMMENTS_PER_DAY - engaged.count_today("comment")
-    likes_left = MAX_LIKES_PER_DAY - engaged.count_today("like")
-    for item in linkedin_engage.feed_items(session, FEED_ITEMS):
-        if comments_left <= 0 and likes_left <= 0:
-            break
-        if item["promoted"] or item["liked"] or item["author"] == owner or engaged.seen(item["key"]):
-            continue
-        decision = content.decide_post(api_key, style, item["author"], item["text"])
-        head = linkedin_engage.head_of(item["text"])
-        action, text = decision["action"], decision["text"]
-        if action == "comment" and (comments_left <= 0 or not item["commentable"]
-                                    or not content.check_engage_text(api_key, item["text"], text)):
-            action = "like"  # nothing worth saying, or no comments left today: a like says enough
-        if action == "like" and likes_left <= 0:
-            action = "skip"
-        try:
-            if action == "comment":
-                try:
-                    ok = linkedin_engage.comment(session, item["author"], head, text, dry_run=dry_run)
-                    if not ok:
-                        recorder.capture(session, "comment-unconfirmed")
-                except linkedin_engage.EngageError:
-                    # Saved while still on the post page, before going back to the feed.
-                    recorder.capture(session, "comment-failed")
-                    linkedin_engage.back_to_feed(session)
-                    raise
-                linkedin_engage.back_to_feed(session)
-                if ok and not dry_run:
-                    comments_left -= 1
-            elif action == "like":
-                ok = linkedin_engage.like(session, item["author"], head, dry_run=dry_run)
-                if ok and not dry_run:
-                    likes_left -= 1
+                log(f"skipped a post by {item['author']}: {error}")
             else:
-                ok = True
-        except linkedin_engage.EngageError as error:
-            log(f"{action} on {item['author']} failed: {error}")
-            if action != "comment":
-                recorder.capture(session, f"{action}-failed")
+                if not engaged.seen(key):
+                    posts.append(dict(item, url=url, key=key))
+            linkedin_engage.back_to_feed(session)
+    return owner, comments, posts
+
+
+def plan(comments: list[dict], posts: list[dict], engaged: EngagementLog, api_key: str, style: str) -> list[dict]:
+    """Phase 2, no lock: what to do with each comment and post, within today's limits."""
+    left = {"reply": MAX_REPLIES_PER_DAY - engaged.count_today("reply"),
+            "comment": MAX_COMMENTS_PER_DAY - engaged.count_today("comment"),
+            "like": MAX_LIKES_PER_DAY - engaged.count_today("like")}
+    steps = []
+    for item in comments:
+        if left["reply"] <= 0:
+            break
+        decision = content.decide_reply(api_key, style, item["post_text"], item["author"], item["text"])
+        if decision["action"] == "reply" and content.check_engage_text(api_key, item["text"], decision["text"]):
+            steps.append({"kind": "reply", "target": item["urn"], "author": item["author"], "url": item["post_url"],
+                          "text": decision["text"]})
+            left["reply"] -= 1
+        else:
+            steps.append({"kind": "skip", "target": item["urn"], "author": item["author"]})
+    for item in posts:
+        if left["comment"] <= 0 and left["like"] <= 0:
+            break
+        decision = content.decide_post(api_key, style, item["author"], item["text"])
+        action, text = decision["action"], decision["text"]
+        if action == "comment" and (left["comment"] <= 0 or not content.check_engage_text(api_key, item["text"], text)):
+            action = "like"  # nothing worth saying, or no comments left today: a like says enough
+        if action == "like" and left["like"] <= 0:
+            action = "skip"
+        if action in left:
+            left[action] -= 1
+        steps.append({"kind": action, "target": item["key"], "author": item["author"], "url": item["url"],
+                      "text": text if action == "comment" else ""})
+    return steps
+
+
+def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: bool) -> list[dict]:
+    """Phase 3: each action under its own short lock on the post's page; pauses outside the lock."""
+    recorder = Recorder("engage", diagnostics_dir)
+    done = []
+    for step in steps:
+        if step["kind"] == "skip":
+            if not dry_run:
+                engaged.record(step["target"], "skip", step["author"])
+            done.append({"kind": "skip", "author": step["author"]})
             continue
-        done.append({"kind": action, "author": item["author"], "text": text if action == "comment" else "",
-                     "sent": ok and not dry_run and action != "skip"})
-        if not dry_run and ok:
-            engaged.record(item["key"], action, item["author"], text if action == "comment" else "")
-            if action != "skip":
-                pause(pauses)
-        elif not ok and action != "comment":
-            recorder.capture(session, f"{action}-unconfirmed")
+        try:
+            with Browser() as session:
+                try:
+                    if step["kind"] == "reply":
+                        linkedin_engage.read_comments(session, step["url"])
+                        ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run)
+                    elif step["kind"] == "comment":
+                        linkedin_engage.open_post(session, step["url"])
+                        ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run)
+                    else:
+                        linkedin_engage.open_post(session, step["url"])
+                        ok = linkedin_engage.like_here(session, dry_run=dry_run)
+                except linkedin_engage.EngageError:
+                    recorder.capture(session, f"{step['kind']}-failed")
+                    raise
+                if not ok:
+                    recorder.capture(session, f"{step['kind']}-unconfirmed")
+        except linkedin_engage.EngageError as error:
+            log(f"{step['kind']} for {step['author']} failed: {error}")
+            continue
+        done.append({"kind": step["kind"], "author": step["author"], "text": step.get("text", ""),
+                     "sent": ok and not dry_run})
+        if dry_run:
+            continue
+        if ok:
+            engaged.record(step["target"], step["kind"], step["author"], step.get("text", ""))
+        elif step["kind"] in ("reply", "comment"):
+            # The text may have gone out although the page did not show it: never send it twice.
+            engaged.record(step["target"], step["kind"], step["author"], step["text"])
+            engaged.record(step["target"] + "#" + UNCONFIRMED, UNCONFIRMED, step["author"], step["text"])
+        pause(True)
     return done
 
 
 def run(args, *, store: Store, api_key: str, style: str, diagnostics_dir) -> dict:
     engaged = EngagementLog(store)
-    recorder = Recorder("engage", diagnostics_dir)
-    pauses = not args.dry_run
-    with browser_lock(timeout=ENGAGE_LOCK_WAIT_SECONDS):
-        tidy_tabs.main([])
-        session = cdp.attach()
-        try:
-            replies = answer_comments(session, store, engaged, api_key, style, args.dry_run, recorder, pauses)
-            owner = ""
-            own = [post for post in store.posts_to_measure(OWN_POST_DAYS) if post.get("linkedin_url")]
-            if own:
-                owner, _ = linkedin_engage.read_comments(session, own[0]["linkedin_url"])
-            feed = engage_feed(session, engaged, api_key, style, owner, args.dry_run, recorder, pauses)
-        finally:
-            session.close()
-    result = {"status": "dry_run" if args.dry_run else "ok", "replies": replies, "feed": feed}
+    owner, comments, posts = look(store, engaged)
+    steps = plan(comments, posts, engaged, api_key, style)
+    done = act(steps, engaged, diagnostics_dir, args.dry_run)
+    result = {"status": "dry_run" if args.dry_run else "ok", "owner": owner, "done": done}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return result
