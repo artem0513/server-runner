@@ -349,6 +349,13 @@ class PostIdTest(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(linkedin_engage.POST_ID.search(url).group(1), expected)
 
+    def test_an_address_without_an_id_keys_on_the_bare_address(self):
+        base = "https://www.linkedin.com/pulse/example-article-person"
+        keys = {linkedin_engage.post_key_from_address(base + suffix)
+                for suffix in ("", "/", "?utm_source=share", "?trk=x&rcm=y#comments", "/?utm_medium=member_desktop")}
+        self.assertEqual(len(keys), 1)
+        self.assertNotEqual(linkedin_engage.post_key_from_address(base + "-other"), keys.pop())
+
     def test_tracking_parameters_do_not_change_the_key(self):
         base = "https://www.linkedin.com/posts/example-person_devops-share-7530910930289790976-GDbD/"
         keys = {linkedin_engage.POST_ID.search(base + suffix).group(1)

@@ -242,13 +242,20 @@ def post_link(session: cdp.Session, author: str, text_head: str) -> str:
     return str(links[-1])
 
 
+def post_key_from_address(url: str) -> str:
+    """Key of a post whose address has no id: its address without query, fragment or trailing slash,
+    so tracking parameters that change from day to day give the same key."""
+    bare = url.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower()
+    return "post:" + hashlib.sha1(bare.encode("utf-8")).hexdigest()[:16]
+
+
 def open_post(session: cdp.Session, link: str) -> tuple[str, str]:
     """Open a post by any of its links; return its address and a stable key from its activity id."""
     session.navigate(link)
     time.sleep(PAGE_SETTLE_SECONDS)
     url = str(session.evaluate("location.href") or link)
     match = POST_ID.search(url)
-    key = f"post:{match.group(1)}" if match else "post:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+    key = f"post:{match.group(1)}" if match else post_key_from_address(url)
     return url, key
 
 
