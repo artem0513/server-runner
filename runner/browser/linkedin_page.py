@@ -76,7 +76,8 @@ POST_AUTHOR_PREFIX = "Open control menu for post by "
 POST_UNLIKED = 'button[aria-label="Reaction button state: no reaction"]'
 COMMENT_LABEL = "Comment"
 REPLY_LABEL = "Reply"
-COMMENT_EDITOR = '[contenteditable="true"][aria-label="Text editor for creating comment"]'
+# Until clicked, the editor on a post page is a placeholder with this label and no contenteditable.
+COMMENT_EDITOR = '[aria-label="Text editor for creating comment"]'
 # The send button appears next to the editor once it holds text; it has a text, no aria-label.
 COMMENT_SUBMIT_TEXTS = ("Comment", "Reply")
 # Each comment (and each reply) carries its comment URN in its id.

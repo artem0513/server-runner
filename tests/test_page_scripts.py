@@ -253,9 +253,14 @@ for (const item of document.querySelectorAll('[role="listitem"]')) {
 ENGAGE_TARGET = """<!doctype html><html><head><meta charset="utf-8"></head><body>
 <button aria-label="Open control menu for post by Dana Reed">...</button>
 <p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
-<div id="editor-host"></div>
+<div id="editor-host"><div id="placeholder" role="textbox" aria-label="Text editor for creating comment"
+  style="min-height:30px;border:1px solid #999">Add a comment...</div></div>
 <script>""" + EDITOR_JS + """
-openEditor(document.getElementById('editor-host'), 'Comment', (text) => document.body.appendChild(commentNode('Owner Name', text)));
+// Like a LinkedIn post page: an inactive placeholder that becomes the editor when clicked.
+document.getElementById('placeholder').onclick = (event) => {
+  event.target.remove();
+  openEditor(document.getElementById('editor-host'), 'Comment', (text) => document.body.appendChild(commentNode('Owner Name', text)));
+};
 </script></body></html>"""
 
 ENGAGE_POST = """<!doctype html><html><head><meta charset="utf-8"></head><body>

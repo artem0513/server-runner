@@ -52,18 +52,23 @@ const itemAuthor = (item) => {
 const findItem = (author, head) => Array.from(document.querySelectorAll(C.FEED_ITEM))
   .find(item => itemAuthor(item) === author && short(item.innerText, 4000).includes(head));
 const focusEditorNear = (anchor) => {
-  // LinkedIn usually focuses the new editor itself; if not, take the visible one closest below the anchor.
+  // true when an editor has the focus; otherwise the point of the visible editor (or its inactive
+  // placeholder) closest below the anchor, to be clicked like a person would; null when there is none.
   const active = document.activeElement;
   if (active && active.isContentEditable) return true;
-  if (!anchor) return false;
+  if (!anchor) return null;
   const top = anchor.getBoundingClientRect().top;
   const editors = Array.from(document.querySelectorAll(C.COMMENT_EDITOR))
     .map(editor => ({editor: editor, box: editor.getBoundingClientRect()}))
     .filter(entry => entry.box.width && entry.box.height && entry.box.top >= top - 5)
     .sort((a, b) => a.box.top - b.box.top);
-  if (!editors.length) return false;
-  editors[0].editor.focus();
-  return document.activeElement === editors[0].editor;
+  if (!editors.length) return null;
+  const editor = editors[0].editor;
+  if (editor.isContentEditable) {
+    editor.focus();
+    if (document.activeElement === editor) return true;
+  }
+  return center(editor);
 };
 const submitNear = (editor) => {
   let box = editor;
@@ -147,7 +152,12 @@ def feed_items(session: cdp.Session, limit: int) -> list[dict]:
 def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: bool) -> bool:
     """Type into the comment editor near the anchor and press its send button; with dry_run, clear instead."""
     focused = session.evaluate(_js(f"return focusEditorNear({anchor_js});"))
-    if not focused:
+    if isinstance(focused, dict):
+        # An inactive placeholder: a click turns it into the editor.
+        session.click_xy(focused["x"], focused["y"])
+        time.sleep(1.5)
+        focused = session.evaluate(_js(f"return focusEditorNear({anchor_js});")) is True
+    if focused is not True:
         raise EngageError("no comment editor took the focus")
     session.insert_text(text)
     time.sleep(1.5)
