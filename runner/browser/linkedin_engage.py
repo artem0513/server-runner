@@ -239,7 +239,15 @@ def comment(session: cdp.Session, author: str, text_head: str, text: str, *, dry
     link = post_link(session, author, text_head)
     session.navigate(link)
     time.sleep(PAGE_SETTLE_SECONDS)
-    return _type_and_send(session, "document.body", text, dry_run)
+    try:
+        return _type_and_send(session, "document.body", text, dry_run)
+    finally:
+        # Back to the feed, scrolled as before, so the job can find its next posts there.
+        session.navigate(page.FEED_URL)
+        time.sleep(PAGE_SETTLE_SECONDS)
+        for _ in range(FEED_SCROLLS):
+            session.evaluate("window.scrollBy(0, 1400)")
+            time.sleep(2.0)
 
 
 def like(session: cdp.Session, author: str, text_head: str, *, dry_run: bool = False) -> bool:
