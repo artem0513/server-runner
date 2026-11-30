@@ -175,6 +175,14 @@ class EngageJobTest(unittest.TestCase):
         self.assertEqual([kind for kind, _ in looked], ["link", "link", "link", "open", "open", "open"])
         self.assertNotIn(("back",), self.events)
 
+    def test_two_feed_items_leading_to_one_post_are_acted_on_once(self):
+        self.comments = []
+        self.items = [feed_item(1), feed_item(1, author="Reposter")]
+        with patch.object(engage.linkedin_engage, "open_post",
+                          lambda session, link: ("https://example.invalid/posts/same", "post:same")):
+            self.run_job()
+        self.assertEqual(self.actions(), [("comment", False)])
+
     def test_without_the_owners_name_nothing_is_done(self):
         self.owner = ""
         with self.assertRaises(linkedin_engage.EngageError):

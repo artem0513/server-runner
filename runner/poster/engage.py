@@ -93,7 +93,8 @@ def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[di
             except linkedin_engage.EngageError as error:
                 log(f"skipped a post by {item['author']}: {error}")
                 continue
-            if not engaged.seen(key):
+            # Two feed items (a repost and its original) can lead to one post: act on it once.
+            if not engaged.seen(key) and key not in {post["key"] for post in posts}:
                 posts.append(dict(item, url=url, key=key))
     return owner, comments, posts
 
