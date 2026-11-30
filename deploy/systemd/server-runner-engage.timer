@@ -1,0 +1,12 @@
+[Unit]
+Description=Engage on LinkedIn once a day at a random time between 13:00 and 20:00 Kyiv
+
+[Timer]
+OnCalendar=*-*-* 13:00:00 Europe/Kyiv
+RandomizedDelaySec=7h
+Persistent=true
+AccuracySec=1min
+Unit=server-runner-engage.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,229 @@
+"""Read comments and feed posts, reply, comment and like in the logged-in LinkedIn session.
+
+Every selector and label comes from linkedin_page. Clicks go through real mouse events at the
+element's position. A reply or comment counts only once its text shows up on the page; with
+dry_run the text is typed, the send button is found, and the draft is cleared without sending.
+"""
+
+import hashlib
+import json
+import re
+import time
+
+from runner.browser import cdp
+from runner.browser import linkedin_page as page
+
+PAGE_SETTLE_SECONDS = 6.0
+FEED_SCROLLS = 4
+# How long a sent reply or comment may take to appear on the page.
+CONFIRM_SECONDS = 20.0
+TEXT_HEAD = 80
+
+_COMMON = """
+const short = (s, n) => (s || '').replace(/\\s+/g, ' ').trim().slice(0, n);
+const center = (el) => {
+  if (!el) return null;
+  el.scrollIntoView({block: 'center', inline: 'center'});
+  const box = el.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+};
+const C = %s;
+const ownComment = (node) => {
+  // A comment node without the nested replies, so its author and text are its own.
+  const copy = node.cloneNode(true);
+  copy.querySelectorAll(C.COMMENT_NODE).forEach(inner => inner.remove());
+  return copy;
+};
+const authorOf = (node) => {
+  const own = ownComment(node);
+  const button = Array.from(own.querySelectorAll('button')).find(b => {
+    const label = b.getAttribute('aria-label') || '';
+    return label.startsWith(C.COMMENT_AUTHOR_PREFIX) && label.endsWith(C.COMMENT_AUTHOR_SUFFIX);
+  });
+  if (!button) return '';
+  const label = button.getAttribute('aria-label');
+  return label.slice(C.COMMENT_AUTHOR_PREFIX.length, label.length - C.COMMENT_AUTHOR_SUFFIX.length);
+};
+const itemAuthor = (item) => {
+  const menu = Array.from(item.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') || '').startsWith(C.POST_AUTHOR_PREFIX));
+  return menu ? menu.getAttribute('aria-label').slice(C.POST_AUTHOR_PREFIX.length) : '';
+};
+const findItem = (author, head) => Array.from(document.querySelectorAll(C.FEED_ITEM))
+  .find(item => itemAuthor(item) === author && short(item.innerText, 4000).includes(head));
+const focusEditorNear = (anchor) => {
+  // LinkedIn usually focuses the new editor itself; if not, take the visible one closest below the anchor.
+  const active = document.activeElement;
+  if (active && active.isContentEditable) return true;
+  if (!anchor) return false;
+  const top = anchor.getBoundingClientRect().top;
+  const editors = Array.from(document.querySelectorAll(C.COMMENT_EDITOR))
+    .map(editor => ({editor: editor, box: editor.getBoundingClientRect()}))
+    .filter(entry => entry.box.width && entry.box.height && entry.box.top >= top - 5)
+    .sort((a, b) => a.box.top - b.box.top);
+  if (!editors.length) return false;
+  editors[0].editor.focus();
+  return document.activeElement === editors[0].editor;
+};
+const submitNear = (editor) => {
+  let box = editor;
+  for (let hops = 0; box && hops < 8; hops++) {
+    const button = Array.from(box.querySelectorAll('button'))
+      .find(b => C.COMMENT_SUBMIT_TEXTS.includes((b.innerText || '').trim()) && !b.disabled);
+    if (button) return button;
+    box = box.parentElement;
+  }
+  return null;
+};
+"""
+
+CONSTANTS = json.dumps({name: getattr(page, name) for name in (
+    "FEED_ITEM", "POST_AUTHOR_PREFIX", "POST_UNLIKED", "COMMENT_LABEL", "REPLY_LABEL", "COMMENT_EDITOR",
+    "COMMENT_SUBMIT_TEXTS", "COMMENT_NODE", "COMMENT_ID_PREFIX", "COMMENT_AUTHOR_PREFIX", "COMMENT_AUTHOR_SUFFIX",
+    "PROMOTED_TEXT")})
+
+
+class EngageError(RuntimeError):
+    pass
+
+
+def _js(body: str) -> str:
+    return "(() => {" + (_COMMON % CONSTANTS) + body + "})()"
+
+
+def head_of(text: str) -> str:
+    """The start of a post's visible text, used to find the same post again on the page."""
+    return re.sub(r"\s+", " ", text or "").strip()[:TEXT_HEAD]
+
+
+def fingerprint(author: str, text: str) -> str:
+    """A stable key for a feed post: LinkedIn's feed markup carries no post id."""
+    digest = hashlib.sha1(f"{author}|{head_of(text)}".encode("utf-8")).hexdigest()[:16]
+    return f"post:{digest}"
+
+
+def read_comments(session: cdp.Session, post_url: str) -> tuple[str, list[dict]]:
+    """The post's author (the owner on their own post) and its top-level comments."""
+    session.navigate(post_url)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    session.evaluate("window.scrollBy(0, 1200)")
+    time.sleep(2.0)
+    data = session.evaluate(_js("""
+      const owner = (() => {
+        const menu = Array.from(document.querySelectorAll('button'))
+          .find(b => (b.getAttribute('aria-label') || '').startsWith(C.POST_AUTHOR_PREFIX));
+        return menu ? menu.getAttribute('aria-label').slice(C.POST_AUTHOR_PREFIX.length) : '';
+      })();
+      const comments = Array.from(document.querySelectorAll(C.COMMENT_NODE)).map(node => ({
+        urn: node.id.slice(C.COMMENT_ID_PREFIX.length),
+        author: authorOf(node),
+        text: short(ownComment(node).textContent, 800),
+        reply: !!node.parentElement && !!node.parentElement.closest(C.COMMENT_NODE),
+      }));
+      return {owner: owner, comments: comments};
+    """)) or {}
+    return str(data.get("owner") or ""), list(data.get("comments") or [])
+
+
+def feed_items(session: cdp.Session, limit: int) -> list[dict]:
+    """Posts in the feed with their author, text and whether the account already reacted."""
+    session.navigate(page.FEED_URL)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    for _ in range(FEED_SCROLLS):
+        session.evaluate("window.scrollBy(0, 1400)")
+        time.sleep(2.0)
+    items = session.evaluate(_js("""
+      return Array.from(document.querySelectorAll(C.FEED_ITEM)).map(item => ({
+        author: itemAuthor(item),
+        text: short(item.innerText, 1500),
+        promoted: (item.innerText || '').includes(C.PROMOTED_TEXT),
+        liked: !item.querySelector(C.POST_UNLIKED),
+        commentable: !!Array.from(item.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === C.COMMENT_LABEL),
+      })).filter(item => item.author);
+    """)) or []
+    return [dict(item, key=fingerprint(item["author"], item["text"])) for item in items[:limit]]
+
+
+def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: bool) -> bool:
+    """Type into the comment editor near the anchor and press its send button; with dry_run, clear instead."""
+    focused = session.evaluate(_js(f"return focusEditorNear({anchor_js});"))
+    if not focused:
+        raise EngageError("no comment editor took the focus")
+    session.insert_text(text)
+    time.sleep(1.5)
+    button = session.evaluate(_js("return center(submitNear(document.activeElement));"))
+    if not button:
+        raise EngageError("the send button did not appear next to the editor")
+    if dry_run:
+        session.evaluate("(() => { document.execCommand('selectAll'); document.execCommand('delete'); })()")
+        return True
+    session.click_xy(button["x"], button["y"])
+    probe = json.dumps(head_of(text)[:60])
+    deadline = time.monotonic() + CONFIRM_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        # The reply editor can sit inside the comment node: text still in an editor does not count.
+        shown = session.evaluate(_js(f"""
+          return Array.from(document.querySelectorAll(C.COMMENT_NODE)).some(node => {{
+            const copy = node.cloneNode(true);
+            copy.querySelectorAll('[contenteditable="true"]').forEach(editor => editor.remove());
+            return short(copy.textContent, 4000).includes({probe});
+          }});
+        """))
+        if shown:
+            return True
+    return False
+
+
+def reply(session: cdp.Session, comment_urn: str, text: str, *, dry_run: bool = False) -> bool:
+    """Reply to one comment on the open post page; True once the reply shows up (or, dry, is ready)."""
+    target = session.evaluate(_js(f"""
+      const node = document.getElementById(C.COMMENT_ID_PREFIX + {json.dumps(comment_urn)});
+      if (!node) return null;
+      const button = Array.from(node.querySelectorAll('button'))
+        .find(b => b.getAttribute('aria-label') === C.REPLY_LABEL && b.closest(C.COMMENT_NODE) === node);
+      return center(button);
+    """))
+    if not target:
+        raise EngageError(f"no Reply button for {comment_urn}")
+    session.click_xy(target["x"], target["y"])
+    time.sleep(2.0)
+    anchor = f"document.getElementById(C.COMMENT_ID_PREFIX + {json.dumps(comment_urn)})"
+    return _type_and_send(session, anchor, text, dry_run)
+
+
+def comment(session: cdp.Session, author: str, text_head: str, text: str, *, dry_run: bool = False) -> bool:
+    """Comment on the feed post by `author` whose text starts with `text_head`."""
+    target = session.evaluate(_js(f"""
+      const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
+      if (!item) return null;
+      return center(Array.from(item.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === C.COMMENT_LABEL));
+    """))
+    if not target:
+        raise EngageError(f"post by {author} is no longer in the feed")
+    session.click_xy(target["x"], target["y"])
+    time.sleep(2.5)
+    anchor = f"findItem({json.dumps(author)}, {json.dumps(text_head)})"
+    return _type_and_send(session, anchor, text, dry_run)
+
+
+def like(session: cdp.Session, author: str, text_head: str, *, dry_run: bool = False) -> bool:
+    """Like the feed post by `author`; True once its like button no longer shows 'no reaction'."""
+    target = session.evaluate(_js(f"""
+      const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
+      if (!item) return null;
+      return center(item.querySelector(C.POST_UNLIKED));
+    """))
+    if not target:
+        raise EngageError(f"post by {author} has no unliked like button")
+    if dry_run:
+        return True
+    session.click_xy(target["x"], target["y"])
+    for _ in range(8):
+        time.sleep(1.0)
+        if session.evaluate(_js(f"""
+          const item = findItem({json.dumps(author)}, {json.dumps(text_head)});
+          return !!item && !item.querySelector(C.POST_UNLIKED);
+        """)):
+            return True
+    return False

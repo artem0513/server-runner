@@ -266,6 +266,13 @@ def insights(args) -> None:
     print(json.dumps({"status": "ok", "insight": note}, ensure_ascii=False, indent=2))
 
 
+def engage(args) -> None:
+    from runner.poster import engage as engage_job
+
+    engage_job.run(args, store=Store(DB_FILE), api_key=content.read_api_key(key_file()), style=load_style(),
+                   diagnostics_dir=DIAGNOSTICS_DIR)
+
+
 def status(args) -> None:
     store = Store(DB_FILE)
     rows = []
@@ -307,6 +314,9 @@ def main(argv=None) -> None:
     met.set_defaults(func=metrics)
     ins = commands.add_parser("insights", help="Rebuild the learned pattern note")
     ins.set_defaults(func=insights)
+    eng = commands.add_parser("engage", help="Reply to comments on own posts, like or comment on feed posts")
+    eng.add_argument("--dry-run", action="store_true", help="go up to the send button, send and record nothing")
+    eng.set_defaults(func=engage)
     sta = commands.add_parser("status", help="Show the latest posts")
     sta.set_defaults(func=status)
     args = parser.parse_args(argv)

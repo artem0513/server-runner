@@ -24,7 +24,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from runner.browser import cdp, linkedin_page, linkedin_ui  # noqa: E402
+from runner.browser import cdp, linkedin_engage, linkedin_page, linkedin_ui  # noqa: E402
 from runner.scout import scout_linkedin  # noqa: E402
 
 CHROME_CANDIDATES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
@@ -189,6 +189,77 @@ pic.onerror = () => { window.__image = 'blocked'; };
 </script></body></html>"""
 
 
+EDITOR_JS = """
+window.__sent = [];
+const stuck = location.search.includes('stuck');
+function openEditor(host, submitText, onSend) {
+  const box = document.createElement('div');
+  const editor = document.createElement('div');
+  editor.setAttribute('contenteditable', 'true');
+  editor.setAttribute('role', 'textbox');
+  editor.setAttribute('aria-label', 'Text editor for creating comment');
+  editor.style.minHeight = '30px';
+  const tools = document.createElement('div');
+  tools.innerHTML = '<button aria-label="Show Emoji Picker">:)</button>';
+  box.append(editor, tools);
+  host.appendChild(box);
+  editor.addEventListener('input', () => {
+    if (!tools.querySelector('.send') && editor.innerText.trim()) {
+      const send = document.createElement('button');
+      send.className = 'send';
+      send.innerText = submitText;
+      send.onclick = () => { if (stuck) return; window.__sent.push(editor.innerText.trim()); onSend(editor.innerText.trim()); editor.innerText = ''; };
+      tools.appendChild(send);
+    }
+  });
+  if (!location.search.includes('nofocus')) editor.focus();
+}
+let nextId = 100;
+function commentNode(author, text) {
+  const node = document.createElement('div');
+  node.id = 'replaceableComment_urn:li:comment:(activity:5,' + (nextId++) + ')';
+  node.innerHTML = '<button aria-label="View more options for ' + author + '\u2019s comment."></button><p></p>';
+  node.querySelector('p').innerText = text;
+  return node;
+}
+"""
+
+ENGAGE_FEED = """<!doctype html><html><head><meta charset="utf-8"></head><body><div role="list">
+<div role="listitem" id="dana"><button aria-label="Open control menu for post by Dana Reed">...</button>
+  <p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
+  <button aria-label="Reaction button state: no reaction">12</button>
+  <button aria-label="Comment">3</button></div>
+<div role="listitem" id="ad"><span>Promoted</span><button aria-label="Open control menu for post by Ad Corp">...</button>
+  <p>Buy our cloud now and save a lot of money on every deployment.</p>
+  <button aria-label="Reaction button state: no reaction">1</button><button aria-label="Comment">0</button></div>
+</div>
+<script>""" + EDITOR_JS + """
+for (const item of document.querySelectorAll('[role="listitem"]')) {
+  item.querySelector('button[aria-label^="Reaction"]').onclick = (event) => event.target.setAttribute('aria-label', 'Reaction button state: Like');
+  item.querySelector('button[aria-label="Comment"]').onclick = () => openEditor(item, 'Comment', (text) => item.appendChild(commentNode('Owner Name', text)));
+}
+</script></body></html>"""
+
+ENGAGE_POST = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<button aria-label="Open control menu for post by Owner Name">...</button><p>My post about retry budgets.</p>
+<div id="replaceableComment_urn:li:comment:(activity:5,1)">
+  <button aria-label="View more options for Dana Reed’s comment."></button><p>How do you size the budget per dependency?</p>
+  <button aria-label="Reply">Reply</button>
+  <div id="replaceableComment_urn:li:comment:(activity:5,2)">
+    <button aria-label="View more options for Owner Name’s comment."></button><p>Nested answer by the owner</p>
+    <button aria-label="Reply">Reply</button></div>
+</div>
+<div id="replaceableComment_urn:li:comment:(activity:5,3)">
+  <button aria-label="View more options for Owner Name’s comment."></button><p>A comment by the owner</p>
+  <button aria-label="Reply">Reply</button></div>
+<script>""" + EDITOR_JS + """
+for (const node of document.querySelectorAll('[id^="replaceableComment_"]')) {
+  const reply = Array.from(node.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Reply' && b.closest('[id^="replaceableComment_"]') === node);
+  reply.onclick = () => openEditor(node, 'Reply', (text) => node.appendChild(commentNode('Owner Name', text)));
+}
+</script></body></html>"""
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -208,7 +279,8 @@ class PageScriptTest(unittest.TestCase):
         cls.pages = Path(tempfile.mkdtemp(prefix="server-runner-pages-"))
         cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
         for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
-                           ("search.html", SEARCH), ("invite.html", INVITE),
+                           ("search.html", SEARCH), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
+                           ("engage-post.html", ENGAGE_POST),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
             (cls.pages / name).write_text(text, encoding="utf-8")
@@ -249,7 +321,7 @@ class PageScriptTest(unittest.TestCase):
         self.addCleanup(self.session.close)
         self.session.call("Page.enable")
         self.session.call("Runtime.enable")
-        for target in (linkedin_ui, scout_linkedin):
+        for target in (linkedin_ui, scout_linkedin, linkedin_engage):
             patcher = patch.object(target, "time", fast_time())
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -319,6 +391,64 @@ class PageScriptTest(unittest.TestCase):
         session.close()
         # A later session on the same tab, like the poster's, loads images again.
         self.assertEqual(self.image_state(self.session), "loaded")
+
+    # --- engagement ---------------------------------------------------------------------------
+    ANSWER = "You mention the dedupe key: where do you keep it so it survives a restart, Redis or the database?"
+
+    def test_feed_items_carry_author_text_ads_and_reaction_state(self):
+        self.use(FEED_URL=self.url("engage-feed.html"))
+        items = linkedin_engage.feed_items(self.session, 10)
+        self.assertEqual([(item["author"], item["promoted"], item["liked"], item["commentable"]) for item in items],
+                         [("Dana Reed", False, False, True), ("Ad Corp", True, False, True)])
+        self.assertTrue(items[0]["key"].startswith("post:"))
+        self.assertEqual(items[0]["key"], linkedin_engage.fingerprint("Dana Reed", items[0]["text"]))
+
+    def test_a_like_is_confirmed_by_the_changed_reaction_button(self):
+        self.use(FEED_URL=self.url("engage-feed.html"))
+        item = linkedin_engage.feed_items(self.session, 10)[0]
+        head = linkedin_engage.head_of(item["text"])
+        self.assertTrue(linkedin_engage.like(self.session, "Dana Reed", head))
+        self.assertEqual(linkedin_engage.feed_items(self.session, 10)[0]["liked"], False)  # reloaded page: fresh state
+
+    def test_a_comment_is_typed_sent_and_confirmed_on_the_page(self):
+        self.use(FEED_URL=self.url("engage-feed.html"))
+        item = linkedin_engage.feed_items(self.session, 10)[0]
+        head = linkedin_engage.head_of(item["text"])
+        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
+        self.assertEqual(self.session.evaluate("window.__sent"), [self.ANSWER])
+
+    def test_an_editor_that_does_not_take_the_focus_is_found_next_to_the_post(self):
+        self.use(FEED_URL=self.url("engage-feed.html", "?nofocus"))
+        item = linkedin_engage.feed_items(self.session, 10)[0]
+        head = linkedin_engage.head_of(item["text"])
+        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER))
+        self.assertEqual(self.session.evaluate("window.__sent"), [self.ANSWER])
+
+    def test_a_dry_run_comment_stops_at_the_send_button_and_clears_the_draft(self):
+        self.use(FEED_URL=self.url("engage-feed.html"))
+        item = linkedin_engage.feed_items(self.session, 10)[0]
+        head = linkedin_engage.head_of(item["text"])
+        self.assertTrue(linkedin_engage.comment(self.session, "Dana Reed", head, self.ANSWER, dry_run=True))
+        self.assertEqual(self.session.evaluate("window.__sent"), [])
+        self.assertEqual(self.session.evaluate("document.activeElement.innerText.trim()"), "")
+
+    def test_comments_are_read_with_their_urn_author_own_text_and_thread_level(self):
+        owner, comments = linkedin_engage.read_comments(self.session, self.url("engage-post.html"))
+        self.assertEqual(owner, "Owner Name")
+        self.assertEqual([(c["urn"], c["author"], c["reply"]) for c in comments],
+                         [("urn:li:comment:(activity:5,1)", "Dana Reed", False),
+                          ("urn:li:comment:(activity:5,2)", "Owner Name", True),
+                          ("urn:li:comment:(activity:5,3)", "Owner Name", False)])
+        self.assertIn("per dependency", comments[0]["text"])
+        self.assertNotIn("Nested answer", comments[0]["text"])
+
+    def test_a_reply_goes_under_its_comment_and_an_unsent_one_is_not_confirmed(self):
+        linkedin_engage.read_comments(self.session, self.url("engage-post.html"))
+        self.assertTrue(linkedin_engage.reply(self.session, "urn:li:comment:(activity:5,1)", self.ANSWER))
+        self.assertEqual(self.session.evaluate("window.__sent"), [self.ANSWER])
+        linkedin_engage.read_comments(self.session, self.url("engage-post.html", "?stuck"))
+        with patch.object(linkedin_engage, "CONFIRM_SECONDS", 2):
+            self.assertFalse(linkedin_engage.reply(self.session, "urn:li:comment:(activity:5,1)", self.ANSWER))
 
     # --- invitations --------------------------------------------------------------------------
     def test_search_cards_are_read_from_invite_links(self):

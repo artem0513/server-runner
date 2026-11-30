@@ -36,7 +36,8 @@ WEBSOCKIFY_URL=https://files.pythonhosted.org/packages/19/e8/6476cd85a71f7cfb04c
 WEBSOCKIFY_SHA256=ac497a8dafc7f51d28ca989f01cdf5f8add663a497d425a56b159dcb8d6a314c
 PACKAGES=(python3 python3-requests python3-pil xvfb openbox x11vnc novnc xauth dbus-user-session dbus-x11
           fonts-dejavu-core fonts-liberation curl ca-certificates util-linux)
-TIMERS=(server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer)
+TIMERS=(server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
+        server-runner-engage.timer)
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'SETUP FAIL: %s\n' "$*" >&2; exit 1; }

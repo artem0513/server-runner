@@ -329,6 +329,107 @@ def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]
     return kind in IMAGE_KINDS and score >= MIN_IMAGE_SCORE, what
 
 
+ENGAGE_RULES = """\
+You act for the account owner on LinkedIn, in their voice (the style notes below). You either
+write a short comment or reply, choose to only like, or skip.
+
+Write only when you can add something specific: a question or remark about one concrete detail
+the author wrote, or a short experience in general terms. Never generic praise or agreement
+("Great post", "I agree", "So true", "Interesting", "Useful", "Thanks for sharing"): when there is
+nothing specific to say, choose like (for posts) or skip (for comments).
+English only, 1-2 sentences, at most 280 characters, no links, no hashtags, no emoji, no
+mention of yourself being a bot or of tools, no self-promotion, no job requests.
+Skip job ads, sales pitches, politics, personal tragedies and anything off-topic for a
+software engineer working with .NET, Azure, Angular, React, AI/LLM and RAG.
+Return a JSON object only."""
+
+GENERIC_OPENERS = re.compile(
+    r"^\W*(great|nice|awesome|amazing|thanks|thank you|agreed?|i agree|so true|well said|interesting|"
+    r"useful|love this|spot on|exactly|absolutely|good point)\b", re.IGNORECASE)
+ENGAGE_TEXT_LIMIT = 280
+# The lowest score the check gives a comment before it may be posted.
+MIN_ENGAGE_SCORE = 7
+
+
+def acceptable_text(text: str) -> bool:
+    """Plain local checks: short, English-looking, no links, hashtags or emoji, not generic praise."""
+    text = (text or "").strip()
+    if not 20 <= len(text) <= ENGAGE_TEXT_LIMIT:
+        return False
+    if re.search(r"https?://|www\.|#\w", text) or any(ord(ch) > 0xFFFF for ch in text):
+        return False
+    if GENERIC_OPENERS.match(text) and len(text) < 90:
+        return False
+    return True
+
+
+def _decide(api_key: str, prompt: str) -> dict:
+    return _json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "system", "content": ENGAGE_RULES}, {"role": "user", "content": prompt}],
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": REASONING_EFFORT,
+        "response_format": {"type": "json_object"},
+    }))
+
+
+def decide_reply(api_key: str, style: str, post_text: str, author: str, comment: str) -> dict:
+    """{"action": "reply"|"skip", "text": ...} for a comment under the owner's post."""
+    verdict = _decide(api_key, f"""Style notes of the owner:
+{style}
+
+The owner's post:
+{post_text[:1500]}
+
+A comment by {author}:
+{comment[:800]}
+
+Reply only if the comment asks something or adds a point worth answering; otherwise skip.
+Return {{"action": "reply" or "skip", "text": "the reply, empty when skipping"}}""")
+    action = verdict.get("action") if verdict.get("action") in ("reply", "skip") else "skip"
+    return {"action": action, "text": str(verdict.get("text") or "").strip()}
+
+
+def decide_post(api_key: str, style: str, author: str, post_text: str) -> dict:
+    """{"action": "comment"|"like"|"skip", "text": ...} for another person's feed post."""
+    verdict = _decide(api_key, f"""Style notes of the owner:
+{style}
+
+A feed post by {author}:
+{post_text[:1500]}
+
+Return {{"action": "comment", "like" or "skip", "text": "the comment, empty unless commenting"}}""")
+    action = verdict.get("action") if verdict.get("action") in ("comment", "like", "skip") else "skip"
+    return {"action": action, "text": str(verdict.get("text") or "").strip()}
+
+
+def check_engage_text(api_key: str, context: str, text: str) -> bool:
+    """A separate pass: is this comment specific and natural enough to post under the owner's name?"""
+    if not acceptable_text(text):
+        return False
+    verdict = _json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": f"""Score 1-10 whether this LinkedIn comment is worth posting under an
+engineer's name: it must refer to a concrete detail of the context, sound like a person, and not be
+generic praise or agreement. A 7 means you would post it unchanged.
+
+Context:
+{context[:1500]}
+
+Comment:
+{text}
+
+Answer with JSON only: {{"score": 1-10, "problem": "max 15 words"}}"""}],
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": REASONING_EFFORT,
+        "response_format": {"type": "json_object"},
+    }))
+    try:
+        return float(verdict.get("score")) >= MIN_ENGAGE_SCORE
+    except (TypeError, ValueError):
+        return False
+
+
 def learn(api_key: str, posts: list[dict]) -> str:
     """Turn the measured posts into a short, actionable pattern note."""
     if len(posts) < 3:

@@ -67,3 +67,22 @@ POST_ANALYTICS_LINK = 'a[href*="/analytics/post-summary/urn:li:activity:"]'
 REACTIONS_LABELS = ("^Reaction button state", "reactions? button")
 COMMENTS_LABELS = ("^Comment$", "^Comments?$")
 REPOSTS_LABELS = ("^Repost$",)
+
+# --- Engagement: feed posts, comments, replies (markup probed 2026-11-30) --------------------
+# Every feed post is a list item; its menu button names the author.
+FEED_ITEM = '[role="listitem"]'
+POST_AUTHOR_PREFIX = "Open control menu for post by "
+# The like button of a post the account has not reacted to yet.
+POST_UNLIKED = 'button[aria-label="Reaction button state: no reaction"]'
+COMMENT_LABEL = "Comment"
+REPLY_LABEL = "Reply"
+COMMENT_EDITOR = '[contenteditable="true"][aria-label="Text editor for creating comment"]'
+# The send button appears next to the editor once it holds text; it has a text, no aria-label.
+COMMENT_SUBMIT_TEXTS = ("Comment", "Reply")
+# Each comment (and each reply) carries its comment URN in its id.
+COMMENT_NODE = '[id^="replaceableComment_urn:li:comment:"]'
+COMMENT_ID_PREFIX = "replaceableComment_"
+COMMENT_AUTHOR_PREFIX = "View more options for "
+COMMENT_AUTHOR_SUFFIX = "’s comment."
+# Feed items with this text are ads.
+PROMOTED_TEXT = "Promoted"

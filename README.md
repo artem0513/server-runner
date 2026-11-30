@@ -134,6 +134,21 @@ python -B server_runner.py scout demo-serve
 
 Переменные `POSTER_CONFIG` и `POSTER_DATA` переопределяют эти каталоги.
 
+## engage: ответы, лайки и комментарии
+
+`post engage` раз в день (таймер `server-runner-engage.timer`, случайное время 13:00–20:00 по Киеву):
+
+1. **Ответы под своими постами** за последние 14 дней: новые комментарии других людей (не ответы в ветках) — модель решает «ответить» или «пропустить»; не больше 5 ответов в день, на каждый комментарий один раз (его URN запоминается в `engagements` в `posts.sqlite3`).
+2. **Лента:** до 12 постов; реклама и уже лайкнутые пропускаются. Модель выбирает «комментарий», «лайк» или «пропустить»; не больше 3 комментариев и 10 лайков в день, каждый пост один раз (по отпечатку «автор + начало текста»).
+
+Тексты пишет только `deepseek-flash`. Комментарий должен цепляться за конкретную деталь поста: общие фразы («Great post», «I agree», «Useful») отсекает локальная проверка, а отдельный проход модели ставит оценку и пропускает только от 7; иначе вместо комментария ставится лайк. По-английски, 1–2 предложения, до 280 символов, без ссылок, хэштегов и эмодзи. Ответ или комментарий засчитывается, только когда его текст появился на странице. Между действиями пауза 40–160 секунд; браузер задача берёт под общей блокировкой и ждёт его до 30 минут.
+
+```sh
+systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key \
+    -p Wants=scout-browser.service -p After=scout-browser.service \
+    /usr/bin/python3 -B /opt/server-runner/server_runner.py post engage --dry-run   # всё до кнопки отправки, ничего не отправляет и не записывает
+```
+
 ## Когда LinkedIn меняет страницы
 
 Все адреса, CSS-селекторы, тексты и надписи кнопок, на которые опираются задачи, лежат в `runner/browser/linkedin_page.py` (английский интерфейс аккаунта); тест не даёт им появиться в других модулях. Если шаг в браузере не удался, задача сохраняет скриншот, HTML страницы и её адрес (`.png`, `.html`, `.txt` с общим именем `<время>-<pid>-<номер>-<задача>-<причина>`):
@@ -197,6 +212,7 @@ journalctl -u server-runner-post.service -n 50 --no-pager
 | `server-runner-invite.timer` | ежедневно 09:00 Europe/Bucharest + до 10 ч | приглашения, если пора |
 | `server-runner-post.timer` | пн, вт, чт 12:00 Europe/Kyiv | один пост |
 | `server-runner-metrics.timer` | ежедневно 19:00 Europe/Kyiv | метрики и пересборка выводов |
+| `server-runner-engage.timer` | ежедневно 13:00 Europe/Kyiv + до 7 ч | ответы на комментарии, лайки и комментарии в ленте |
 
 Данные scout лежат в `/var/lib/server-runner/scout/` (каталог `0700`): `profile.local.md`, `scout.sqlite3`, `invites.sqlite3`. Ключ DeepSeek у задач общий: `/etc/server-runner/deepseek-api-key` с владельцем root и правами `0600`; systemd передаёт его процессу как защищённый файл. [Учётные данные systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
 
@@ -219,7 +235,7 @@ python -B tools/deploy.py root@HOST --key ~/.ssh/KEY            # установ
 Если что-то падает после шага 4, скрипт возвращает прежний код, юниты и `desktop-session.sh`. Данные в `/var/lib/server-runner` и конфиги в `/etc/server-runner` он не трогает. Откат на прошлую версию — `git checkout <коммит>` и тот же `tools/deploy.py`; какая ревизия стоит сейчас, видно в `/opt/server-runner/REVISION`. Таймеры при первой установке включаются вручную:
 
 ```sh
-systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
+systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer server-runner-engage.timer
 systemctl list-timers 'server-runner-*'
 ```
 

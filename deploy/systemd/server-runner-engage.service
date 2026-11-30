@@ -1,0 +1,19 @@
+[Unit]
+Description=Reply to comments on own LinkedIn posts, like or comment on relevant feed posts
+After=network-online.target scout-browser.service
+Wants=network-online.target scout-browser.service
+ConditionPathExists=/etc/server-runner/deepseek-api-key
+
+[Service]
+Type=oneshot
+User=server-runner
+Group=server-runner
+WorkingDirectory=/opt/server-runner
+Environment=HOME=/var/lib/server-runner
+Environment=PYTHONUNBUFFERED=1
+LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+# The job takes /run/lock/linkedin-browser.lock itself (runner/poster/engage.py) and tidies tabs under it.
+ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post engage
+# Up to 30 minutes waiting for the browser, then a few model calls and paused actions.
+TimeoutStartSec=7200
+UMask=0022

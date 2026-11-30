@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS topic_failures (
     tried_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS posts_status_idx ON posts(status, published_at);
+CREATE TABLE IF NOT EXISTS engagements (
+    target TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -176,6 +183,31 @@ class Store:
                 "SELECT topic FROM topic_failures WHERE tried_at > datetime('now', ?)", (f"-{days} days",)
             ).fetchall()
         return {row["topic"].casefold() for row in rows}
+
+
+class EngagementLog:
+    """Replies, comments, likes and skips the engage job made; one row per comment or post."""
+
+    def __init__(self, store: Store):
+        self.store = store
+
+    def seen(self, target: str) -> bool:
+        with closing(self.store.connect()) as database:
+            return database.execute("SELECT 1 FROM engagements WHERE target = ?", (target,)).fetchone() is not None
+
+    def record(self, target: str, kind: str, author: str = "", text: str = "") -> None:
+        with closing(self.store.connect()) as database, database:
+            database.execute(
+                "INSERT OR REPLACE INTO engagements (target, kind, author, text, created_at) VALUES (?, ?, ?, ?, ?)",
+                (target, kind, author, text, now()),
+            )
+
+    def count_today(self, kind: str, today: str | None = None) -> int:
+        day = today or time.strftime("%Y-%m-%d")
+        with closing(self.store.connect()) as database:
+            row = database.execute("SELECT COUNT(*) FROM engagements WHERE kind = ? AND created_at LIKE ?",
+                                   (kind, day + "%")).fetchone()
+        return int(row[0])
 
 
 def engagement(metric: dict) -> int:
