@@ -108,8 +108,15 @@ def plan(comments: list[dict], posts: list[dict], engaged: EngagementLog, api_ke
     for item in comments:
         if left["reply"] <= 0:
             break
-        decision = content.decide_reply(api_key, style, item["post_text"], item["author"], item["text"])
-        if decision["action"] == "reply" and content.check_engage_text(api_key, item["text"], decision["text"]):
+        try:
+            decision = content.decide_reply(api_key, style, item["post_text"], item["author"], item["text"])
+            approved = decision["action"] == "reply" and content.check_engage_text(api_key, item["text"], decision["text"])
+        except content.APIError:
+            raise  # DeepSeek is down: stop the run, nothing is known about the texts
+        except content.LLMError as error:
+            log(f"no usable answer for the comment by {item['author']}: {error}")
+            continue  # not recorded: tried again next run
+        if approved:
             steps.append({"kind": "reply", "target": item["urn"], "author": item["author"], "url": item["post_url"],
                           "text": decision["text"]})
             left["reply"] -= 1
@@ -118,10 +125,17 @@ def plan(comments: list[dict], posts: list[dict], engaged: EngagementLog, api_ke
     for item in posts:
         if left["comment"] <= 0 and left["like"] <= 0:
             break
-        decision = content.decide_post(api_key, style, item["author"], item["text"])
-        action, text = decision["action"], decision["text"]
-        if action == "comment" and (left["comment"] <= 0 or not content.check_engage_text(api_key, item["text"], text)):
-            action = "like"  # nothing worth saying, or no comments left today: a like says enough
+        try:
+            decision = content.decide_post(api_key, style, item["author"], item["text"])
+            action, text = decision["action"], decision["text"]
+            if action == "comment" and (left["comment"] <= 0
+                                        or not content.check_engage_text(api_key, item["text"], text)):
+                action = "like"  # nothing worth saying, or no comments left today: a like says enough
+        except content.APIError:
+            raise
+        except content.LLMError as error:
+            log(f"no usable answer for the post by {item['author']}: {error}")
+            continue
         if action == "like" and left["like"] <= 0:
             action = "skip"
         if action in left:
