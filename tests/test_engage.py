@@ -88,6 +88,7 @@ class EngageJobTest(unittest.TestCase):
         self.check = True
         self.confirm = True
         test = self
+        self.real_browser = engage.Browser
 
         class FakeBrowser:
             def __enter__(self):
@@ -107,7 +108,7 @@ class EngageJobTest(unittest.TestCase):
             (engage.linkedin_engage, "feed_items", lambda session, limit: list(self.items)[:limit]),
             (engage.linkedin_engage, "post_link", lambda session, author, head: f"https://example.invalid/l/{author}"),
             (engage.linkedin_engage, "open_post", self.fake_open),
-            (engage.linkedin_engage, "back_to_feed", lambda session: None),
+            (engage.linkedin_engage, "back_to_feed", lambda session: self.events.append(("back",))),
             (engage.linkedin_engage, "reply", self.fake_reply),
             (engage.linkedin_engage, "comment_here", self.fake_comment),
             (engage.linkedin_engage, "like_here", self.fake_like),
@@ -152,6 +153,17 @@ class EngageJobTest(unittest.TestCase):
         self.events.clear()
         self.run_job()
         self.assertEqual(self.actions(), [])
+
+    def test_all_feed_links_are_taken_before_any_post_is_opened(self):
+        order = []
+        self.items = [feed_item(1), feed_item(5), feed_item(6)]
+        with patch.object(engage.linkedin_engage, "post_link",
+                          lambda session, author, head: order.append(("link", author)) or f"https://example.invalid/l/{author}"),                 patch.object(engage.linkedin_engage, "open_post",
+                             lambda session, link: order.append(("open", link.rsplit("/", 1)[-1])) or self.fake_open(session, link)):
+            self.run_job()
+        looked = order[:6]
+        self.assertEqual([kind for kind, _ in looked], ["link", "link", "link", "open", "open", "open"])
+        self.assertNotIn(("back",), self.events)
 
     def test_without_the_owners_name_nothing_is_done(self):
         self.owner = ""
@@ -227,6 +239,40 @@ class EngageJobTest(unittest.TestCase):
         self.events.clear()
         self.run_job()
         self.assertEqual(self.actions(), [])
+
+    def test_a_browser_that_breaks_after_sending_never_gets_the_text_sent_again(self):
+        self.items = []
+        with patch.object(engage.linkedin_engage, "reply", side_effect=engage.cdp.BrowserError("socket closed")):
+            result = self.run_job()
+        self.assertEqual(result["done"], [])
+        self.assertTrue(self.log.seen(comment(1)["urn"]))
+        self.assertTrue(self.log.seen(comment(1)["urn"] + "#unconfirmed"))
+        self.events.clear()
+        self.run_job()
+        self.assertEqual(self.actions(), [])
+
+    def test_closing_a_dead_session_still_releases_the_lock(self):
+        released = []
+
+        class Lock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                released.append(exc[0])
+                return False
+
+        class Dead:
+            def close(self):
+                raise OSError("socket closed")
+        with patch.object(engage, "browser_lock", lambda timeout: Lock()), \
+                patch.object(engage.tidy_tabs, "main", lambda argv: 0), \
+                patch.object(engage.cdp, "attach", lambda: Dead()), \
+                patch.object(engage, "Browser", engage.Browser.__wrapped__ if hasattr(engage.Browser, "__wrapped__") else self.real_browser), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with engage.Browser():
+                pass
+        self.assertEqual(released, [None])
 
     def test_a_failed_step_is_saved_inside_its_lock_and_the_run_goes_on(self):
         self.comments = []

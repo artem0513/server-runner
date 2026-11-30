@@ -63,8 +63,9 @@ class Browser:
     def __exit__(self, *exc):
         try:
             self.session.close()
-        finally:
-            return self._lock.__exit__(*exc)
+        except Exception as error:  # noqa: BLE001 - a dead socket must not keep the lock
+            log(f"closing the browser session failed: {error}")
+        return self._lock.__exit__(*exc)
 
 
 def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[dict]]:
@@ -83,18 +84,24 @@ def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[di
                 if item["reply"] or not item["author"] or item["author"] == owner or engaged.seen(item["urn"]):
                     continue
                 comments.append(dict(item, post_url=post["linkedin_url"], post_text=post["text"]))
+        # All links first, while the feed is still the one that was read: reopening the feed reorders it.
+        linked = []
         for item in linkedin_engage.feed_items(session, FEED_ITEMS):
             if item["promoted"] or item["liked"] or item["author"] == owner:
                 continue
             try:
-                link = linkedin_engage.post_link(session, item["author"], linkedin_engage.head_of(item["text"]))
+                linked.append((item, linkedin_engage.post_link(session, item["author"],
+                                                               linkedin_engage.head_of(item["text"]))))
+            except linkedin_engage.EngageError as error:
+                log(f"skipped a post by {item['author']}: {error}")
+        for item, link in linked:
+            try:
                 url, key = linkedin_engage.open_post(session, link)
             except linkedin_engage.EngageError as error:
                 log(f"skipped a post by {item['author']}: {error}")
-            else:
-                if not engaged.seen(key):
-                    posts.append(dict(item, url=url, key=key))
-            linkedin_engage.back_to_feed(session)
+                continue
+            if not engaged.seen(key):
+                posts.append(dict(item, url=url, key=key))
     return owner, comments, posts
 
 
@@ -158,7 +165,15 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
                 if not ok:
                     recorder.capture(session, f"{step['kind']}-unconfirmed")
         except linkedin_engage.EngageError as error:
+            # Raised before anything was sent (no button, no editor): try again another day.
             log(f"{step['kind']} for {step['author']} failed: {error}")
+            continue
+        except (cdp.BrowserError, OSError) as error:
+            # The browser broke mid-step: a reply or comment may already be out, so never resend it.
+            log(f"{step['kind']} for {step['author']} broke off: {error}")
+            if not dry_run and step["kind"] in ("reply", "comment"):
+                engaged.record(step["target"], step["kind"], step["author"], step["text"])
+                engaged.record(step["target"] + "#" + UNCONFIRMED, UNCONFIRMED, step["author"], step["text"])
             continue
         done.append({"kind": step["kind"], "author": step["author"], "text": step.get("text", ""),
                      "sent": ok and not dry_run})
