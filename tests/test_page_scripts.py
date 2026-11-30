@@ -254,15 +254,23 @@ ENGAGE_TARGET = """<!doctype html><html><head><meta charset="utf-8"></head><body
 <button aria-label="Open control menu for post by Dana Reed">...</button>
 <p>Idempotent consumers make retries safe, but only if the dedupe key survives a restart.</p>
 <button id="like" aria-label="Reaction button state: no reaction">12</button>
-<div id="editor-host"><div id="placeholder" role="textbox" aria-label="Text editor for creating comment"
-  style="min-height:30px;border:1px solid #999">Add a comment...</div></div>
+<button id="comment" aria-label="Comment">3</button>
+<div id="editor-host"></div>
 <script>""" + EDITOR_JS + """
 document.getElementById('like').onclick = (event) => event.target.setAttribute('aria-label', 'Reaction button state: Like');
 // Like a LinkedIn post page: an inactive placeholder that becomes the editor when clicked.
-document.getElementById('placeholder').onclick = (event) => {
-  event.target.remove();
-  openEditor(document.getElementById('editor-host'), 'Comment', (text) => document.body.appendChild(commentNode('Owner Name', text)));
-};
+// Another person's post page: no editor until the post's Comment button mounts a placeholder.
+const host = document.getElementById('editor-host');
+function mountPlaceholder() {
+  if (document.getElementById('placeholder')) return;
+  host.innerHTML = '<div id="placeholder" role="textbox" aria-label="Text editor for creating comment" style="min-height:30px;border:1px solid #999">Add a comment...</div>';
+  document.getElementById('placeholder').onclick = (event) => {
+    event.target.remove();
+    openEditor(host, 'Comment', (text) => document.body.appendChild(commentNode('Owner Name', text)));
+  };
+}
+document.getElementById('comment').onclick = () => setTimeout(mountPlaceholder, 300);
+if (location.search.includes('mounted')) mountPlaceholder();
 </script></body></html>"""
 
 ENGAGE_POST = """<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -445,6 +453,11 @@ class PageScriptTest(unittest.TestCase):
 
     def test_a_comment_on_the_post_page_wakes_the_placeholder_and_is_confirmed(self):
         self.open_target_from_feed()
+        self.assertTrue(linkedin_engage.comment_here(self.session, self.ANSWER))
+        self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
+
+    def test_an_already_mounted_editor_is_used_without_pressing_comment(self):
+        self.open_target_from_feed("?mounted")
         self.assertTrue(linkedin_engage.comment_here(self.session, self.ANSWER))
         self.assertEqual(json.loads(self.stored("sent")), [self.ANSWER])
 

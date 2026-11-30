@@ -251,7 +251,22 @@ def open_post(session: cdp.Session, link: str) -> tuple[str, str]:
 
 
 def comment_here(session: cdp.Session, text: str, *, dry_run: bool = False) -> bool:
-    """Comment on the post open in the page, through its editor (clicked awake when a placeholder)."""
+    """Comment on the post open in the page, through its editor (clicked awake when a placeholder).
+
+    On other people's posts LinkedIn mounts the editor only after the post's Comment button is pressed.
+    """
+    has_editor = session.evaluate(_js("return !!document.querySelector(C.COMMENT_EDITOR);"))
+    if not has_editor:
+        button = session.evaluate(_js("""
+          return center(Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === C.COMMENT_LABEL));
+        """))
+        if not button:
+            raise EngageError("the post page has neither a comment editor nor a Comment button")
+        session.click_xy(button["x"], button["y"])
+        for _ in range(8):
+            time.sleep(1.0)
+            if session.evaluate(_js("return !!document.querySelector(C.COMMENT_EDITOR);")):
+                break
     return _type_and_send(session, "document.body", text, dry_run)
 
 
