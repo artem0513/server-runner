@@ -17,38 +17,70 @@ AI_WORDS = re.compile(r"\bai\b|\bllm\b|\brag\b|openai|machine learning|generativ
 AZURE_WORDS = re.compile(r"azure|devops|kubernetes|terraform", re.IGNORECASE)
 DOTNET_WORDS = re.compile(r"\.net|c#|csharp|asp\.net|angular|react|full[- ]?stack", re.IGNORECASE)
 
-NOTES = {
+# Invitation notes are put together from parts, so recruiters do not get the same text:
+# 3 greetings x 4 pitches x 5 closings = 60 notes per focus, and recently sent ones are avoided.
+NOTE_GREETINGS = ("Hi {name},", "Hello {name},", "{name}, hi.")
+NOTE_PITCHES = {
     "dotnet": (
-        "Hi {name}, I am a Lead Full-Stack engineer in C#/.NET and Angular with Azure experience. "
-        "I am looking for a fully remote role and your openings look like a fit, would you be open to connecting?",
-        "Hi {name}, I saw you are hiring .NET engineers. I build .NET microservices on Azure with Angular on top "
-        "and I am open to fully remote work, so I would be glad to connect.",
-        "Hello {name}, I am a Senior/Lead .NET developer with Azure and microservices background looking for "
-        "a remote role. Would be great to connect if you are still hiring.",
+        "I am a Lead Full-Stack engineer in C#/.NET and Angular with Azure experience, looking for a fully remote role.",
+        "I saw you are hiring .NET engineers; I build .NET microservices on Azure with Angular on top.",
+        "I am a Senior/Lead .NET developer with an Azure and microservices background, open to remote work.",
+        "Most of my recent years went into .NET services on Azure with Angular front ends, and I am looking for a remote team.",
     ),
     "ai": (
-        "Hi {name}, I build RAG and LLM features on Azure OpenAI and Azure AI Search, with .NET and Python "
-        "services around them. If you are hiring for AI-adjacent engineering, I would be glad to connect.",
-        "Hi {name}, I am a Lead engineer working on RAG pipelines, embeddings and Azure OpenAI in production. "
-        "Looking for a fully remote role and your AI hiring caught my eye, may I connect?",
-        "Hello {name}, my recent work is LLM integration and vector search over Azure, on top of .NET backends. "
-        "If that matches what you are hiring for, I would be happy to connect.",
+        "I build RAG and LLM features on Azure OpenAI and Azure AI Search, with .NET and Python services around them.",
+        "I am a Lead engineer running RAG pipelines, embeddings and Azure OpenAI in production.",
+        "My recent work is LLM integration and vector search on Azure, on top of .NET backends.",
+        "I ship AI features end to end: retrieval, prompts and evaluation on Azure OpenAI, plus the .NET services behind them.",
     ),
     "azure": (
-        "Hi {name}, I am a Lead .NET engineer working mostly on Azure: Functions, Service Bus, Kubernetes "
-        "and CI/CD. Looking for a fully remote role, would be glad to connect if you are hiring.",
-        "Hi {name}, I work with .NET, Azure and Terraform day to day, plus Angular on the front end. "
-        "If you are hiring remote engineers, I would like to connect.",
-        "Hello {name}, I saw your hiring post. I am a Senior .NET engineer with Azure and DevOps experience "
-        "looking for a remote role, happy to connect if it is still relevant.",
+        "I am a Lead .NET engineer working mostly on Azure: Functions, Service Bus, Kubernetes and CI/CD.",
+        "I work with .NET, Azure and Terraform day to day, plus Angular on the front end.",
+        "I saw your hiring post; I am a Senior .NET engineer with Azure and DevOps experience.",
+        "I build and run .NET workloads on Azure, from Service Bus messaging to AKS deployments and pipelines.",
     ),
     "generic": (
-        "Hi {name}, I am a Lead .NET engineer with Azure, Angular and AI experience looking for a fully remote "
-        "role. Would be glad to connect and hear what you are hiring for.",
-        "Hi {name}, I am exploring fully remote engineering roles: .NET, Azure, Angular and RAG work. "
-        "If you are hiring, I would be happy to connect.",
+        "I am a Lead .NET engineer with Azure, Angular and AI experience, looking for a fully remote role.",
+        "I am exploring fully remote engineering roles around .NET, Azure, Angular and RAG work.",
+        "I lead .NET teams on Azure and build Angular and AI features, and I am open to remote roles.",
+        "I am a hands-on .NET and Azure engineer with Angular and LLM experience, looking for my next remote team.",
     ),
 }
+NOTE_CLOSINGS = (
+    "Would you be open to connecting?",
+    "Happy to connect if it fits what you are hiring for.",
+    "Would be glad to connect.",
+    "If you are hiring, I would be glad to connect.",
+    "Glad to connect and hear about the roles you are filling.",
+)
+# How far back sent notes count as used when choosing a new one.
+NOTE_REPEAT_DAYS = 30
+
+
+def composed_notes(focus: str) -> tuple[str, ...]:
+    pitches = NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"]
+    return tuple(f"{greeting} {pitch} {closing}"
+                 for greeting in NOTE_GREETINGS for pitch in pitches for closing in NOTE_CLOSINGS)
+
+
+def note_template_of(note: str, name: str) -> str:
+    """The template a sent note came from.
+
+    A known variant that gives exactly this note wins, so a first name such as "Hi" is not mistaken
+    for the greeting; otherwise the first occurrence of the first name is put back as {name}.
+    """
+    first = (name or "there").split()[0]
+    for focus in NOTE_PITCHES:
+        for variant in note_variants(focus):
+            if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
+                return variant
+    return note.replace(first, "{name}", 1)
+
+
+def remember_note(used: dict[str, None], template: str) -> None:
+    """Mark a template as the most recently used one (dict order is oldest first)."""
+    used.pop(template, None)
+    used[template] = None
 
 
 # Server config of the scout feature; each file can be pointed elsewhere by its own variable.
@@ -269,16 +301,27 @@ def note_variants(focus: str) -> tuple[str, ...]:
     custom = config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
     if custom:
         return tuple(custom)
-    return NOTES.get(focus) or NOTES["generic"]
+    return composed_notes(focus)
 
 
-def build_note(person: dict, template: str = "", rng: random.Random | None = None) -> str:
+def build_note(person: dict, template: str = "", rng: random.Random | None = None,
+               avoid: dict[str, None] | set[str] | frozenset = frozenset()) -> str:
+    """A note for this person from a template not in `avoid` (recently sent, oldest first).
+
+    When every template was used recently, the one used longest ago is taken.
+    """
     generator = rng or random
     name = (person.get("name") or "there").split()[0]
     if template:
         return template.replace("{name}", name)[:NOTE_LIMIT]
     variants = note_variants(person.get("focus") or "generic")
-    return generator.choice(variants).replace("{name}", name)[:NOTE_LIMIT]
+    fresh = [variant for variant in variants if variant not in avoid]
+    if fresh:
+        chosen = generator.choice(fresh)
+    else:
+        order = {used: position for position, used in enumerate(avoid)}
+        chosen = min(variants, key=lambda variant: order.get(variant, -1))
+    return chosen.replace("{name}", name)[:NOTE_LIMIT]
 
 
 def excluded_companies() -> tuple[str, ...]:

@@ -12,7 +12,10 @@ from runner.browser import linkedin_page as page
 from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.scout.candidates import (
+    NOTE_REPEAT_DAYS,
     build_note,
+    note_template_of,
+    remember_note,
     candidate_from_card,
     excluded_companies,
     rank,
@@ -33,7 +36,19 @@ BLOCKED_EXIT = 3
 # Our own weekly ceiling, below LinkedIn's weekly invitation limit (about 100 for an ordinary
 # account, not published exactly): reaching LinkedIn's limit window repeatedly risks a restriction.
 WEEKLY_LIMIT = 80
-WEEK = timedelta(days=7)
+
+
+def week_start(moment: datetime) -> datetime:
+    """Monday 00:00 of the moment's calendar week, in the server's local time zone.
+
+    The owner observes LinkedIn's weekly invitation limit restart on Mondays (LinkedIn does not
+    publish it), so our own ceiling counts per calendar week from Monday, not over a rolling 7 days.
+    The Monday is found on the local calendar and gets its own UTC offset, so a clock change on
+    Sunday does not shift the start by an hour.
+    """
+    local = moment.astimezone().replace(tzinfo=None)
+    monday = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=local.weekday())
+    return monday.astimezone()
 PAUSE_BUCKETS = ((0.7, 60, 160), (0.2, 160, 320), (0.1, 320, 600))
 QUERY_PAUSE_SECONDS = (8, 25)
 
@@ -211,10 +226,10 @@ def run(
             return None, None
         if not force and not store.is_due(current_day):
             return {"status": "not_due", "sent": 0, "last_run": str(store.last_run())}, None
-        week_sent = store.sent_since((now or datetime.now().astimezone()) - WEEK)
+        week_sent = store.sent_since(week_start(now or datetime.now().astimezone()))
         remaining = weekly_limit - week_sent
         if remaining <= 0:
-            # Not a run: the next scheduled one tries again once older invitations leave the window.
+            # Not a run: the next scheduled one tries again once a new week starts on Monday.
             return {"status": "weekly_limit", "sent": 0, "week_sent": week_sent, "weekly_limit": weekly_limit}, None
         return None, remaining
 
@@ -250,6 +265,10 @@ def run(
             candidates = [person for person in found if person["profile_url"] not in attempted]
             ordered = rank(candidates)
             results = []
+            # Templates of notes sent lately, oldest first: each new note picks one nobody got recently.
+            used_notes: dict[str, None] = {}
+            for name, note in store.recent_notes(NOTE_REPEAT_DAYS, now):
+                remember_note(used_notes, note_template_of(note, name))
             sent = 0
             # Sent and unconfirmed attempts of this run, against what the weekly cap leaves.
             counted = 0
@@ -257,15 +276,20 @@ def run(
                 if sent >= limit or (week_left is not None and counted >= week_left):
                     break
                 if dry_run:
+                    preview_note = build_note(person, note_template, avoid=used_notes) if person["hiring"] else ""
+                    if preview_note:
+                        remember_note(used_notes, note_template_of(preview_note, person["name"]))
                     results.append({
                         "name": person["name"], "tier": person["tier"], "stack": person["stack"],
                         "headline": person["headline"], "location": person["location"],
                         "hiring": person["hiring"], "outcome": "candidate",
-                        "note": build_note(person, note_template) if person["hiring"] else "",
+                        "note": preview_note,
                     })
                     sent += 1
                     continue
-                note = build_note(person, note_template) if person["hiring"] else ""
+                note = build_note(person, note_template, avoid=used_notes) if person["hiring"] else ""
+                if note:
+                    remember_note(used_notes, note_template_of(note, person["name"]))
                 try:
                     outcome = invite(session, person["slug"], note)
                 except (cdp.BrowserError, OSError) as error:

@@ -2,9 +2,11 @@
 
 import contextlib
 import io
+import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -20,6 +22,9 @@ from runner.scout.invite_store import ATTEMPT_FORMAT, InviteStore  # noqa: E402
 from runner.scout.scout_linkedin import WEEKLY_LIMIT, run  # noqa: E402
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=timezone(timedelta(hours=1)))
+# Point the note config files at nothing, so the host's own notes.txt and derived pitches are not used.
+ISOLATED_NOTES = {"SERVER_RUNNER_SCOUT_NOTES": str(Path(tempfile.gettempdir()) / "server-runner-no-notes.txt"),
+                  "SERVER_RUNNER_SCOUT_DERIVED": ""}
 
 
 def person(index):
@@ -71,6 +76,17 @@ class WeeklyStoreTest(unittest.TestCase):
         self.store.record(person(1), "sent")
         self.assertEqual(self.store.sent_since(datetime.now().astimezone() - timedelta(minutes=5)), 1)
         self.assertEqual(self.store.sent_since(datetime.now().astimezone() + timedelta(minutes=5)), 0)
+
+    def test_recent_notes_returns_only_recent_ones_with_a_note(self):
+        now = datetime.now().astimezone()
+        for index, (note, age) in enumerate([("Hi A, x", 1), ("", 1), ("Hi C, y", 40)], start=1):
+            entry = dict(person(index), note=note)
+            self.store.record(entry, "sent")
+            with closing(self.store.connect()) as database, database:
+                database.execute("UPDATE invites SET attempted_at = ?, note = ? WHERE profile_url = ?",
+                                 ((now - timedelta(days=age)).strftime(ATTEMPT_FORMAT), note,
+                                  entry["profile_url"]))
+        self.assertEqual(self.store.recent_notes(30), [("Person 1", "Hi A, x")])
 
     def test_the_schema_is_unchanged(self):
         with closing(sqlite3.connect(self.store.path)) as database:
@@ -145,6 +161,92 @@ class WeeklyRunTest(unittest.TestCase):
         self.already_sent(10, age=timedelta(days=8))
         result, _ = self.run_with()
         self.assertEqual(result["sent"], 10)
+
+    def test_the_week_restarts_on_monday_not_seven_days_back(self):
+        # NOW is Tuesday 2026-03-10 12:00 (+01:00): Sunday's invitations belong to the previous week.
+        self.already_sent(10, age=timedelta(days=2))
+        result, _ = self.run_with()
+        self.assertEqual(result["sent"], 10)
+
+    def test_monday_midnight_starts_the_week_in_local_time(self):
+        from runner.scout.scout_linkedin import week_start
+
+        def local(*parts):
+            return datetime(*parts).astimezone()
+        for moment in (local(2026, 3, 9, 0, 0, 1), local(2026, 3, 11, 12), local(2026, 3, 15, 23, 59)):
+            start = week_start(moment)
+            self.assertEqual(start.replace(tzinfo=None), datetime(2026, 3, 9))
+            self.assertEqual(start.utcoffset(), local(2026, 3, 9).utcoffset())
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to switch the zone")
+    def test_a_clock_change_on_sunday_keeps_monday_midnight(self):
+        from runner.scout.scout_linkedin import week_start
+        saved = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Bucharest"
+        time.tzset()
+        try:
+            # Clocks move forward on Sunday 2026-03-29: the run is at +03, that Monday was at +02.
+            sunday = datetime(2026, 3, 29, 9, 0).astimezone()
+            self.assertEqual(sunday.utcoffset(), timedelta(hours=3))
+            start = week_start(sunday)
+            self.assertEqual(start, datetime(2026, 3, 23, 0, 0, tzinfo=timezone(timedelta(hours=2))))
+        finally:
+            if saved is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved
+            time.tzset()
+
+    def hiring(self, start, count):
+        return [dict(person(index), hiring=True, focus="dotnet") for index in range(start, start + count)]
+
+    def test_a_run_avoids_recent_notes_and_does_not_repeat_its_own(self):
+        from runner.scout.candidates import composed_notes, note_template_of
+        variants = composed_notes("dotnet")
+        recent = variants[:50]
+        for index, template in enumerate(recent):
+            entry = dict(person(500 + index), note=template.replace("{name}", "Person"))
+            self.store.record(entry, "sent", entry["note"])
+        with patch.object(scout_linkedin, "collect", return_value=self.hiring(1, 10)), \
+                patch.dict(os.environ, ISOLATED_NOTES):
+            result, invite_call = self.run_with(now=datetime.now().astimezone(), weekly_limit=1000)
+        notes = [call.args[2] for call in invite_call.call_args_list]
+        templates = [note_template_of(note, "Person") for note in notes]
+        self.assertEqual(len(notes), 10)
+        self.assertEqual(len(set(templates)), 10)
+        self.assertFalse(set(templates) & set(recent))
+
+    def test_failed_attempts_do_not_use_up_a_template(self):
+        from runner.scout.candidates import composed_notes
+        template = composed_notes("dotnet")[0]
+        entry = dict(person(600), note=template.replace("{name}", "Person"))
+        self.store.record(entry, "no_dialog", entry["note"])
+        self.assertEqual(self.store.recent_notes(30), [])
+
+    def test_when_every_template_was_used_the_oldest_comes_back(self):
+        from runner.scout.candidates import build_note, composed_notes, remember_note
+        used = {}
+        variants = composed_notes("dotnet")
+        for template in reversed(variants):
+            remember_note(used, template)
+        with patch.dict(os.environ, ISOLATED_NOTES):
+            note = build_note({"name": "Ann", "focus": "dotnet"}, avoid=used)
+        self.assertEqual(note, variants[-1].replace("{name}", "Ann"))
+
+    def test_a_name_that_looks_like_the_greeting_maps_back_to_its_template(self):
+        from runner.scout.candidates import composed_notes, note_template_of
+        with patch.dict(os.environ, ISOLATED_NOTES):
+            for template in composed_notes("dotnet")[:20]:
+                for name in ("Hi", "He", "Hello", "hi"):
+                    self.assertEqual(note_template_of(template.replace("{name}", name), name), template)
+
+    def test_a_dry_run_preview_does_not_repeat_a_template(self):
+        from runner.scout.candidates import note_template_of
+        with patch.object(scout_linkedin, "collect", return_value=self.hiring(1, 30)), \
+                patch.dict(os.environ, ISOLATED_NOTES):
+            result, _ = self.run_with(dry_run=True, limit=30)
+        templates = [note_template_of(item["note"], item["name"]) for item in result["results"]]
+        self.assertEqual(len(set(templates)), 30)
 
     def test_a_dry_run_ignores_the_cap(self):
         self.already_sent(10)

@@ -56,8 +56,29 @@ class HiringSignalTests(IsolatedConfig):
 class NoteTests(IsolatedConfig):
     def test_note_is_personal_and_within_the_limit(self):
         note = build_note(person("Olena Kovalenko"))
-        self.assertTrue(note.startswith("Hi Olena") or note.startswith("Hello Olena"))
+        self.assertTrue(note.startswith(("Hi Olena,", "Hello Olena,", "Olena, hi.")), note)
+        self.assertNotIn("{name}", note)
         self.assertLessEqual(len(note), NOTE_LIMIT)
+
+    def test_every_composed_note_fits_and_each_focus_has_many(self):
+        from runner.scout.candidates import composed_notes
+        for focus in ("dotnet", "ai", "azure", "generic"):
+            notes = composed_notes(focus)
+            self.assertGreaterEqual(len(set(notes)), 60)
+            for note in notes:
+                self.assertLessEqual(len(note.replace("{name}", "Maximilian")), NOTE_LIMIT, note)
+
+    def test_recently_sent_templates_are_avoided(self):
+        from runner.scout.candidates import composed_notes, note_template_of
+        variants = composed_notes("dotnet")
+        avoid = set(variants[:-1])
+        note = build_note(person("Olena Kovalenko"), avoid=avoid)
+        self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
+
+    def test_all_templates_used_still_gives_a_note(self):
+        from runner.scout.candidates import composed_notes
+        note = build_note(person("Olena Kovalenko"), avoid=set(composed_notes("dotnet")))
+        self.assertIn("Olena", note)
 
     def test_notes_vary_between_people(self):
         generator = random.Random(3)

@@ -40,7 +40,7 @@ def main(argv=None):
     invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
     invite.add_argument("--force", action="store_true", help="Run even when the previous run is too recent")
     invite.add_argument("--weekly-limit", type=int, default=WEEKLY_LIMIT,
-                        help="Maximum invitations in any 7 days, also with --force (default: %(default)s)")
+                        help="Maximum invitations per calendar week from Monday, also with --force (default: %(default)s)")
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")
     browser = commands.add_parser("demo-serve", help="Open a loopback-only test page for simulated invitations")
     browser.add_argument("--port", type=int, default=DEFAULT_DEMO_PORT)

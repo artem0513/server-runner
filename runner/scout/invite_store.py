@@ -82,6 +82,15 @@ class InviteStore:
             ).fetchone()
             return int(row[0])
 
+    def recent_notes(self, days: int, now: datetime | None = None) -> list[tuple[str, str]]:
+        """(name, note) of sent invitations with a note from the last `days` days, oldest first."""
+        since = ((now or datetime.now().astimezone()) - timedelta(days=days)).date().isoformat()
+        marks = ", ".join("?" * len(WEEKLY_COUNTED))
+        with closing(self.connect()) as database:
+            return [(row[0], row[1]) for row in database.execute(
+                f"SELECT name, note FROM invites WHERE note <> '' AND outcome IN ({marks}) "
+                "AND attempted_at >= ? ORDER BY attempted_at", (*WEEKLY_COUNTED, since))]
+
     def sent_since(self, since: datetime) -> int:
         """Invitations counted against LinkedIn's limit that were attempted at or after `since` (aware)."""
         marks = ", ".join("?" * len(WEEKLY_COUNTED))
