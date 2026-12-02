@@ -15,6 +15,7 @@ from runner.scout.scout_deepseek import (
     read_api_key,
     request_json,
 )
+from runner.scout.candidates import setting_lines
 from runner.scout.scout_store import BATCH_LIMIT, Candidate, canonical_profile
 
 
@@ -51,7 +52,19 @@ def debug(message: str) -> None:
         print(f"server-runner scout: {message}", file=sys.stderr)
 
 
+def own_terms() -> list[str]:
+    """Skill names from harvest.txt (config or derived from the profile); empty means the built-ins."""
+    return setting_lines("SERVER_RUNNER_SCOUT_HARVEST", "harvest.txt") or []
+
+
+def locations() -> tuple[str, ...]:
+    """Places for web searches: locations.txt (config or derived from the profile), else the built-ins."""
+    return tuple(setting_lines("SERVER_RUNNER_SCOUT_LOCATIONS", "locations.txt") or GEOS)
+
+
 def stacks(profile: str) -> list[str]:
+    if own_terms():
+        return own_terms()
     lowered = profile.casefold()
     found = [term for term in STACK_TERMS if term.casefold() in lowered]
     return found or [".NET"]
@@ -60,14 +73,16 @@ def stacks(profile: str) -> list[str]:
 def recruiter_queries(profile: str) -> list[str]:
     terms = stacks(profile)
     queries = []
-    for index, geo in enumerate(GEOS):
+    for index, geo in enumerate(locations()):
         for offset in range(3):
             stack = terms[(index + offset) % len(terms)]
             template = TEMPLATES[(index + offset) % len(TEMPLATES)]
             query = template.format(stack=stack, geo=geo)
             if len(query) <= MAX_QUERY_LENGTH:
                 queries.append(query)
-    queries.extend(query for query in EXTRA_QUERIES if len(query) <= MAX_QUERY_LENGTH)
+    if not own_terms():
+        # The extra queries are about the author's .NET stack.
+        queries.extend(query for query in EXTRA_QUERIES if len(query) <= MAX_QUERY_LENGTH)
     return list(dict.fromkeys(queries))[:MAX_HARVEST_QUERIES]
 
 

@@ -232,6 +232,7 @@ class SearchPhaseTest(unittest.TestCase):
             argv = ["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite", "--profile", str(profile)]
             with patch.object(scout_linkedin.cdp, "attach", return_value=browser), \
                     patch.object(scout_linkedin, "browser_lock", return_value=contextlib.nullcontext()), \
+                    patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(server_runner.main(argv), scout_linkedin.BLOCKED_EXIT)
 
@@ -251,6 +252,7 @@ class BlockedExitTest(unittest.TestCase):
             argv = ["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite", "--profile", str(profile)]
             blocked = {"status": "blocked", "sent": 0, "results": []}
             with patch("runner.scout.cli.run_invites", return_value=blocked), \
+                    patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 code = server_runner.main(argv)
         self.assertEqual(code, scout_linkedin.BLOCKED_EXIT)

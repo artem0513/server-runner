@@ -58,7 +58,9 @@ NOTE_REPEAT_DAYS = 30
 
 
 def composed_notes(focus: str) -> tuple[str, ...]:
-    pitches = NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"]
+    # Own pitches (config or derived from the profile) replace the author's ones for every focus.
+    pitches = (setting_lines("SERVER_RUNNER_SCOUT_PITCHES", "pitches.txt")
+               or NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"])
     return tuple(f"{greeting} {pitch} {closing}"
                  for greeting in NOTE_GREETINGS for pitch in pitches for closing in NOTE_CLOSINGS)
 
@@ -242,7 +244,7 @@ def parse_card(text: str) -> dict:
 
 def stack_terms() -> dict[str, int]:
     """Stack keywords and weights; a config file replaces the built-in set."""
-    custom = config_lines("SERVER_RUNNER_SCOUT_STACK", CONFIG_DIR / "stack.txt")
+    custom = setting_lines("SERVER_RUNNER_SCOUT_STACK", "stack.txt")
     if not custom:
         return dict(STACK_TERMS)
     terms: dict[str, int] = {}
@@ -286,9 +288,32 @@ def note_focus(text: str) -> str:
     return "generic"
 
 
+# Search settings derived from the user's profile by runner/scout/search_profile.py: file -> key.
+DERIVED_FILES = {"queries.txt": "queries", "stack.txt": "stack", "harvest.txt": "harvest",
+                 "locations.txt": "locations", "pitches.txt": "pitches"}
+
+
+def derived_dir() -> Path | None:
+    """Where derived search settings live; the CLI points it next to the database."""
+    value = os.environ.get("SERVER_RUNNER_SCOUT_DERIVED", "")
+    return Path(value) if value else None
+
+
+def setting_lines(env_name: str, name: str) -> list[str] | None:
+    """A config file of this name, else the one derived from the profile, else None (built-ins)."""
+    custom = config_lines(env_name, CONFIG_DIR / name)
+    if custom:
+        return custom
+    directory = derived_dir()
+    return read_lines(directory / name) if directory else None
+
+
 def config_lines(env_name: str, default_path: Path) -> list[str] | None:
     """Read a config file when it exists, so a fresh install can be tuned without code changes."""
-    path = Path(os.environ.get(env_name, default_path))
+    return read_lines(Path(os.environ.get(env_name, default_path)))
+
+
+def read_lines(path: Path) -> list[str] | None:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -381,7 +406,7 @@ QUERY_PLAN = (
 
 
 def search_queries(profile: str = "", limit: int = 14) -> list[str]:
-    custom = config_lines("SERVER_RUNNER_SCOUT_QUERIES", CONFIG_DIR / "queries.txt")
+    custom = setting_lines("SERVER_RUNNER_SCOUT_QUERIES", "queries.txt")
     if custom:
         return custom[:limit]
     queries = [query for group in QUERY_PLAN for query in group]

@@ -202,9 +202,12 @@ Next steps:
        $DATA_DIR/scout/profile.local.md     who you are and what you look for
        $CONFIG_DIR/topics.txt               post topics, one per line
        $CONFIG_DIR/style.md                 the voice of your posts
+   The recruiter search, stack weights and invitation notes are derived from profile.local.md
+   with your DeepSeek key on the first run, so write the profile first (role, stack, locations).
    Optional, see README "Кому не пишем" and "Приоритет рекрутеров": exclusions.txt, queries.txt,
-   stack.txt and notes.txt in $CONFIG_DIR/scout/. The built-in invitation notes describe the
-   original author's profile; put your own texts in notes.txt before inviting anyone.
+   stack.txt, pitches.txt and notes.txt in $CONFIG_DIR/scout/ override the derived settings.
+   With your own queries.txt nothing is derived: then also write pitches.txt or notes.txt, since the
+   built-in invitation notes describe the original author's profile.
 
 3. Try it without sending anything (the browser is up for the hour started above; later run
    systemctl start scout-browser-login.service first):

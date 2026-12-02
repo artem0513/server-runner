@@ -82,9 +82,12 @@ python -B server_runner.py scout demo-serve
 | `exclusions.txt` | `SERVER_RUNNER_SCOUT_EXCLUSIONS` | компании, рекрутерам которых не пишем |
 | `queries.txt` | `SERVER_RUNNER_SCOUT_QUERIES` | поисковые запросы People Search |
 | `stack.txt` | `SERVER_RUNNER_SCOUT_STACK` | ключевые слова стека и их вес |
-| `notes.txt` | `SERVER_RUNNER_SCOUT_NOTES` | тексты заметок к приглашениям |
+| `notes.txt` | `SERVER_RUNNER_SCOUT_NOTES` | готовые тексты заметок к приглашениям (заменяют сборку из частей) |
+| `pitches.txt` | `SERVER_RUNNER_SCOUT_PITCHES` | фразы «кто я» для середины заметки, по одной на строку |
+| `harvest.txt` | `SERVER_RUNNER_SCOUT_HARVEST` | навыки для веб-поиска рекрутеров (`scout run --mode profiles`) |
+| `locations.txt` | `SERVER_RUNNER_SCOUT_LOCATIONS` | страны и города для того же веб-поиска |
 
-Без файла используются значения по умолчанию из `runner/scout/candidates.py`. `SERVER_RUNNER_SCOUT_DEBUG=1` включает отладочный вывод поиска.
+Встроенные запросы, стек и фразы в `runner/scout/candidates.py` описывают автора (.NET, Azure, Украина). Поэтому, если своего `queries.txt` нет, поиск строится по `profile.local.md`: при первом запуске (и после каждого изменения профиля) DeepSeek Flash один раз выводит из профиля запросы, стек с весами, навыки и места для веб-поиска и 4 фразы «кто я» (без ссылок и адресов), а `runner/scout/search_profile.py` проверяет их и кладёт в `/var/lib/server-runner/scout/derived/`. Файл с тем же именем в `/etc/server-runner/scout/` всегда главнее выведенного. Если вывести не получилось и прошлых выведенных настроек нет, прогон не начинается и не пишет никому по чужим запросам. Со своим `queries.txt` ничего не выводится — тогда положите и `pitches.txt` или `notes.txt`, иначе в заметках будут встроенные фразы автора. `SERVER_RUNNER_SCOUT_DEBUG=1` включает отладочный вывод поиска.
 
 ### Приоритет рекрутеров
 

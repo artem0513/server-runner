@@ -273,6 +273,7 @@ class WeeklyCliTest(unittest.TestCase):
             profile = Path(directory) / "profile.md"
             profile.write_text("brief", encoding="utf-8")
             with patch("runner.scout.cli.run_invites", return_value=answer) as run_call, \
+                    patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 code = server_runner.main(["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite",
                                            "--profile", str(profile), *extra])
