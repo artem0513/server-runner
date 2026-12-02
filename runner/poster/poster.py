@@ -81,8 +81,10 @@ def load_topics() -> list[tuple[str, str, str]]:
     return topics
 
 
-# Up to this many topics per run before it gives up: every post needs an approved image.
-TOPIC_ATTEMPTS = 5
+# Every post needs a strong text and an approved image; when a topic gets neither, the run writes
+# about another topic, up to this many topics or this long (one topic takes about three minutes).
+TOPIC_ATTEMPTS = 15
+TOPIC_SEARCH_SECONDS = 90 * 60
 # How long a written post waits for the browser. An invitation run that started meanwhile holds it
 # for up to 30 invitations with pauses of up to ten minutes; a late post beats paying for it twice.
 PUBLISH_LOCK_WAIT_SECONDS = 5 * 3600
@@ -99,7 +101,8 @@ def vary_format(fmt: str, forced_format: str | None, rng=random) -> str:
 
 def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None, forced_format: str | None):
     recent = store.recent(30)
-    used = {post["topic"].casefold() for post in recent} | store.recent_topic_failures()
+    published = {post["topic"].casefold() for post in recent}
+    used = published | store.recent_topic_failures()
     ranked = store.ranked(20)
     format_scores: dict[str, list[int]] = {}
     for post in ranked:
@@ -113,7 +116,8 @@ def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None
             matches = [(forced_format or "mini_lesson", forced, "")]
         pool = matches
     if not pool:
-        pool = topics
+        # Out of fresh topics: a topic whose image failed lately beats repeating a recent post.
+        pool = [item for item in topics if item[1].casefold() not in published] or topics
     if forced_format:
         pool = [item for item in pool if item[0] == forced_format] or pool
 
@@ -134,9 +138,16 @@ def publish(args) -> None:
 
     draft = picked = None
     tried: set[str] = set()
+    deadline = time.monotonic() + TOPIC_SEARCH_SECONDS
     for attempt in range(TOPIC_ATTEMPTS):
+        if time.monotonic() >= deadline:
+            log(f"stopped after {attempt} topics: the search took {TOPIC_SEARCH_SECONDS // 60} minutes")
+            break
         # A topic that failed in this run (text or image) is not picked again in the same run.
-        fresh = [item for item in topics if item[1] not in tried] or topics
+        fresh = [item for item in topics if item[1] not in tried]
+        if not fresh:
+            log(f"every one of the {len(topics)} topics was tried in this run")
+            break
         fmt, topic, image_query = choose_topic(store, fresh, args.topic if attempt == 0 else None, args.format)
         tried.add(topic)
         fmt = vary_format(fmt, args.format)

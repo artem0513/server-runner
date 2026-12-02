@@ -247,7 +247,8 @@ class PublishFailureTest(TemporaryStore):
             (poster, "DB_FILE", self.root / "posts.sqlite3"),
             (poster, "IMAGE_DIR", self.root / "images"),
             (poster, "DIAGNOSTICS_DIR", self.root / "diagnostics"),
-            (poster, "load_topics", lambda: [("mini_lesson", "Queues", "")]),
+            (poster, "load_topics", lambda: [("mini_lesson", "Queues", "")]
+             + [("mini_lesson", f"Topic {index}", "") for index in range(20)]),
             (poster, "load_style", lambda: ""),
             (poster, "key_file", lambda: None),
             (poster.content, "read_api_key", lambda path: "key"),
@@ -292,7 +293,8 @@ class PublishFailureTest(TemporaryStore):
         unit = (Path(poster.__file__).resolve().parents[2] / "deploy/systemd/server-runner-post.service").read_text(
             encoding="utf-8")
         timeout_line = next(line for line in unit.splitlines() if line.startswith("TimeoutStartSec="))
-        self.assertGreater(int(timeout_line.split("=")[1]), self.lock_timeout + 3600)
+        self.assertGreater(int(timeout_line.split("=")[1]),
+                           self.lock_timeout + poster.TOPIC_SEARCH_SECONDS + 3600)
 
     def test_a_busy_browser_leaves_no_draft_that_would_burn_the_topic(self):
         from runner.browser.lock import BrowserBusy
@@ -339,7 +341,7 @@ class PublishFailureTest(TemporaryStore):
         def generate(api_key, style, topic, fmt, *rest):
             seen.append(topic)
             raise poster.content.LLMError("no draft reached 7/10")
-        topics = [("mini_lesson", f"Topic {index}", "") for index in range(6)]
+        topics = [("mini_lesson", f"Topic {index}", "") for index in range(poster.TOPIC_ATTEMPTS + 5)]
         with patch.object(poster, "load_topics", return_value=topics), \
                 patch.object(poster.content, "generate", side_effect=generate), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -381,6 +383,60 @@ class PublishFailureTest(TemporaryStore):
             poster.metrics(argparse.Namespace(days=21))
         self.assertEqual(self.store.recent()[0]["linkedin_url"], "https://example.invalid/p/9")
         self.assertEqual(self.store.latest_metrics(post["id"])["reactions"], 1)
+
+    def test_a_run_stops_once_every_topic_was_tried(self):
+        seen = []
+
+        def generate(api_key, style, topic, fmt, *rest):
+            seen.append(topic)
+            raise poster.content.LLMError("no draft reached 7/10")
+        topics = [("mini_lesson", f"Topic {index}", "") for index in range(4)]
+        with patch.object(poster, "load_topics", return_value=topics), \
+                patch.object(poster.content, "generate", side_effect=generate), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(sorted(seen), [f"Topic {index}" for index in range(4)])
+
+    def test_a_post_found_on_a_late_topic_is_published(self):
+        attempts = []
+        found = {"title": "File:Diagram.png", "path": str(self.root / "image.jpg"), "source": "Openverse",
+                 "license": "CC0"}
+
+        def find_image(topic, *rest):
+            attempts.append(topic)
+            if len(attempts) < 12:
+                raise poster.images.ImageError("no relevant image")
+            return dict(found)
+        with patch.object(poster.images, "find_image", side_effect=find_image), \
+                patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/9"), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(len(attempts), 12)
+        self.assertEqual(len(set(attempts)), 12)
+        self.assertEqual(self.store.recent()[0]["status"], "published")
+
+    def test_the_topic_search_stops_at_its_time_budget(self):
+        seen = []
+        clock = iter(range(0, 100_000, 20 * 60))
+
+        def generate(api_key, style, topic, fmt, *rest):
+            seen.append(topic)
+            raise poster.content.LLMError("no draft reached 7/10")
+        with patch.object(poster.content, "generate", side_effect=generate), \
+                patch.object(poster.time, "monotonic", side_effect=lambda: next(clock)), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        # The deadline is set at 0 + 90 min; checks come at 20, 40, 60, 80 and stop at 100 minutes.
+        self.assertEqual(len(seen), 4)
+
+    def test_out_of_fresh_topics_a_failed_one_beats_a_recent_post(self):
+        self.store.record_topic_failure("Old failure")
+        post_id = self.store.save_draft({"topic": "Recent post", "format": "mini_lesson", "text": "t",
+                                         "image_path": "", "image_title": ""})
+        self.store.mark_published(post_id, "https://example.invalid/p/1")
+        topics = [("mini_lesson", "Recent post", ""), ("mini_lesson", "Old failure", "")]
+        for _ in range(20):
+            self.assertEqual(poster.choose_topic(self.store, topics, None, None)[1], "Old failure")
 
     def test_a_topic_whose_text_fails_is_skipped_for_the_next_one(self):
         calls = []
