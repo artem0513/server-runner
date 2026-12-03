@@ -275,6 +275,10 @@ def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run:
         raise TrendError("the repost composer has no enabled Repost button")
     if dry_run:
         if screenshot:
+            # The editor may sit below the embedded post: the evidence shot shows the typed text.
+            session.evaluate(f"(() => {{ const e = document.querySelector({json.dumps(page.COMPOSER_EDITOR)});"
+                             " if (e) e.scrollIntoView({block: 'center'}); return !!e; })()")
+            time.sleep(0.5)
             session.screenshot(screenshot)
         _close_composer(session)
         return ""
