@@ -82,7 +82,12 @@ class Store:
             columns = {row["name"] for row in database.execute("PRAGMA table_info(inspirations)")}
             for column in ("media_path", "content_key"):
                 if column not in columns:
-                    database.execute(f"ALTER TABLE inspirations ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                    try:
+                        database.execute(f"ALTER TABLE inspirations ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError:
+                        # Another job starting at the same moment added it first.
+                        if column not in {row["name"] for row in database.execute("PRAGMA table_info(inspirations)")}:
+                            raise
 
     def connect(self) -> sqlite3.Connection:
         database = sqlite3.connect(self.path, timeout=30)

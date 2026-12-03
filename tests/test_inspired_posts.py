@@ -1,6 +1,7 @@
 """Posts modelled on popular posts: collection, topic rules, own wording, repost with thoughts."""
 
 import argparse
+import base64
 import contextlib
 import importlib
 import importlib.util
@@ -59,7 +60,53 @@ def tearDownModule():
 def raw_item(author="Ann Example", text="A long enough post text about interviews", reactions="1,252",
              comments="40", promoted=False, video=False, image=False):
     return {"author": author, "text": text, "promoted": promoted, "reactions": reactions, "comments": comments,
-            "reposts": "​", "video": video, "image": image, "group": False}
+            "reposts": "​", "video": video, "images": int(image)}
+
+
+class ImageCaptureSession:
+    def __init__(self, boxes):
+        self.boxes, self.calls = list(boxes), []
+
+    def evaluate(self, expression, **_):
+        return self.boxes.pop(0) if self.boxes else None
+
+    def call(self, method, params=None):
+        self.calls.append((method, params))
+        return {"data": base64.b64encode(b"jpeg-bytes").decode()}
+
+
+class ImageCaptureTest(unittest.TestCase):
+    def capture(self, boxes):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        destination = Path(directory.name) / "x" / "a.jpg"
+        session = ImageCaptureSession(boxes)
+        with patch.object(trends.time, "sleep"):
+            return trends.capture_image(session, "Ann", "A post text", destination), session, destination
+
+    def test_the_settled_box_is_saved(self):
+        box = {"x": 10, "y": 2400, "width": 500, "height": 400}
+        saved, session, destination = self.capture([dict(box, y=2000), box])
+        self.assertTrue(saved)
+        self.assertEqual(destination.read_bytes(), b"jpeg-bytes")
+        clip = session.calls[0][1]["clip"]
+        self.assertEqual((clip["x"], clip["y"], clip["width"], clip["height"]), (10, 2400, 500, 400))
+
+    def test_an_image_gone_after_settling_is_not_saved_at_an_old_position(self):
+        saved, session, destination = self.capture([{"x": 1, "y": 2, "width": 300, "height": 300}])
+        self.assertFalse(saved)
+        self.assertEqual(session.calls, [])
+        self.assertFalse(destination.exists())
+
+    def test_the_clip_is_measured_from_the_document_and_only_one_image_is_taken(self):
+        self.assertIn("window.scrollY", trends._IMAGE_BOX)  # noqa: SLF001
+        self.assertIn("images.length !== 1", trends._IMAGE_BOX)  # noqa: SLF001
+
+    def test_several_images_make_a_gallery_that_is_never_reposted(self):
+        self.assertEqual(trends.media_of({"images": 2}), "gallery")
+        self.assertEqual(trends.media_of({"images": 1}), "image")
+        carried = {"repost_ok": True, "media_carries_it": True, "media_allowed": True}
+        self.assertEqual(inspire.mode_for({"media": "gallery", "analysis": carried}), "own")
 
 
 class CountTest(unittest.TestCase):
@@ -335,6 +382,38 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("employers", prompt)
         self.assertEqual(call.call_args.args[1]["model"], "deepseek-flash")
 
+    def analyze_image(self, post_text, image_verdict, with_file=True):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        image = Path(directory.name) / "a.jpg"
+        if with_file:
+            image.write_bytes(b"jpeg")
+        verdict = {"allowed": True, "reason": "ok", "idea": "Monday standups", "post_text": post_text,
+                   "media_carries_it": True, "repost_ok": True}
+        replies = [answer(verdict), answer(image_verdict)]
+        with patch.object(content, "complete", side_effect=replies) as call:
+            result = inspire.analyze("key", {"text": "page text 2d 1,200", "author": "A", "reactions": 500,
+                                             "comments": 50, "media": "image", "media_path": str(image)})
+        return result, call
+
+    def test_the_image_itself_must_pass_before_a_repost(self):
+        result, call = self.analyze_image("When the standup lasts longer than the sprint", {"allowed": True})
+        self.assertTrue(result["analysis"]["media_allowed"])
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(inspire.mode_for(dict(result, media="image")), "repost")
+        for image_verdict in ({"allowed": False}, {"allowed": "yes"}, {}):
+            with self.subTest(image_verdict=image_verdict):
+                result, _ = self.analyze_image("When the standup lasts longer than the sprint", image_verdict)
+                self.assertFalse(result["analysis"]["media_allowed"])
+
+    def test_without_own_text_or_a_saved_image_there_is_no_image_check(self):
+        for post_text, with_file in (("", True), ("Some words of the post", False)):
+            with self.subTest(post_text=post_text, with_file=with_file):
+                result, call = self.analyze_image(post_text, {"allowed": True}, with_file)
+                self.assertFalse(result["analysis"]["media_allowed"])
+                self.assertEqual(call.call_count, 1)
+        self.assertEqual(result["content_key"], inspire.content_key("A", "Some words of the post"))
+
     def test_anything_but_an_explicit_yes_is_blocked(self):
         for verdict in ({"allowed": "yes", "idea": "x"}, {"allowed": True, "idea": ""}, {}):
             with self.subTest(verdict=verdict):
@@ -357,6 +436,7 @@ class LocalChecksTest(unittest.TestCase):
         self.assertIn("banned", inspire.local_problem(base + " — really", ORIGINAL, "own"))
         self.assertEqual(inspire.local_problem(base + " \U0001F600", ORIGINAL, "own"), "emoji")
         self.assertEqual(inspire.local_problem(base + " \u2705", ORIGINAL, "own"), "emoji")
+        self.assertEqual(inspire.local_problem(base + " 1\ufe0f\u20e3", ORIGINAL, "own"), "emoji")
         self.assertIn("banned", inspire.local_problem(base + " https://example.invalid", ORIGINAL, "own"))
         self.assertIn("length", inspire.local_problem("short", ORIGINAL, "own"))
         self.assertIn("length", inspire.local_problem(base * 2, ORIGINAL, "repost"))

@@ -55,7 +55,7 @@ _READ_ITEMS = """(() => {
       comments: counter(label => label === C.COMMENT_LABEL),
       reposts: counter(label => label === C.REPOST_LABEL),
       video: !!item.querySelector('video'),
-      image: !!Array.from(item.querySelectorAll('img')).find(img => img.alt === C.POST_IMAGE_ALT),
+      images: Array.from(item.querySelectorAll('img')).filter(img => img.alt === C.POST_IMAGE_ALT).length,
     };
   }).filter(item => item.author);
 })()"""
@@ -73,12 +73,14 @@ _IMAGE_BOX = """(() => {
       .find(b => (b.getAttribute('aria-label') || '') === C.POST_AUTHOR_PREFIX + author);
     return menu && short(item.innerText, 4000).includes(head);
   });
-  const img = item && Array.from(item.querySelectorAll('img')).find(img => img.alt === C.POST_IMAGE_ALT);
-  if (!img) return null;
+  const images = item ? Array.from(item.querySelectorAll('img')).filter(img => img.alt === C.POST_IMAGE_ALT) : [];
+  if (images.length !== 1) return null;
+  const img = images[0];
   img.scrollIntoView({block: 'center'});
   const box = img.getBoundingClientRect();
   if (box.width < 50 || box.height < 50) return null;
-  return {x: box.x, y: box.y, width: box.width, height: box.height};
+  // The screenshot clip is measured from the top of the document, the box from the window.
+  return {x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height};
 })()"""
 
 
@@ -96,7 +98,10 @@ def capture_image(session: cdp.Session, author: str, text: str, destination: Pat
     if not box:
         return False
     time.sleep(1.0)
-    box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author))) or box
+    # Measured again once the page has settled; an image gone by then is not saved at an old position.
+    box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author)))
+    if not box:
+        return False
     shot = session.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85, "clip": {
         "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"], "scale": 1}})
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +129,11 @@ def item_key(author: str, text: str) -> str:
 
 
 def media_of(item: dict) -> str:
-    return "video" if item.get("video") else "image" if item.get("image") else "text"
+    """text, image (exactly one image), gallery (several: never reposted, only one could be checked) or video."""
+    if item.get("video"):
+        return "video"
+    images = int(item.get("images") or 0)
+    return "gallery" if images > 1 else "image" if images == 1 else "text"
 
 
 def source_urls(queries: list[str], include_feed: bool = True) -> list[str]:

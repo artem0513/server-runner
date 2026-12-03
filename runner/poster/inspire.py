@@ -29,6 +29,8 @@ MAX_SHARED_5GRAMS = 0.08
 REPOST_MEDIA = ("image",)
 # Lengths of the pattern fields handed to the writer (they come from a model that read other people's text).
 PATTERN_FIELD_LIMIT = 300
+# Emoji presentation selector and the keycap mark: "1" + these renders as a keycap emoji.
+EMOJI_MARKS = ("\ufe0f", "\u20e3")
 
 TOPIC_RULES = """\
 Allowed: situations of working life in tech: offices, remote work, meetings, deadlines, job
@@ -195,10 +197,14 @@ def analyze(api_key: str, item: dict) -> dict:
     analysis["repost_ok"] = verdict.get("repost_ok") is True
     analysis["media_allowed"] = False
     allowed = verdict.get("allowed") is True and bool(analysis["idea"])
-    if allowed and item.get("media") in REPOST_MEDIA and item.get("media_path") and Path(item["media_path"]).is_file():
+    # Only the post's own text identifies it again on another day (the page text carries counters and
+    # its age); a post without one is never reposted, as a second copy could not be recognised.
+    key = content_key(item.get("author", ""), analysis["post_text"])
+    if (allowed and key and item.get("media") in REPOST_MEDIA and item.get("media_path")
+            and Path(item["media_path"]).is_file()):
         analysis["media_allowed"], analysis["media_check"] = check_media(api_key, Path(item["media_path"]))
     return {"allowed": allowed, "reason": str(verdict.get("reason") or "")[:300], "analysis": analysis,
-            "content_key": content_key(item.get("author", ""), analysis["post_text"] or item.get("text", ""))}
+            "content_key": key}
 
 
 def words(text: str) -> list[str]:
@@ -222,7 +228,7 @@ def local_problem(text: str, original: str, mode: str) -> str:
     match = _SLOP.search(text)
     if match:
         return f"banned phrase {match.group(0)!r}"
-    if any(ord(ch) > 0xFFFF or unicodedata.category(ch) == "So" for ch in text):
+    if any(ord(ch) > 0xFFFF or unicodedata.category(ch) == "So" or ch in EMOJI_MARKS for ch in text):
         return "emoji"
     if shared_ngram_share(text, original) > MAX_SHARED_5GRAMS:
         return "too close to the original"
