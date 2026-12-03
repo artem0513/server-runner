@@ -5,10 +5,12 @@ takes each post's link from its menu's copy-link item. Every selector and label 
 linkedin_page.
 """
 
+import base64
 import hashlib
 import json
 import re
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 from runner.browser import cdp
@@ -25,6 +27,8 @@ ITEM_TEXT_LIMIT = 3000
 # How long the repost menu and composer may take to appear, and the post to be confirmed.
 REPOST_STEP_SECONDS = 15.0
 REPOST_CONFIRM_SECONDS = 40
+# After this many posts read with not a single counter, the page markup has changed: fail loudly.
+MARKUP_CHECK_ITEMS = 20
 
 _COUNT = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([KkMm]?)$")
 
@@ -52,18 +56,52 @@ _READ_ITEMS = """(() => {
       reposts: counter(label => label === C.REPOST_LABEL),
       video: !!item.querySelector('video'),
       image: !!Array.from(item.querySelectorAll('img')).find(img => img.alt === C.POST_IMAGE_ALT),
-      group: links.some(href => href.includes(encodeURIComponent(C.GROUP_POST_MARK)) || href.includes(C.GROUP_POST_MARK)),
     };
   }).filter(item => item.author);
 })()"""
 
 _CONSTANTS = json.dumps({name: getattr(page, name) for name in (
     "FEED_ITEM", "POST_AUTHOR_PREFIX", "PROMOTED_TEXT", "REACTION_BUTTON_PREFIX", "COMMENT_LABEL",
-    "REPOST_LABEL", "SEE_MORE_TEXT", "POST_IMAGE_ALT", "GROUP_POST_MARK")})
+    "REPOST_LABEL", "SEE_MORE_TEXT", "POST_IMAGE_ALT")})
+
+_IMAGE_BOX = """(() => {
+  const C = %s;
+  const head = %s, author = %s;
+  const short = (s, n) => (s || '').replace(/\\s+/g, ' ').trim().slice(0, n);
+  const item = Array.from(document.querySelectorAll(C.FEED_ITEM)).find(item => {
+    const menu = Array.from(item.querySelectorAll('button'))
+      .find(b => (b.getAttribute('aria-label') || '') === C.POST_AUTHOR_PREFIX + author);
+    return menu && short(item.innerText, 4000).includes(head);
+  });
+  const img = item && Array.from(item.querySelectorAll('img')).find(img => img.alt === C.POST_IMAGE_ALT);
+  if (!img) return null;
+  img.scrollIntoView({block: 'center'});
+  const box = img.getBoundingClientRect();
+  if (box.width < 50 || box.height < 50) return null;
+  return {x: box.x, y: box.y, width: box.width, height: box.height};
+})()"""
 
 
 class TrendError(RuntimeError):
     pass
+
+
+class RepostUncertain(TrendError):
+    """The submit button was pressed but the page did not confirm: the repost may be live."""
+
+
+def capture_image(session: cdp.Session, author: str, text: str, destination: Path) -> bool:
+    """Save the post's image as shown on the page, for the topic check of a repost; False when none."""
+    box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author)))
+    if not box:
+        return False
+    time.sleep(1.0)
+    box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author))) or box
+    shot = session.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85, "clip": {
+        "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"], "scale": 1}})
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(base64.b64decode(shot["data"]))
+    return True
 
 
 def parse_count(text: str) -> int:
@@ -100,10 +138,14 @@ def popular(item: dict, min_reactions: int, min_comments: int) -> bool:
 
 
 def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_comments: int,
-            known: set[str], limit: int, log=lambda message: None) -> list[dict]:
-    """Popular posts on these pages, each with its link; posts whose key is in `known` are skipped."""
+            known: set[str], limit: int, log=lambda message: None, media_dir: Path | None = None) -> list[dict]:
+    """Popular posts on these pages, each with its link; posts whose key is in `known` are skipped.
+
+    With media_dir, the image of an image post is saved there as <key>.jpg (`media_path`).
+    """
     found: list[dict] = []
     seen = set(known)
+    items_read = counters_read = 0
     for url in urls:
         if len(found) >= limit:
             break
@@ -113,6 +155,9 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
             for raw in session.evaluate(_READ_ITEMS % (_CONSTANTS, ITEM_TEXT_LIMIT)) or []:
                 if raw.get("promoted"):
                     continue
+                items_read += 1
+                if any((raw.get(name) or "").strip() for name in ("reactions", "comments", "reposts")):
+                    counters_read += 1
                 item = dict(raw, reactions=parse_count(raw.get("reactions")),
                             comments=parse_count(raw.get("comments")), reposts=parse_count(raw.get("reposts")))
                 key = item_key(item["author"], item["text"])
@@ -124,16 +169,25 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
                 except (engage.EngageError, cdp.BrowserError) as error:
                     log(f"no link for a post by {item['author']}: {error}")
                     continue
-                found.append({"key": key, "link": link, "author": item["author"], "text": item["text"],
-                              "reactions": item["reactions"], "comments": item["comments"],
-                              "reposts": item["reposts"], "media": media_of(item), "group": item["group"],
-                              "source": url})
+                entry = {"key": key, "link": link, "author": item["author"], "text": item["text"],
+                         "reactions": item["reactions"], "comments": item["comments"],
+                         "reposts": item["reposts"], "media": media_of(item), "source": url, "media_path": ""}
+                if media_dir is not None and entry["media"] == "image":
+                    path = media_dir / f"{key.split(':')[-1]}.jpg"
+                    try:
+                        if capture_image(session, item["author"], item["text"], path):
+                            entry["media_path"] = str(path)
+                    except (cdp.BrowserError, KeyError, ValueError, OSError) as error:
+                        log(f"could not save the image of the post by {item['author']}: {error}")
+                found.append(entry)
                 if len(found) >= limit:
                     break
             if len(found) >= limit:
                 break
             session.evaluate(f"window.scrollBy(0, {SCROLL_PIXELS})")
             time.sleep(SCROLL_PAUSE_SECONDS)
+        if items_read >= MARKUP_CHECK_ITEMS and not counters_read:
+            raise TrendError(f"{items_read} posts read without a single counter: the page markup has changed")
     return found
 
 
@@ -171,7 +225,8 @@ def _close_composer(session: cdp.Session) -> None:
         time.sleep(1.5)
 
 
-def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run: bool = False) -> str:
+def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run: bool = False,
+                         screenshot: str = "") -> str:
     """Repost the post behind `link` with `text` on top; the new post's URL, or "" when not shown.
 
     Only the menu item that adds the account's own text is ever clicked, never an instant repost.
@@ -185,13 +240,15 @@ def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run:
     if not button:
         raise TrendError("the post has no Repost button")
     session.click_xy(button["x"], button["y"])
-    item = _wait_point(session, (
-        "Array.from(document.querySelectorAll('[role=\"button\"]'))"
-        f".find(e => (e.innerText || '').trim() === {json.dumps(page.REPOST_WITH_THOUGHTS_TEXT)})"),
-        REPOST_STEP_SECONDS)
-    if not item:
+    # The item is clicked as an element, not at a screen position: the instant-repost item sits right
+    # next to it, and a menu still moving must never turn this click into an instant repost.
+    finder = ("Array.from(document.querySelectorAll('[role=\"button\"]'))"
+              f".find(e => (e.innerText || '').trim() === {json.dumps(page.REPOST_WITH_THOUGHTS_TEXT)})")
+    if not _wait_point(session, finder, REPOST_STEP_SECONDS):
         raise TrendError("the Repost menu has no item for reposting with a text")
-    session.click_xy(item["x"], item["y"])
+    time.sleep(1.0)
+    if not session.evaluate(f"(() => {{ const el = {finder}; if (!el) return false; el.click(); return true; }})()"):
+        raise TrendError("the item for reposting with a text went away")
     if not session.wait_for(f"!!document.querySelector({json.dumps(page.COMPOSER_EDITOR)})",
                             timeout=REPOST_STEP_SECONDS, interval=0.8):
         raise TrendError("the repost composer did not open")
@@ -208,6 +265,8 @@ def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run:
         _close_composer(session)
         raise TrendError("the repost composer has no enabled Repost button")
     if dry_run:
+        if screenshot:
+            session.screenshot(screenshot)
         _close_composer(session)
         return ""
     session.click_xy(submit["x"], submit["y"])
@@ -222,4 +281,4 @@ def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run:
                     return url
                 time.sleep(1.0)
             return ""
-    raise TrendError("the repost was not confirmed by the page")
+    raise RepostUncertain("the repost was not confirmed by the page")

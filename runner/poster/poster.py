@@ -38,6 +38,8 @@ TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
+# Images of collected posts, saved as shown in the feed for the topic check before a repost.
+INSPIRATION_MEDIA_DIR = DATA_DIR / "inspirations"
 DRAFT_DIR = DATA_DIR / "drafts"
 DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
 
@@ -167,8 +169,9 @@ def collect(args) -> None:
         try:
             found = linkedin_trends.collect(
                 session, linkedin_trends.source_urls(trend_queries()), min_reactions=MIN_TREND_REACTIONS,
-                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log)
-        except cdp.BrowserError:
+                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log,
+                media_dir=INSPIRATION_MEDIA_DIR)
+        except (cdp.BrowserError, linkedin_trends.TrendError):
             Recorder("collect", DIAGNOSTICS_DIR).capture(session, "collect-failed")
             raise
         finally:
@@ -187,15 +190,24 @@ def collect(args) -> None:
         except content.LLMError as error:
             log(f"could not judge the post by {item['author']}: {error}")
             continue
-        store.judge_inspiration(item["key"], verdict["allowed"], verdict["reason"], verdict["analysis"])
+        store.judge_inspiration(item["key"], verdict["allowed"], verdict["reason"], verdict["analysis"],
+                                verdict.get("content_key", ""))
         judged["allowed" if verdict["allowed"] else "blocked"] += 1
         log(f"{'allowed' if verdict['allowed'] else 'blocked'}: {item['author']} "
             f"({item['reactions']}/{item['comments']}, {item['media']}): {verdict['reason']}")
     print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
 
 
-def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float):
-    """A post written from a collected popular post: (post, picked, alt), or None when none worked."""
+def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
+                      dry_run: bool = False):
+    """A post written from a collected popular post: (post, picked, alt), or None when none worked.
+
+    A dry run marks nothing: the same posts stay available for the real run.
+    """
+    def failed(key: str, reason: str) -> None:
+        if not dry_run:
+            store.mark_inspiration(key, "failed", reason)
+
     for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_ATTEMPTS):
         if time.monotonic() >= deadline:
             return None
@@ -208,7 +220,7 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             raise
         except content.LLMError as error:
             log(f"no good text: {error}")
-            store.mark_inspiration(item["key"], "failed", str(error))
+            failed(item["key"], str(error))
             continue
         log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
         post = {"topic": draft["topic"], "format": "repost" if mode == "repost" else "inspired",
@@ -226,7 +238,7 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             found = images.find_image(draft["topic"], draft["image_queries"], IMAGE_DIR, vision)
         except images.ImageError as error:
             log(f"no usable image: {error}")
-            store.mark_inspiration(item["key"], "failed", f"no image: {error}")
+            failed(item["key"], f"no image: {error}")
             continue
         post.update(image_path=found["path"], image_title=found["title"], image_page=found.get("page_url", ""),
                     image_credit=found.get("credit", ""), image_license=found.get("license", ""))
@@ -243,7 +255,7 @@ def publish(args) -> None:
 
     chosen = None
     if not (args.topic or args.format or getattr(args, "no_inspired", False)):
-        chosen = from_inspirations(api_key, style, store, recent, deadline)
+        chosen = from_inspirations(api_key, style, store, recent, deadline, dry_run=args.dry_run)
     if chosen is None:
         chosen = from_topics(args, api_key, style, store, recent, deadline)
     post, picked, alt = chosen
@@ -322,7 +334,12 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
         text = post["text"]
         try:
             if post["format"] == "repost":
-                url = linkedin_trends.repost_with_thoughts(session, post["image_page"], text, dry_run=args.dry_run)
+                shot = ""
+                if args.dry_run:
+                    DRAFT_DIR.mkdir(parents=True, exist_ok=True)
+                    shot = str(DRAFT_DIR / f"repost-{int(time.time())}.png")
+                url = linkedin_trends.repost_with_thoughts(session, post["image_page"], text, dry_run=args.dry_run,
+                                                           screenshot=shot)
             elif args.dry_run:
                 linkedin_ui.prepare(session, text, picked["path"], alt)
                 url = ""
@@ -332,7 +349,9 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
             store.mark_failed(post_id)
             if post.get("inspiration") and not args.dry_run:
-                store.mark_inspiration(post["inspiration"], "failed", f"publishing failed: {error}")
+                # After the submit click the repost may be live: never use that post again either way.
+                status = "used" if isinstance(error, linkedin_trends.RepostUncertain) else "failed"
+                store.mark_inspiration(post["inspiration"], status, f"publishing: {error}")
             raise
         if args.dry_run:
             DRAFT_DIR.mkdir(parents=True, exist_ok=True)

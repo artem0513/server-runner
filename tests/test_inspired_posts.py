@@ -150,9 +150,9 @@ class CollectTest(unittest.TestCase):
 class RepostSession:
     """A post page with a Repost button, its menu and the composer; records clicks and key presses."""
 
-    def __init__(self, menu=True, submit=True):
-        self.menu, self.submit = menu, submit
-        self.clicks, self.keys, self.typed = [], [], []
+    def __init__(self, menu=True, submit=True, confirms=True):
+        self.menu, self.submit, self.confirms = menu, submit, confirms
+        self.clicks, self.keys, self.typed, self.shots = [], [], [], []
         self.dialog_open = False
 
     def navigate(self, url, timeout=90.0):
@@ -163,6 +163,11 @@ class RepostSession:
             return "https://www.linkedin.com/feed/update/urn:li:activity:7534164527563702275/"
         if f"=== {json.dumps(page.REPOST_LABEL)})" in expression and "aria-label" in expression:
             return {"x": 10, "y": 10, "what": "repost"}
+        if json.dumps(page.REPOST_WITH_THOUGHTS_TEXT) in expression and "el.click()" in expression:
+            # The item is clicked as an element; recorded at its position to check the order.
+            if self.menu:
+                self.clicks.append((20, 20))
+            return self.menu
         if json.dumps(page.REPOST_WITH_THOUGHTS_TEXT) in expression:
             return {"x": 20, "y": 20, "what": "thoughts"} if self.menu else None
         if json.dumps(page.REPOST_SUBMIT_TEXT) in expression and "!b.disabled" in expression:
@@ -185,8 +190,11 @@ class RepostSession:
 
     def click_xy(self, x, y):
         self.clicks.append((x, y))
-        if (x, y) == (30, 30):
+        if (x, y) == (30, 30) and self.confirms:
             self.posted = True
+
+    def screenshot(self, path):
+        self.shots.append(path)
 
     def insert_text(self, text):
         self.typed.append(text)
@@ -201,17 +209,30 @@ class RepostSession:
 
 
 class RepostTest(unittest.TestCase):
-    def repost(self, session, dry_run):
+    def repost(self, session, dry_run, screenshot=""):
         with patch.object(trends.time, "sleep"), patch.object(trends.engage.time, "sleep"), \
                 patch.object(trends.linkedin_ui.time, "sleep"):
-            return trends.repost_with_thoughts(session, "https://lnkd.in/x", "My own take on it.", dry_run=dry_run)
+            return trends.repost_with_thoughts(session, "https://lnkd.in/x", "My own take on it.", dry_run=dry_run,
+                                               screenshot=screenshot)
 
     def test_a_dry_run_types_the_text_and_discards_it_without_reposting(self):
         session = RepostSession()
-        self.assertEqual(self.repost(session, dry_run=True), "")
+        self.assertEqual(self.repost(session, dry_run=True, screenshot="shot.png"), "")
         self.assertEqual(session.typed, ["My own take on it."])
         self.assertNotIn((30, 30), session.clicks)
         self.assertIn("Escape", session.keys)
+        self.assertEqual(session.shots, ["shot.png"])
+
+    def test_the_with_thoughts_item_is_clicked_as_an_element_never_by_position(self):
+        source = Path(trends.__file__).read_text(encoding="utf-8")
+        body = source.split("def repost_with_thoughts", 1)[1]
+        self.assertEqual(body.count("session.click_xy("), 2)  # the Repost button and the submit button only
+
+    def test_an_unconfirmed_repost_is_reported_as_possibly_live(self):
+        session = RepostSession(confirms=False)
+        with self.assertRaises(trends.RepostUncertain):
+            self.repost(session, dry_run=False)
+        self.assertIn((30, 30), session.clicks)
 
     def test_a_real_run_clicks_repost_menu_item_and_submit_in_order(self):
         session = RepostSession()
@@ -228,6 +249,35 @@ class RepostTest(unittest.TestCase):
         source = Path(trends.__file__).read_text(encoding="utf-8")
         self.assertNotIn("instantly", source.lower())
         self.assertEqual(page.REPOST_WITH_THOUGHTS_TEXT, "Repost with thoughts")
+
+
+class StoreReviewTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "posts.sqlite3"
+
+    def test_an_older_database_gets_the_new_columns(self):
+        import sqlite3
+        with contextlib.closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("""CREATE TABLE inspirations (key TEXT PRIMARY KEY, link TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', reactions INTEGER NOT NULL DEFAULT 0,
+                comments INTEGER NOT NULL DEFAULT 0, reposts INTEGER NOT NULL DEFAULT 0,
+                media TEXT NOT NULL DEFAULT 'text', source TEXT NOT NULL DEFAULT '', collected_ts REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'new', reason TEXT NOT NULL DEFAULT '',
+                analysis TEXT NOT NULL DEFAULT '{}', used_ts REAL)""")
+        store = store_module.Store(self.path)
+        store.add_inspirations([{"key": "a", "link": "l", "media_path": "a.jpg"}])
+        self.assertEqual(store.inspirations("new")[0]["media_path"], "a.jpg")
+
+    def test_the_same_post_found_twice_is_used_once(self):
+        store = store_module.Store(self.path)
+        store.add_inspirations([{"key": "a", "link": "l1"}, {"key": "b", "link": "l2"}])
+        same = inspire.content_key("Author", "Same words here, found in the feed and in search.")
+        store.judge_inspiration("a", True, "ok", {"idea": "i"}, same)
+        store.judge_inspiration("b", True, "ok", {"idea": "i"}, same)
+        self.assertEqual([row["key"] for row in store.inspirations("allowed")], ["a"])
+        self.assertEqual(store.inspirations("blocked")[0]["reason"], "duplicate of a post collected before")
 
 
 class StoreTest(unittest.TestCase):
@@ -306,14 +356,17 @@ class LocalChecksTest(unittest.TestCase):
         self.assertIn("banned", inspire.local_problem("Here's the thing. " + base, ORIGINAL, "own"))
         self.assertIn("banned", inspire.local_problem(base + " — really", ORIGINAL, "own"))
         self.assertEqual(inspire.local_problem(base + " \U0001F600", ORIGINAL, "own"), "emoji")
+        self.assertEqual(inspire.local_problem(base + " \u2705", ORIGINAL, "own"), "emoji")
         self.assertIn("banned", inspire.local_problem(base + " https://example.invalid", ORIGINAL, "own"))
         self.assertIn("length", inspire.local_problem("short", ORIGINAL, "own"))
         self.assertIn("length", inspire.local_problem(base * 2, ORIGINAL, "repost"))
 
     def test_the_mode_follows_the_media(self):
-        carried = {"repost_ok": True, "media_carries_it": True}
-        self.assertEqual(inspire.mode_for({"media": "video", "analysis": carried}), "repost")
+        carried = {"repost_ok": True, "media_carries_it": True, "media_allowed": True}
+        self.assertEqual(inspire.mode_for({"media": "video", "analysis": carried}), "own")
         self.assertEqual(inspire.mode_for({"media": "image", "analysis": carried}), "repost")
+        self.assertEqual(inspire.mode_for({"media": "image", "analysis": dict(carried, media_allowed=False)}),
+                         "own")
         self.assertEqual(inspire.mode_for({"media": "text", "analysis": carried}), "own")
         self.assertEqual(inspire.mode_for({"media": "image", "analysis": dict(carried, repost_ok=False)}), "own")
         self.assertEqual(inspire.mode_for({"media": "image", "analysis": dict(carried, media_carries_it=False)}),
@@ -331,7 +384,8 @@ class WriteTest(unittest.TestCase):
         return {"key": "k", "media": media, "reactions": 900, "comments": 80, "text": ORIGINAL,
                 "analysis": {"post_text": ORIGINAL, "idea": "interview questions vs real work", "hook": "situation",
                              "structure": "setup-twist-question", "why_it_works": "relatable",
-                             "media_carries_it": media != "text", "repost_ok": True}}
+                             "media_carries_it": media != "text", "repost_ok": True,
+                             "media_allowed": media == "image"}}
 
     def run_write(self, drafts, score, media="text"):
         replies = [answer(draft) for draft in drafts]
@@ -363,8 +417,11 @@ class WriteTest(unittest.TestCase):
 
     def test_a_repost_text_is_short_and_needs_no_image(self):
         text = "Ran this exact interview loop last spring. The whiteboard won, but only just."
-        result, _ = self.run_write([{"title": "t", "text": text}] * 3, 9, media="video")
+        result, call = self.run_write([{"title": "t", "text": text}] * 3, 9, media="image")
         self.assertEqual(result["mode"], "repost")
+        writer = " ".join(m["content"] for m in call.call_args_list[0].args[1]["messages"])
+        self.assertIn(content.UNTRUSTED_OPEN, writer)
+        self.assertNotIn(ORIGINAL[:40], writer)
 
 
 class PublishTest(unittest.TestCase):
@@ -405,7 +462,8 @@ class PublishTest(unittest.TestCase):
         self.store.add_inspirations([{"key": key, "link": f"https://lnkd.in/{key}", "author": f"Author {key}",
                                       "text": ORIGINAL, "reactions": reactions, "comments": 40, "media": media}])
         self.store.judge_inspiration(key, True, "ok", {"idea": "idea", "post_text": ORIGINAL,
-                                                       "media_carries_it": carries, "repost_ok": True})
+                                                       "media_carries_it": carries, "repost_ok": True,
+                                                       "media_allowed": True})
 
     def run_publish(self, dry_run=False, write=None, find_image=None, **flags):
         args = argparse.Namespace(topic=None, format=None, dry_run=dry_run, no_inspired=False)
@@ -425,8 +483,8 @@ class PublishTest(unittest.TestCase):
             poster.publish(args)
         return repost, own, prepare
 
-    def test_a_post_whose_video_carries_it_is_reposted_with_own_text(self):
-        self.add("v", "video")
+    def test_a_post_whose_image_carries_it_is_reposted_with_own_text(self):
+        self.add("v", "image")
         repost, own, _ = self.run_publish()
         repost.assert_called_once()
         self.assertEqual(repost.call_args.args[1:], ("https://lnkd.in/v", OWN_TEXT))
@@ -455,11 +513,41 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(own.call_args.args[1], "A topic post")
         self.assertEqual(self.store.inspirations("failed")[0]["key"], "t")
 
-    def test_a_dry_run_reposts_nothing_and_keeps_the_pattern(self):
+    def test_a_video_post_is_never_reposted(self):
         self.add("v", "video")
+        repost, own, _ = self.run_publish()
+        repost.assert_not_called()
+        self.assertEqual(self.store.recent(1)[0]["format"], "inspired")
+
+    def test_a_dry_run_reposts_nothing_and_keeps_the_pattern(self):
+        self.add("v", "image")
         repost, _, _ = self.run_publish(dry_run=True)
         self.assertTrue(repost.call_args.kwargs["dry_run"])
+        self.assertTrue(repost.call_args.kwargs["screenshot"])
         self.assertEqual([row["key"] for row in self.store.inspirations("allowed")], ["v"])
+
+    def test_a_dry_run_marks_no_pattern_failed(self):
+        self.add("t", "text")
+
+        def no_image(*args, **kwargs):
+            if args[0] == "Interview loops":
+                raise poster.images.ImageError("nothing")
+            return dict(self.picked)
+        self.run_publish(dry_run=True, find_image=no_image)
+        self.assertEqual([row["key"] for row in self.store.inspirations("allowed")], ["t"])
+
+    def test_a_repost_unconfirmed_after_the_click_is_never_used_again(self):
+        self.add("v", "image")
+        with patch.object(poster.linkedin_trends, "repost_with_thoughts",
+                          side_effect=poster.linkedin_trends.RepostUncertain("not confirmed")), \
+                patch.object(poster, "Recorder"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(poster.inspire, "write", return_value={
+                    "text": OWN_TEXT, "title": "t", "topic": "t", "image_queries": [], "mode": "repost",
+                    "critic": {}}):
+            with self.assertRaises(poster.linkedin_trends.RepostUncertain):
+                poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False, no_inspired=False))
+        self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
 
     def test_a_forced_topic_or_the_flag_skips_the_patterns(self):
         self.add("v", "video")

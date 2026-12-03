@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS inspirations (
     media TEXT NOT NULL DEFAULT 'text',
     source TEXT NOT NULL DEFAULT '',
     collected_ts REAL NOT NULL,
+    media_path TEXT NOT NULL DEFAULT '',
+    content_key TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'new',
     reason TEXT NOT NULL DEFAULT '',
     analysis TEXT NOT NULL DEFAULT '{}',
@@ -76,6 +78,11 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as database, database:
             database.executescript(SCHEMA)
+            # A database made before these columns existed gets them here (CREATE TABLE does not add them).
+            columns = {row["name"] for row in database.execute("PRAGMA table_info(inspirations)")}
+            for column in ("media_path", "content_key"):
+                if column not in columns:
+                    database.execute(f"ALTER TABLE inspirations ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     def connect(self) -> sqlite3.Connection:
         database = sqlite3.connect(self.path, timeout=30)
@@ -214,11 +221,12 @@ class Store:
             for item in items:
                 cursor = database.execute(
                     """INSERT OR IGNORE INTO inspirations
-                       (key, link, author, text, reactions, comments, reposts, media, source, collected_ts)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (key, link, author, text, reactions, comments, reposts, media, source, collected_ts,
+                        media_path)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (item["key"], item["link"], item.get("author", ""), item.get("text", ""),
                      int(item.get("reactions", 0)), int(item.get("comments", 0)), int(item.get("reposts", 0)),
-                     item.get("media", "text"), item.get("source", ""), time.time()))
+                     item.get("media", "text"), item.get("source", ""), time.time(), item.get("media_path", "")))
                 added += cursor.rowcount
         return added
 
@@ -240,10 +248,16 @@ class Store:
             result.append(item)
         return result
 
-    def judge_inspiration(self, key: str, allowed: bool, reason: str, analysis: dict) -> None:
+    def judge_inspiration(self, key: str, allowed: bool, reason: str, analysis: dict, content_key: str = "") -> None:
+        """Record the verdict; a post whose own text was collected before (feed and search, another day)
+        is blocked as a duplicate, so one post is never used twice."""
         with closing(self.connect()) as database, database:
-            database.execute("UPDATE inspirations SET status = ?, reason = ?, analysis = ? WHERE key = ?",
-                             ("allowed" if allowed else "blocked", reason[:300], dumps(analysis), key))
+            if allowed and content_key and database.execute(
+                    "SELECT 1 FROM inspirations WHERE content_key = ? AND key <> ?", (content_key, key)).fetchone():
+                allowed, reason = False, "duplicate of a post collected before"
+            database.execute(
+                "UPDATE inspirations SET status = ?, reason = ?, analysis = ?, content_key = ? WHERE key = ?",
+                ("allowed" if allowed else "blocked", reason[:300], dumps(analysis), content_key, key))
 
     def mark_inspiration(self, key: str, status: str, reason: str = "") -> None:
         """used: a post was published from it; failed: no acceptable post came out of it."""
