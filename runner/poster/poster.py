@@ -114,6 +114,8 @@ TREND_LIMIT = 30
 COLLECT_LOCK_WAIT_SECONDS = 1800
 # Collected posts a publish run tries before it falls back to the topic list.
 INSPIRATION_ATTEMPTS = 6
+# Allowed collected posts read to choose those attempts from.
+INSPIRATION_POOL = 50
 
 
 def vary_format(fmt: str, forced_format: str | None, rng=random) -> str:
@@ -208,7 +210,11 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
         if not dry_run:
             store.mark_inspiration(key, "failed", reason)
 
-    for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_ATTEMPTS):
+    allowed = store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL)
+    # A repost needs no image search, the step most own posts fail at, so those go first;
+    # within each kind the most popular post goes first.
+    allowed.sort(key=lambda item: inspire.mode_for(item) != "repost")
+    for item in allowed[:INSPIRATION_ATTEMPTS]:
         if time.monotonic() >= deadline:
             return None
         mode = inspire.mode_for(item)

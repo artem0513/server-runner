@@ -575,6 +575,18 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
         self.assertEqual(self.events, ["lock", "unlock"])
 
+    def test_a_repost_goes_before_a_more_popular_text_post(self):
+        self.add("t", "text", reactions=5000)
+        self.add("v", "image", reactions=200)
+        repost, own, _ = self.run_publish()
+        repost.assert_called_once()
+        own.assert_not_called()
+        self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
+
+    def test_the_collect_job_starts_the_browser_itself(self):
+        unit = (Path(poster.__file__).resolve().parents[2] / "deploy/systemd/server-runner-collect.service")
+        self.assertIn("ExecStartPre=+/usr/bin/systemctl start scout-browser.service", unit.read_text(encoding="utf-8"))
+
     def test_a_text_post_becomes_an_own_post_with_a_found_image(self):
         self.add("t", "text")
         repost, own, _ = self.run_publish()
