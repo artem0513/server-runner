@@ -26,7 +26,8 @@ APP_DIR=$PREFIX/opt/server-runner
 BROWSER_SCRIPT=$PREFIX/opt/scout-browser/desktop-session.sh
 UNIT_DIR=$PREFIX/etc/systemd/system
 LOCK=$PREFIX/run/lock/linkedin-browser.lock
-JOBS=(server-runner-scout server-runner-invite server-runner-post server-runner-metrics server-runner-engage)
+JOBS=(server-runner-scout server-runner-invite server-runner-post server-runner-metrics server-runner-engage
+      server-runner-collect)
 RUNTIME=(server_runner.py runner README.md profile.example.md)
 # Exit codes: 1 failed (nothing or everything rolled back), 4 refused because a job or the lock is busy.
 BUSY_EXIT=4

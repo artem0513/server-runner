@@ -1,7 +1,8 @@
 """LinkedIn technical posting pipeline: topic -> text -> found image -> publish -> metrics.
 
 Usage:
-  poster.py publish [--dry-run] [--topic TEXT] [--format NAME]
+  poster.py collect
+  poster.py publish [--dry-run] [--topic TEXT] [--format NAME] [--no-inspired]
   poster.py metrics
   poster.py insights
   poster.py status
@@ -23,13 +24,17 @@ from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.poster import content
 from runner.poster import images
+from runner.browser import linkedin_trends
 from runner.browser import linkedin_ui
+from runner.poster import inspire
 from runner.poster.store import Store
 
 CONFIG_DIR = Path(os.environ.get("POSTER_CONFIG", "/etc/server-runner"))
 DATA_DIR = Path(os.environ.get("POSTER_DATA", "/var/lib/server-runner"))
 STYLE_FILE = CONFIG_DIR / "style.md"
 TOPICS_FILE = CONFIG_DIR / "topics.txt"
+# Post search queries for popular posts to learn from, one per line; the built-ins are used without it.
+TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
@@ -91,6 +96,23 @@ PUBLISH_LOCK_WAIT_SECONDS = 5 * 3600
 # Share of posts turned into a question with options A-D, so the feed varies.
 CHOICE_SHARE = 0.25
 
+# --- Popular posts as patterns (runner/poster/inspire.py) ---------------------------------------
+# Searches in several languages: the posts are only patterns, the new post is always in English.
+TREND_QUERIES = (
+    "developer humor", "programmer life", "software engineer interview", "remote work developer",
+    "AI replacing developers", "office life IT", "tech job interview", "coding meme",
+    "програміст", "співбесіда розробник", "айтішник", "مبرمج",
+)
+# A post counts as popular from this many reactions or comments.
+MIN_TREND_REACTIONS = 150
+MIN_TREND_COMMENTS = 30
+# New popular posts kept per collection run, and judged by the model after it.
+TREND_LIMIT = 30
+# The collection is the least urgent browser job: it gives up after this wait for the browser.
+COLLECT_LOCK_WAIT_SECONDS = 1800
+# Collected posts a publish run tries before it falls back to the topic list.
+INSPIRATION_ATTEMPTS = 6
+
 
 def vary_format(fmt: str, forced_format: str | None, rng=random) -> str:
     """Keep a forced format; otherwise turn about CHOICE_SHARE of the posts into a choice question."""
@@ -127,18 +149,117 @@ def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None
     return random.choices(pool, weights=weights, k=1)[0]
 
 
+def trend_queries() -> list[str]:
+    try:
+        lines = TREND_QUERIES_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return list(TREND_QUERIES)
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")] or list(TREND_QUERIES)
+
+
+def collect(args) -> None:
+    """Find popular posts (browser, under the lock), then judge each against the topic rules (model, without)."""
+    store = Store(DB_FILE)
+    api_key = content.read_api_key(key_file())
+    with browser_lock(timeout=COLLECT_LOCK_WAIT_SECONDS):
+        tidy_tabs.main([])
+        session = cdp.attach()
+        try:
+            found = linkedin_trends.collect(
+                session, linkedin_trends.source_urls(trend_queries()), min_reactions=MIN_TREND_REACTIONS,
+                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log)
+        except cdp.BrowserError:
+            Recorder("collect", DIAGNOSTICS_DIR).capture(session, "collect-failed")
+            raise
+        finally:
+            try:
+                session.navigate(page.FEED_URL)
+            except Exception:  # noqa: BLE001 - leaving the page tidy must not hide the result
+                pass
+            session.close()
+    added = store.add_inspirations(found)
+    judged = {"allowed": 0, "blocked": 0}
+    for item in store.inspirations("new", inspire.MAX_AGE_DAYS, limit=TREND_LIMIT * 2):
+        try:
+            verdict = inspire.analyze(api_key, item)
+        except content.APIError:
+            raise
+        except content.LLMError as error:
+            log(f"could not judge the post by {item['author']}: {error}")
+            continue
+        store.judge_inspiration(item["key"], verdict["allowed"], verdict["reason"], verdict["analysis"])
+        judged["allowed" if verdict["allowed"] else "blocked"] += 1
+        log(f"{'allowed' if verdict['allowed'] else 'blocked'}: {item['author']} "
+            f"({item['reactions']}/{item['comments']}, {item['media']}): {verdict['reason']}")
+    print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
+
+
+def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float):
+    """A post written from a collected popular post: (post, picked, alt), or None when none worked."""
+    for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_ATTEMPTS):
+        if time.monotonic() >= deadline:
+            return None
+        mode = inspire.mode_for(item)
+        log(f"inspired by {item['author']} ({item['reactions']}/{item['comments']}, {item['media']}) [{mode}]: "
+            f"{item['analysis'].get('idea', '')}")
+        try:
+            draft = inspire.write(api_key, style, item, recent)
+        except content.APIError:
+            raise
+        except content.LLMError as error:
+            log(f"no good text: {error}")
+            store.mark_inspiration(item["key"], "failed", str(error))
+            continue
+        log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
+        post = {"topic": draft["topic"], "format": "repost" if mode == "repost" else "inspired",
+                "text": draft["text"], "inspiration": item["key"]}
+        if mode == "repost":
+            # The original keeps its media and author; image_page records which post was reposted.
+            post.update(image_path="", image_title="", image_page=item["link"],
+                        image_credit=item["author"], image_license="")
+            return post, {"title": f"repost of {item['author']}", "path": ""}, ""
+
+        def vision(path, subject, _title=draft["topic"]):
+            return content.vision_check(api_key, path, f"{_title}. {subject}")
+
+        try:
+            found = images.find_image(draft["topic"], draft["image_queries"], IMAGE_DIR, vision)
+        except images.ImageError as error:
+            log(f"no usable image: {error}")
+            store.mark_inspiration(item["key"], "failed", f"no image: {error}")
+            continue
+        post.update(image_path=found["path"], image_title=found["title"], image_page=found.get("page_url", ""),
+                    image_credit=found.get("credit", ""), image_license=found.get("license", ""))
+        return post, found, image_alt_text(found)
+    return None
+
+
 def publish(args) -> None:
     store = Store(DB_FILE)
     api_key = content.read_api_key(key_file())
     style = load_style()
-    topics = load_topics()
     recent = store.recent(10)
+    deadline = time.monotonic() + TOPIC_SEARCH_SECONDS
+
+    chosen = None
+    if not (args.topic or args.format or getattr(args, "no_inspired", False)):
+        chosen = from_inspirations(api_key, style, store, recent, deadline)
+    if chosen is None:
+        chosen = from_topics(args, api_key, style, store, recent, deadline)
+    post, picked, alt = chosen
+    # Writing and image search above run without the lock; only the browser part holds it,
+    # so invitations are not kept waiting while the model drafts and judges.
+    with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):
+        publish_in_browser(args, store, post, picked, alt)
+
+
+def from_topics(args, api_key: str, style: str, store: Store, recent: list[dict], deadline: float):
+    """A post on a topic from topics.txt with a found image: (post, picked, alt)."""
+    topics = load_topics()
     top = store.ranked(3)
     insight = store.latest_insight()
-
     draft = picked = None
     tried: set[str] = set()
-    deadline = time.monotonic() + TOPIC_SEARCH_SECONDS
     for attempt in range(TOPIC_ATTEMPTS):
         if time.monotonic() >= deadline:
             log(f"stopped after {attempt} topics: the search took {TOPIC_SEARCH_SECONDS // 60} minutes")
@@ -181,19 +302,13 @@ def publish(args) -> None:
     log(f"image: {picked['title']} ({picked['source']}, {picked['license']}) match={picked.get('relevance')}")
 
     text = draft["text"].strip()
-    alt = image_alt_text(picked)
-
     post = {
         "topic": draft["topic"].split(" | ")[0].strip(), "format": draft["format"], "text": text,
         "image_path": picked["path"], "image_title": picked["title"],
         "image_page": picked.get("page_url", ""), "image_credit": picked.get("credit", ""),
         "image_license": picked.get("license", ""),
     }
-
-    # Writing and image search above run without the lock; only the browser part holds it,
-    # so invitations are not kept waiting while the model drafts and judges.
-    with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):
-        publish_in_browser(args, store, post, picked, alt)
+    return post, picked, image_alt_text(picked)
 
 
 def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -> None:
@@ -206,14 +321,18 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
         post_id = store.save_draft(post)
         text = post["text"]
         try:
-            if args.dry_run:
+            if post["format"] == "repost":
+                url = linkedin_trends.repost_with_thoughts(session, post["image_page"], text, dry_run=args.dry_run)
+            elif args.dry_run:
                 linkedin_ui.prepare(session, text, picked["path"], alt)
                 url = ""
             else:
                 url = linkedin_ui.publish(session, text, picked["path"], alt)
-        except Exception:
+        except Exception as error:
             Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
             store.mark_failed(post_id)
+            if post.get("inspiration") and not args.dry_run:
+                store.mark_inspiration(post["inspiration"], "failed", f"publishing failed: {error}")
             raise
         if args.dry_run:
             DRAFT_DIR.mkdir(parents=True, exist_ok=True)
@@ -226,6 +345,8 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             return
         # From here the post is on LinkedIn: it stays published even if its URL is not found yet.
         store.mark_published(post_id, url)
+        if post.get("inspiration"):
+            store.mark_inspiration(post["inspiration"], "used")
         if not url:
             try:
                 url = linkedin_ui.latest_post_url(session, text)
@@ -319,7 +440,10 @@ def main(argv=None) -> None:
     pub.add_argument("--dry-run", action="store_true", help="fill the composer but do not publish")
     pub.add_argument("--topic", help="force a topic (substring match)")
     pub.add_argument("--format", choices=content.FORMATS, help="force a post format")
+    pub.add_argument("--no-inspired", action="store_true", help="write from topics.txt only")
     pub.set_defaults(func=publish)
+    col = commands.add_parser("collect", help="Find popular posts and judge them as patterns for new posts")
+    col.set_defaults(func=collect)
     met = commands.add_parser("metrics", help="Read reactions and comments for published posts")
     met.add_argument("--days", type=int, default=21)
     met.set_defaults(func=metrics)

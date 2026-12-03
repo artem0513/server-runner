@@ -229,6 +229,9 @@ class VisionOutageTest(unittest.TestCase):
             def latest_insight(self):
                 return ""
 
+            def inspirations(self, *args, **kwargs):
+                return []
+
             def recent_topic_failures(self):
                 return set()
 
@@ -274,6 +277,9 @@ class TextOutageTest(unittest.TestCase):
 
             def latest_insight(self):
                 return ""
+
+            def inspirations(self, *args, **kwargs):
+                return []
 
             def recent_topic_failures(self):
                 return set()

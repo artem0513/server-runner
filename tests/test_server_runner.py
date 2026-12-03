@@ -279,7 +279,8 @@ class UnitTest(unittest.TestCase):
                 self.assertEqual(values["Persistent"], ["true"])
         self.assertEqual(sorted(path.name for path in UNIT_DIR.iterdir()),
                          sorted([*expected, *self.JOBS, "scout-browser.service", "scout-browser-login.service",
-                                 "server-runner-engage.service", "server-runner-engage.timer"]))
+                                 "server-runner-engage.service", "server-runner-engage.timer",
+                                 "server-runner-collect.service", "server-runner-collect.timer"]))
 
 
 class MigrationScriptTest(unittest.TestCase):

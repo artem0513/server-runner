@@ -137,6 +137,19 @@ python -B server_runner.py scout demo-serve
 
 Переменные `POSTER_CONFIG` и `POSTER_DATA` переопределяют эти каталоги.
 
+## Посты по образцу популярных
+
+`post collect` каждое утро (таймер `server-runner-collect.timer`) читает ленту и поиск постов за неделю по запросам на разных языках (встроенные в `runner/poster/poster.py` или свои в `/etc/server-runner/trend-queries.txt`, по одному на строку) и сохраняет посты от 150 реакций или 30 комментариев в таблицу `inspirations` в `posts.sqlite3`. Браузер при этом только листает, раскрывает «… more» и берёт ссылку из пункта меню «Copy link to post». Затем `deepseek-flash` по каждому посту решает, подходит ли тема, и разбирает, почему пост зашёл: идея, первая строка, структура.
+
+Разрешены ситуации рабочей жизни: офис, удалёнка, собеседования, AI и работа, будни разработчика, айтишный юмор. Запрещены и всегда отбрасываются: политика, войны, религия, насмешки и шутки над работодателями, компаниями, начальством, коллегами, клиентами, рекрутерами и интервьюерами как людьми (шутка про ситуацию — можно, про человека — нет), вакансии, реклама, самопиар, «напиши YES в комментариях», личные трагедии, здоровье, всё про пол, возраст, национальность и внешность.
+
+`post publish` сначала берёт самые популярные из разрешённых постов не старше 10 дней (до 6 штук) и только потом темы из `topics.txt`:
+
+- если картинка или видео оригинала и есть суть поста, бот делает **репост с мыслями** («Repost with thoughts»): медиа остаётся автора и показывается с его именем, сверху — свой текст на английском (60–500 символов). Пункт «Repost instantly» бот не нажимает никогда;
+- иначе пишет **свой пост** на английском (250–1100 символов) по тому же образцу и ищет к нему картинку тем же поиском с проверкой, что и обычные посты. Чужие картинки и видео бот к себе не загружает.
+
+Текст никогда не перевод и не пересказ: критик ставит 1 переводу и пересказу и нарушению правил тем, локальная проверка отбрасывает тексты, где больше 8% пятисловных фраз совпадает с оригиналом, длину вне рамок, эмодзи, ссылки и шаблонные фразы вроде «Here's the thing», «Let that sink in», «game-changer» и длинного тире. Публикуется лучший из трёх черновиков с оценкой критика от 7. Использованный образец помечается `used`, неудачный — `failed`, и больше не берётся. `post publish --no-inspired` пишет только по `topics.txt`.
+
 ## engage: ответы, лайки и комментарии
 
 `post engage` раз в день (таймер `server-runner-engage.timer`, случайное время 13:00–20:00 по Киеву):
@@ -216,6 +229,7 @@ journalctl -u server-runner-post.service -n 50 --no-pager
 | `server-runner-post.timer` | пн, вт, чт 12:00 Europe/Kyiv | один пост |
 | `server-runner-metrics.timer` | ежедневно 19:00 Europe/Kyiv | метрики и пересборка выводов |
 | `server-runner-engage.timer` | ежедневно 13:00 Europe/Kyiv + до 7 ч | ответы на комментарии, лайки и комментарии в ленте |
+| `server-runner-collect.timer` | ежедневно 07:00 Europe/Kyiv + до 2,5 ч | популярные посты как образцы для новых |
 
 Данные scout лежат в `/var/lib/server-runner/scout/` (каталог `0700`): `profile.local.md`, `scout.sqlite3`, `invites.sqlite3`. Ключ DeepSeek у задач общий: `/etc/server-runner/deepseek-api-key` с владельцем root и правами `0600`; systemd передаёт его процессу как защищённый файл. [Учётные данные systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
 
@@ -238,7 +252,7 @@ python -B tools/deploy.py root@HOST --key ~/.ssh/KEY            # установ
 Если что-то падает после шага 4, скрипт возвращает прежний код, юниты и `desktop-session.sh`. Данные в `/var/lib/server-runner` и конфиги в `/etc/server-runner` он не трогает. Откат на прошлую версию — `git checkout <коммит>` и тот же `tools/deploy.py`; какая ревизия стоит сейчас, видно в `/opt/server-runner/REVISION`. Таймеры при первой установке включаются вручную:
 
 ```sh
-systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer server-runner-engage.timer
+systemctl enable --now server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer server-runner-engage.timer server-runner-collect.timer
 systemctl list-timers 'server-runner-*'
 ```
 

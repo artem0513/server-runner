@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect popular LinkedIn posts every morning between 07:00 and 09:30 Kyiv
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 Europe/Kyiv
+RandomizedDelaySec=150min
+Persistent=true
+AccuracySec=1min
+Unit=server-runner-collect.service
+
+[Install]
+WantedBy=timers.target

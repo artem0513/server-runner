@@ -40,6 +40,22 @@ CREATE TABLE IF NOT EXISTS topic_failures (
     tried_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS posts_status_idx ON posts(status, published_at);
+CREATE TABLE IF NOT EXISTS inspirations (
+    key TEXT PRIMARY KEY,
+    link TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    reactions INTEGER NOT NULL DEFAULT 0,
+    comments INTEGER NOT NULL DEFAULT 0,
+    reposts INTEGER NOT NULL DEFAULT 0,
+    media TEXT NOT NULL DEFAULT 'text',
+    source TEXT NOT NULL DEFAULT '',
+    collected_ts REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',
+    reason TEXT NOT NULL DEFAULT '',
+    analysis TEXT NOT NULL DEFAULT '{}',
+    used_ts REAL
+);
 CREATE TABLE IF NOT EXISTS engagements (
     target TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -183,6 +199,57 @@ class Store:
                 "SELECT topic FROM topic_failures WHERE tried_at > datetime('now', ?)", (f"-{days} days",)
             ).fetchall()
         return {row["topic"].casefold() for row in rows}
+
+
+    # --- popular posts collected as patterns for new posts ---------------
+
+    def inspiration_keys(self) -> set[str]:
+        with closing(self.connect()) as database:
+            return {row[0] for row in database.execute("SELECT key FROM inspirations")}
+
+    def add_inspirations(self, items: list[dict]) -> int:
+        """Store newly found posts; a key seen before is left as it is. Returns how many were new."""
+        added = 0
+        with closing(self.connect()) as database, database:
+            for item in items:
+                cursor = database.execute(
+                    """INSERT OR IGNORE INTO inspirations
+                       (key, link, author, text, reactions, comments, reposts, media, source, collected_ts)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (item["key"], item["link"], item.get("author", ""), item.get("text", ""),
+                     int(item.get("reactions", 0)), int(item.get("comments", 0)), int(item.get("reposts", 0)),
+                     item.get("media", "text"), item.get("source", ""), time.time()))
+                added += cursor.rowcount
+        return added
+
+    def inspirations(self, status: str, max_age_days: float | None = None, limit: int = 50) -> list[dict]:
+        """Collected posts in this status, most engaging first."""
+        since = time.time() - max_age_days * 86400 if max_age_days is not None else 0
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                """SELECT * FROM inspirations WHERE status = ? AND collected_ts >= ?
+                   ORDER BY reactions + 3 * comments + 2 * reposts DESC, collected_ts DESC LIMIT ?""",
+                (status, since, limit)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["analysis"] = json.loads(item.get("analysis") or "{}")
+            except ValueError:
+                item["analysis"] = {}
+            result.append(item)
+        return result
+
+    def judge_inspiration(self, key: str, allowed: bool, reason: str, analysis: dict) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE inspirations SET status = ?, reason = ?, analysis = ? WHERE key = ?",
+                             ("allowed" if allowed else "blocked", reason[:300], dumps(analysis), key))
+
+    def mark_inspiration(self, key: str, status: str, reason: str = "") -> None:
+        """used: a post was published from it; failed: no acceptable post came out of it."""
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE inspirations SET status = ?, reason = ?, used_ts = ? WHERE key = ?",
+                             (status, reason[:300], time.time(), key))
 
 
 class EngagementLog:
