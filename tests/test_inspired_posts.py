@@ -1,7 +1,6 @@
 """Posts modelled on popular posts: collection, topic rules, own wording, repost with thoughts."""
 
 import argparse
-import base64
 import contextlib
 import importlib
 import importlib.util
@@ -95,7 +94,9 @@ class SavePostImageTest(unittest.TestCase):
 
     def test_only_linkedin_media_over_https_is_fetched(self):
         for url in ("", "http://media.licdn.com/a", "https://example.invalid/a.jpg",
-                    "https://media.licdn.com.example.invalid/a", "data:image/png;base64,AAAA"):
+                    "https://media.licdn.com.example.invalid/a", "data:image/png;base64,AAAA",
+                    "https://evil.invalid\\@media.licdn.com/a", "https://user@media.licdn.com/a",
+                    "https://media.licdn.com:8443/a", "https://[::1/a"):
             with self.subTest(url=url):
                 saved, fetch = self.save(url)
                 self.assertEqual(saved, "")
@@ -106,6 +107,22 @@ class SavePostImageTest(unittest.TestCase):
             destination.write_bytes(b"part")
             raise poster.images.ImageError("downloaded file is too small")
         saved, _ = self.save("https://media.licdn.com/a", download=failing)
+        self.assertEqual(saved, "")
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_a_failed_conversion_leaves_nothing(self):
+        def failing_normalize(source, destination):
+            destination.write_bytes(b"tiny")
+            raise poster.images.ImageError("converted image is suspiciously small")
+
+        def fake_download(candidate, destination):
+            destination.write_bytes(b"raw")
+            return destination
+        with patch.object(poster.images, "normalize", side_effect=failing_normalize), \
+                patch.object(poster.images, "download", side_effect=fake_download), \
+                contextlib.redirect_stderr(io.StringIO()):
+            saved = poster.save_post_image({"key": "post:abc", "author": "Ann",
+                                            "media_url": "https://media.licdn.com/a"})
         self.assertEqual(saved, "")
         self.assertEqual(list(self.directory.iterdir()), [])
 
@@ -598,7 +615,7 @@ class PublishTest(unittest.TestCase):
 class CollectCommandTest(PublishTest):
     def test_collect_reads_under_the_lock_and_judges_without_it(self):
         found = [{"key": "a", "link": "https://lnkd.in/a", "author": "A", "text": "t", "reactions": 300,
-                  "comments": 9, "media": "image"},
+                  "comments": 9, "media": "image", "media_url": "https://media.licdn.com/a"},
                  {"key": "b", "link": "https://lnkd.in/b", "author": "B", "text": "t", "reactions": 300,
                   "comments": 9, "media": "text"}]
 
@@ -606,15 +623,21 @@ class CollectCommandTest(PublishTest):
             self.events.append("read")
             return found
 
+        def save(item):
+            self.events.append("save")
+            return "a.jpg" if item.get("media_url") else ""
+
         def analyze(api_key, item):
             self.events.append("judge")
             return {"allowed": item["key"] == "a", "reason": "r", "analysis": {"idea": "i"}}
         out = io.StringIO()
         with patch.object(poster.linkedin_trends, "collect", side_effect=collect), \
                 patch.object(poster.inspire, "analyze", side_effect=analyze), \
+                patch.object(poster, "save_post_image", side_effect=save), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             poster.collect(argparse.Namespace())
-        self.assertEqual(self.events, ["lock", "read", "unlock", "judge", "judge"])
+        self.assertEqual(self.events, ["lock", "read", "unlock", "save", "save", "judge", "judge"])
+        self.assertEqual(self.store.inspirations("allowed")[0]["media_path"], "a.jpg")
         self.assertEqual(json.loads(out.getvalue())["allowed"], 1)
         self.assertEqual([row["key"] for row in self.store.inspirations("blocked")], ["b"])
 

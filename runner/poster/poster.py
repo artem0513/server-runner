@@ -210,16 +210,23 @@ def save_post_image(item: dict) -> str:
     Only LinkedIn's own media host is fetched: the address comes from the page.
     """
     url = item.get("media_url") or ""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" or parts.hostname != page.MEDIA_HOST:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host_ok = (parts.scheme == "https" and parts.hostname == page.MEDIA_HOST and parts.port is None
+                   and "@" not in parts.netloc and "\\" not in url)
+    except ValueError:
+        host_ok = False
+    if not host_ok:
         return ""
     name = item["key"].split(":")[-1]
     raw = INSPIRATION_MEDIA_DIR / f"{name}.download"
+    saved = INSPIRATION_MEDIA_DIR / f"{name}.jpg"
     try:
         images.download({"url": url}, raw)
-        return str(images.normalize(raw, INSPIRATION_MEDIA_DIR / f"{name}.jpg"))
+        return str(images.normalize(raw, saved))
     except (images.ImageError, OSError, requests.RequestException) as error:
         log(f"could not save the image of the post by {item.get('author', '')}: {error}")
+        saved.unlink(missing_ok=True)
         return ""
     finally:
         raw.unlink(missing_ok=True)
