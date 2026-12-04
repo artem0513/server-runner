@@ -236,7 +236,7 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
         post = {"topic": draft["topic"], "format": "adapted", "text": draft["text"], "inspiration": item["key"]}
         if reused:
             # The original's image, checked for topic and author marks; the source post is kept for the record.
-            picked = {"title": f"image of the post by {item['author']}", "path": item["media_path"],
+            picked = {"title": "image of the original post", "path": item["media_path"],
                       "relevance": item["analysis"].get("media_what", ""), "page_url": item["link"]}
             post.update(image_path=picked["path"], image_title=picked["title"], image_page=item["link"],
                         image_credit="", image_license="")
@@ -463,7 +463,7 @@ def main(argv=None) -> None:
     pub.add_argument("--format", choices=content.FORMATS, help="force a post format")
     pub.add_argument("--no-inspired", action="store_true", help="write from topics.txt only")
     pub.set_defaults(func=publish)
-    col = commands.add_parser("collect", help="Find popular posts and judge them as patterns for new posts")
+    col = commands.add_parser("collect", help="Find popular posts and judge them for reworking as own posts")
     col.set_defaults(func=collect)
     met = commands.add_parser("metrics", help="Read reactions and comments for published posts")
     met.add_argument("--days", type=int, default=21)

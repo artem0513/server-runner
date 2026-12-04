@@ -341,6 +341,16 @@ class LocalChecksTest(unittest.TestCase):
                     "room.\n\nWhat interview question would you retire first?")
         self.assertEqual(inspire.local_problem(reworked, ORIGINAL), "")
 
+    def test_one_whole_copied_sentence_is_rejected(self):
+        sentence = ORIGINAL.split(".")[0]
+        draft = ("Interviews are a strange ritual and everyone in the room knows it, from the panel to the person "
+                 "at the whiteboard. " + sentence + ". Nobody I know has needed that at work, and that is fine. What we needed instead was reading "
+                 "logs at odd hours, asking good questions in reviews and knowing when to stop polishing."
+                 " What is the oddest interview question you have answered?")
+        self.assertLess(inspire.shared_ngram_share(draft, ORIGINAL), inspire.MAX_SHARED_5GRAMS)
+        self.assertEqual(inspire.local_problem(draft, ORIGINAL), "copies the original")
+        self.assertEqual(inspire.longest_shared_run("a b c d", "x b c d y"), 3)
+
     def test_slop_emoji_links_and_length_are_rejected(self):
         base = "x" * 300
         self.assertIn("banned", inspire.local_problem("Here's the thing. " + base, ORIGINAL))
@@ -358,11 +368,12 @@ class LocalChecksTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         image = Path(directory.name) / "a.jpg"
         image.write_bytes(b"jpeg")
-        clean = {"media_allowed": True, "media_clean": True}
+        clean = {"media_allowed": True, "media_clean": True, "media_what": "a meme"}
         item = {"media": "image", "media_path": str(image), "analysis": clean}
         self.assertTrue(inspire.image_reusable(item))
         for changed in ({"media": "video"}, {"media": "gallery"}, {"media": "text"},
                         {"analysis": dict(clean, media_clean=False)}, {"analysis": dict(clean, media_allowed=False)},
+                        {"analysis": dict(clean, media_what=" ")},
                         {"media_path": str(image) + ".gone"}, {"media_path": ""}):
             with self.subTest(changed=changed):
                 self.assertFalse(inspire.image_reusable(dict(item, **changed)))
@@ -408,6 +419,14 @@ class WriteTest(unittest.TestCase):
         draft = {"title": "t", "text": OWN_TEXT, "image_query": "q"}
         with self.assertRaisesRegex(inspire.InspireError, "7/10"):
             self.run_write([draft] * 3, 6)
+
+    def test_a_post_without_its_own_text_is_not_reworked(self):
+        item = self.item()
+        item["analysis"]["post_text"] = ""
+        with patch.object(content, "complete") as call:
+            with self.assertRaisesRegex(inspire.InspireError, "no text of its own"):
+                inspire.write("key", "style", item, [])
+        call.assert_not_called()
 
     def test_copied_drafts_never_reach_the_critic(self):
         copied = {"title": "t", "text": ORIGINAL + " What do you think about it, honestly, today?",
@@ -522,6 +541,14 @@ class PublishTest(unittest.TestCase):
         check.assert_called_once()
         self.assertEqual(own.call_args.args[2], str(image))
         self.assertTrue(self.store.inspirations("used")[0]["analysis"]["media_clean"])
+
+    def test_an_old_image_found_marked_on_its_check_gets_a_found_image(self):
+        self.add("v", "image", checked=False)
+        with patch.object(poster.inspire, "check_media", return_value={
+                "media_allowed": True, "media_clean": False, "media_what": "a meme", "media_check": "a watermark"}):
+            own, _, search = self.run_publish()
+        search.assert_called_once()
+        self.assertEqual(own.call_args.args[2], self.picked["path"])
 
     def test_the_collect_job_starts_the_browser_itself(self):
         unit = (ROOT / "deploy/systemd/server-runner-collect.service").read_text(encoding="utf-8")

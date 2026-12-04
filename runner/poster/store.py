@@ -213,7 +213,7 @@ class Store:
         return {row["topic"].casefold() for row in rows}
 
 
-    # --- popular posts collected as patterns for new posts ---------------
+    # --- popular posts collected for reworking as own posts -------------
 
     def inspiration_keys(self) -> set[str]:
         with closing(self.connect()) as database:

@@ -25,6 +25,8 @@ SOURCE_LIMIT = 3000
 # Share of the new text's word 5-grams that may also appear in an English original: the post is
 # reworked in the owner's words, so a copy of whole sentences is rejected.
 MAX_SHARED_5GRAMS = 0.35
+# A run of this many words in a row taken from the original is a copied sentence, whatever the share.
+MAX_COPIED_RUN = 8
 # Only a post with exactly one image can give its image: video and several images cannot be checked whole.
 REUSABLE_MEDIA = ("image",)
 # Emoji presentation selector and the keycap mark: "1" + these renders as a keycap emoji.
@@ -144,8 +146,10 @@ Answer with JSON only:
 def image_reusable(item: dict) -> bool:
     """The original's own image may go with the new post: checked, allowed and without author marks."""
     analysis = item.get("analysis") or {}
+    # The description becomes the alt text: without one the image is not used (nothing else may stand in).
     return (item.get("media") in REUSABLE_MEDIA and analysis.get("media_allowed") is True
-            and analysis.get("media_clean") is True and bool(item.get("media_path"))
+            and analysis.get("media_clean") is True and bool(str(analysis.get("media_what") or "").strip())
+            and bool(item.get("media_path"))
             and Path(item["media_path"]).is_file())
 
 
@@ -201,7 +205,8 @@ def analyze(api_key: str, item: dict) -> dict:
     }))
     analysis = {key: str(verdict.get(key) or "")[:1500] for key in ("post_text", "language", "theme", "idea")}
     analysis.update(media_allowed=False, media_clean=False)
-    allowed = verdict.get("allowed") is True and bool(analysis["idea"])
+    # The writer reworks the post's own text, so a post without one is not used.
+    allowed = verdict.get("allowed") is True and bool(analysis["idea"]) and bool(analysis["post_text"].strip())
     # Only the post's own text identifies it again on another day (the page text carries counters and
     # its age); without it the image is not used again, as a second copy could not be recognised.
     key = content_key(item.get("author", ""), analysis["post_text"])
@@ -226,6 +231,20 @@ def shared_ngram_share(text: str, original: str, size: int = 5) -> float:
     return len(grams & source) / len(grams)
 
 
+def longest_shared_run(text: str, original: str) -> int:
+    """The most words in a row that the text and the original have in common."""
+    mine, theirs = words(text), words(original)
+    best, previous = 0, [0] * (len(theirs) + 1)
+    for word in mine:
+        current = [0] * (len(theirs) + 1)
+        for index, other in enumerate(theirs, 1):
+            if word == other:
+                current[index] = previous[index - 1] + 1
+                best = max(best, current[index])
+        previous = current
+    return best
+
+
 def local_problem(text: str, original: str) -> str:
     low, high = TEXT_LIMITS
     if not low <= len(text) <= high:
@@ -235,13 +254,14 @@ def local_problem(text: str, original: str) -> str:
         return f"banned phrase {match.group(0)!r}"
     if any(ord(ch) > 0xFFFF or unicodedata.category(ch) == "So" or ch in EMOJI_MARKS for ch in text):
         return "emoji"
-    if shared_ngram_share(text, original) > MAX_SHARED_5GRAMS:
+    if shared_ngram_share(text, original) > MAX_SHARED_5GRAMS or longest_shared_run(text, original) >= MAX_COPIED_RUN:
         return "copies the original"
     return ""
 
 
 def _original(item: dict) -> str:
-    return (item.get("analysis") or {}).get("post_text") or item.get("text", "")
+    """The post's own text only: the page text around it carries the author's name and headline."""
+    return str((item.get("analysis") or {}).get("post_text") or "").strip()
 
 
 def _prompt(item: dict, style: str, recent: list[dict]) -> str:
@@ -286,6 +306,8 @@ def _draft(api_key: str, prompt: str, item: dict) -> dict:
 
 def write(api_key: str, style: str, item: dict, recent: list[dict]) -> dict:
     """The best of a few reworked drafts; InspireError when none is good enough."""
+    if not _original(item):
+        raise InspireError("the post has no text of its own to rework")
     prompt = _prompt(item, style, recent)
     drafts, problems = [], []
     for _ in range(DRAFTS):
