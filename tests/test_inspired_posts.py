@@ -98,6 +98,20 @@ class ImageCaptureTest(unittest.TestCase):
         self.assertEqual(session.calls, [])
         self.assertFalse(destination.exists())
 
+    def test_a_covered_image_is_saved_once_clear_and_never_while_covered(self):
+        box = {"x": 10, "y": 2400, "width": 500, "height": 400}
+        saved, session, _ = self.capture([box, dict(box, covered=3), dict(box, covered=0)])
+        self.assertTrue(saved)
+        self.assertEqual(len(session.calls), 1)
+        saved, session, destination = self.capture([box] + [dict(box, covered=1)] * trends.COVER_ATTEMPTS)
+        self.assertFalse(saved)
+        self.assertEqual(session.calls, [])
+        self.assertFalse(destination.exists())
+
+    def test_the_cover_check_tests_the_topmost_element_over_the_image(self):
+        self.assertIn("elementFromPoint", trends._IMAGE_BOX)  # noqa: SLF001
+        self.assertIn('"GRID": 8', trends._CONSTANTS)  # noqa: SLF001
+
     def test_the_clip_is_measured_from_the_document_and_only_one_image_is_taken(self):
         self.assertIn("window.scrollY", trends._IMAGE_BOX)  # noqa: SLF001
         self.assertIn("images.length !== 1", trends._IMAGE_BOX)  # noqa: SLF001

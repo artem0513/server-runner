@@ -27,6 +27,11 @@ ITEM_TEXT_LIMIT = 3000
 MARKUP_CHECK_ITEMS = 20
 # The saved image is rendered at this multiple of its on-page size, sharp enough to post again.
 CAPTURE_SCALE = 2
+# The image is checked for anything drawn over it at the inner points of a grid this many cells wide;
+# a covered image is measured again after a pause, this many times, and otherwise not saved.
+COVER_GRID = 8
+COVER_ATTEMPTS = 5
+COVER_PAUSE_SECONDS = 2.0
 
 _COUNT = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([KkMm]?)$")
 
@@ -60,7 +65,7 @@ _READ_ITEMS = """(() => {
 
 _CONSTANTS = json.dumps({name: getattr(page, name) for name in (
     "FEED_ITEM", "POST_AUTHOR_PREFIX", "PROMOTED_TEXT", "REACTION_BUTTON_PREFIX", "COMMENT_LABEL",
-    "REPOST_LABEL", "SEE_MORE_TEXT", "POST_IMAGE_ALT")})
+    "REPOST_LABEL", "SEE_MORE_TEXT", "POST_IMAGE_ALT")} | {"GRID": COVER_GRID})
 
 _IMAGE_BOX = """(() => {
   const C = %s;
@@ -77,8 +82,15 @@ _IMAGE_BOX = """(() => {
   img.scrollIntoView({block: 'center'});
   const box = img.getBoundingClientRect();
   if (box.width < 50 || box.height < 50) return null;
+  // Anything drawn over the image (a toast, a chat window) would end up in the saved picture:
+  // every point of a grid over it must hit the image itself or an element that contains it.
+  let covered = 0;
+  for (let i = 1; i < C.GRID; i++) for (let j = 1; j < C.GRID; j++) {
+    const top = document.elementFromPoint(box.x + box.width * i / C.GRID, box.y + box.height * j / C.GRID);
+    if (!top || !(top === img || top.contains(img))) covered++;
+  }
   // The screenshot clip is measured from the top of the document, the box from the window.
-  return {x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height};
+  return {x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height, covered};
 })()"""
 
 
@@ -93,8 +105,14 @@ def capture_image(session: cdp.Session, author: str, text: str, destination: Pat
         return False
     time.sleep(1.0)
     # Measured again once the page has settled; an image gone by then is not saved at an old position.
-    box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author)))
-    if not box:
+    for _ in range(COVER_ATTEMPTS):
+        box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author)))
+        if not box:
+            return False
+        if not box.get("covered"):
+            break
+        time.sleep(COVER_PAUSE_SECONDS)
+    else:
         return False
     shot = session.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85, "clip": {
         "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"], "scale": CAPTURE_SCALE}})
@@ -167,22 +185,28 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
                 if key in seen or not popular(item, min_reactions, min_comments):
                     continue
                 seen.add(key)
+                media_path = ""
+                # The image is saved before the link is copied: copying shows a toast over the page.
+                if media_dir is not None and media_of(item) == "image":
+                    path = media_dir / f"{key.split(':')[-1]}.jpg"
+                    try:
+                        if capture_image(session, item["author"], item["text"], path):
+                            media_path = str(path)
+                        else:
+                            log(f"the image of the post by {item['author']} is not saved: none, or covered")
+                    except (cdp.BrowserError, KeyError, ValueError, OSError) as error:
+                        log(f"could not save the image of the post by {item['author']}: {error}")
                 try:
                     link = engage.post_link(session, item["author"], engage.head_of(item["text"]))
                 except (engage.EngageError, cdp.BrowserError) as error:
                     log(f"no link for a post by {item['author']}: {error}")
+                    if media_path:
+                        Path(media_path).unlink(missing_ok=True)
                     continue
-                entry = {"key": key, "link": link, "author": item["author"], "text": item["text"],
-                         "reactions": item["reactions"], "comments": item["comments"],
-                         "reposts": item["reposts"], "media": media_of(item), "source": url, "media_path": ""}
-                if media_dir is not None and entry["media"] == "image":
-                    path = media_dir / f"{key.split(':')[-1]}.jpg"
-                    try:
-                        if capture_image(session, item["author"], item["text"], path):
-                            entry["media_path"] = str(path)
-                    except (cdp.BrowserError, KeyError, ValueError, OSError) as error:
-                        log(f"could not save the image of the post by {item['author']}: {error}")
-                found.append(entry)
+                found.append({"key": key, "link": link, "author": item["author"], "text": item["text"],
+                              "reactions": item["reactions"], "comments": item["comments"],
+                              "reposts": item["reposts"], "media": media_of(item), "source": url,
+                              "media_path": media_path})
                 if len(found) >= limit:
                     break
             if len(found) >= limit:
