@@ -1,4 +1,4 @@
-"""Find popular posts in the feed and post search, and repost a post with the account's own text.
+"""Find popular posts in the feed and post search, and save the image of an image post.
 
 Reading never clicks anything that changes the account: it scrolls, expands truncated texts and
 takes each post's link from its menu's copy-link item. Every selector and label comes from
@@ -16,7 +16,6 @@ from urllib.parse import quote
 from runner.browser import cdp
 from runner.browser import linkedin_engage as engage
 from runner.browser import linkedin_page as page
-from runner.browser import linkedin_ui
 
 PAGE_SETTLE_SECONDS = 7.0
 SCROLL_PIXELS = 1400
@@ -24,11 +23,10 @@ SCROLL_PAUSE_SECONDS = 2.5
 # Feed and search pages keep only the posts near the screen, so each one is read while visible.
 SCROLLS_PER_PAGE = 12
 ITEM_TEXT_LIMIT = 3000
-# How long the repost menu and composer may take to appear, and the post to be confirmed.
-REPOST_STEP_SECONDS = 15.0
-REPOST_CONFIRM_SECONDS = 40
 # After this many posts read with not a single counter, the page markup has changed: fail loudly.
 MARKUP_CHECK_ITEMS = 20
+# The saved image is rendered at this multiple of its on-page size, sharp enough to post again.
+CAPTURE_SCALE = 2
 
 _COUNT = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([KkMm]?)$")
 
@@ -88,12 +86,8 @@ class TrendError(RuntimeError):
     pass
 
 
-class RepostUncertain(TrendError):
-    """The submit button was pressed but the page did not confirm: the repost may be live."""
-
-
 def capture_image(session: cdp.Session, author: str, text: str, destination: Path) -> bool:
-    """Save the post's image as shown on the page, for the topic check of a repost; False when none."""
+    """Save the post's image as shown on the page, for its topic and author-mark check; False when none."""
     box = session.evaluate(_IMAGE_BOX % (_CONSTANTS, json.dumps(engage.head_of(text)), json.dumps(author)))
     if not box:
         return False
@@ -103,7 +97,7 @@ def capture_image(session: cdp.Session, author: str, text: str, destination: Pat
     if not box:
         return False
     shot = session.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85, "clip": {
-        "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"], "scale": 1}})
+        "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"], "scale": CAPTURE_SCALE}})
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(base64.b64decode(shot["data"]))
     return True
@@ -129,7 +123,7 @@ def item_key(author: str, text: str) -> str:
 
 
 def media_of(item: dict) -> str:
-    """text, image (exactly one image), gallery (several: never reposted, only one could be checked) or video."""
+    """text, image (exactly one image), gallery (several: never used again, only one could be checked) or video."""
     if item.get("video"):
         return "video"
     images = int(item.get("images") or 0)
@@ -198,100 +192,3 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
         if items_read >= MARKUP_CHECK_ITEMS and not counters_read:
             raise TrendError(f"{items_read} posts read without a single counter: the page markup has changed")
     return found
-
-
-def _center_js(finder: str) -> str:
-    return f"""(() => {{
-      const el = {finder};
-      if (!el) return null;
-      el.scrollIntoView({{block: 'center'}});
-      const box = el.getBoundingClientRect();
-      if (!box.width || !box.height) return null;
-      return {{x: box.x + box.width / 2, y: box.y + box.height / 2}};
-    }})()"""
-
-
-def _wait_point(session: cdp.Session, finder: str, seconds: float) -> dict | None:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        point = session.evaluate(_center_js(finder))
-        if point:
-            return point
-        time.sleep(0.8)
-    return None
-
-
-def _close_composer(session: cdp.Session) -> None:
-    for kind in ("keyDown", "keyUp"):
-        session.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape",
-                                                "windowsVirtualKeyCode": 27})
-    time.sleep(1.5)
-    discard = session.evaluate(_center_js(
-        f"Array.from(document.querySelectorAll('button')).find(b => (b.innerText || '').trim() === "
-        f"{json.dumps(page.DISCARD_TEXT)})"))
-    if discard:
-        session.click_xy(discard["x"], discard["y"])
-        time.sleep(1.5)
-
-
-def repost_with_thoughts(session: cdp.Session, link: str, text: str, *, dry_run: bool = False,
-                         screenshot: str = "") -> str:
-    """Repost the post behind `link` with `text` on top; the new post's URL, or "" when not shown.
-
-    Only the menu item that adds the account's own text is ever clicked, never an instant repost.
-    With dry_run the text is typed and the submit button found, then the draft is discarded.
-    """
-    engage.open_post(session, link)
-    button = _wait_point(session, (
-        "Array.from(document.querySelectorAll('button'))"
-        f".find(b => (b.getAttribute('aria-label') || '') === {json.dumps(page.REPOST_LABEL)})"),
-        REPOST_STEP_SECONDS)
-    if not button:
-        raise TrendError("the post has no Repost button")
-    session.click_xy(button["x"], button["y"])
-    # The item is clicked as an element, not at a screen position: the instant-repost item sits right
-    # next to it, and a menu still moving must never turn this click into an instant repost.
-    finder = ("Array.from(document.querySelectorAll('[role=\"button\"]'))"
-              f".find(e => (e.innerText || '').trim() === {json.dumps(page.REPOST_WITH_THOUGHTS_TEXT)})")
-    if not _wait_point(session, finder, REPOST_STEP_SECONDS):
-        raise TrendError("the Repost menu has no item for reposting with a text")
-    time.sleep(1.0)
-    if not session.evaluate(f"(() => {{ const el = {finder}; if (!el) return false; el.click(); return true; }})()"):
-        raise TrendError("the item for reposting with a text went away")
-    if not session.wait_for(f"!!document.querySelector({json.dumps(page.COMPOSER_EDITOR)})",
-                            timeout=REPOST_STEP_SECONDS, interval=0.8):
-        raise TrendError("the repost composer did not open")
-    try:
-        linkedin_ui.write_text(session, text)
-    except linkedin_ui.PublishError as error:
-        _close_composer(session)
-        raise TrendError(str(error)) from None
-    submit = _wait_point(session, (
-        f"Array.from(document.querySelectorAll({json.dumps(page.COMPOSER_DIALOG + ' button')}))"
-        f".find(b => (b.innerText || '').trim() === {json.dumps(page.REPOST_SUBMIT_TEXT)} && !b.disabled)"),
-        REPOST_STEP_SECONDS)
-    if not submit:
-        _close_composer(session)
-        raise TrendError("the repost composer has no enabled Repost button")
-    if dry_run:
-        if screenshot:
-            # The editor may sit below the embedded post: the evidence shot shows the typed text.
-            session.evaluate(f"(() => {{ const e = document.querySelector({json.dumps(page.COMPOSER_EDITOR)});"
-                             " if (e) e.scrollIntoView({block: 'center'}); return !!e; })()")
-            time.sleep(0.5)
-            session.screenshot(screenshot)
-        _close_composer(session)
-        return ""
-    session.click_xy(submit["x"], submit["y"])
-    for _ in range(REPOST_CONFIRM_SECONDS):
-        time.sleep(1.0)
-        closed = not session.evaluate(f"!!document.querySelector({json.dumps(page.COMPOSER_DIALOG)})")
-        toast = any(session.deep_contains(done) for done in page.POST_DONE_TEXTS)
-        if closed or toast:
-            for _ in range(5):
-                url = linkedin_ui._toast_url(session)  # noqa: SLF001 - the same toast as a new post
-                if url:
-                    return url
-                time.sleep(1.0)
-            return ""
-    raise RepostUncertain("the repost was not confirmed by the page")

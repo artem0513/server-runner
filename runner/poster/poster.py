@@ -38,7 +38,7 @@ TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
-# Images of collected posts, saved as shown in the feed for the topic check before a repost.
+# Images of collected posts, saved as shown in the feed: checked, then used again when clean.
 INSPIRATION_MEDIA_DIR = DATA_DIR / "inspirations"
 DRAFT_DIR = DATA_DIR / "drafts"
 DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
@@ -202,7 +202,7 @@ def collect(args) -> None:
 
 def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
                       dry_run: bool = False):
-    """A post written from a collected popular post: (post, picked, alt), or None when none worked.
+    """A popular post reworked as the owner's own: (post, picked, alt), or None when none worked.
 
     A dry run marks nothing: the same posts stay available for the real run.
     """
@@ -211,15 +211,19 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             store.mark_inspiration(key, "failed", reason)
 
     allowed = store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL)
-    # A repost needs no image search, the step most own posts fail at, so those go first;
-    # within each kind the most popular post goes first.
-    allowed.sort(key=lambda item: inspire.mode_for(item) != "repost")
+    for item in allowed:
+        if inspire.needs_media_check(item):
+            item["analysis"].update(inspire.check_media(api_key, Path(item["media_path"])))
+            store.update_analysis(item["key"], item["analysis"])
+    # A post whose own image can go with it needs no image search, the step most others fail at,
+    # so those go first; within each kind the most popular post goes first.
+    allowed.sort(key=lambda item: not inspire.image_reusable(item))
     for item in allowed[:INSPIRATION_ATTEMPTS]:
         if time.monotonic() >= deadline:
             return None
-        mode = inspire.mode_for(item)
-        log(f"inspired by {item['author']} ({item['reactions']}/{item['comments']}, {item['media']}) [{mode}]: "
-            f"{item['analysis'].get('idea', '')}")
+        reused = inspire.image_reusable(item)
+        log(f"adapting the post by {item['author']} ({item['reactions']}/{item['comments']}, {item['media']}, "
+            f"{'its image' if reused else 'image search'}): {item['analysis'].get('idea', '')}")
         try:
             draft = inspire.write(api_key, style, item, recent)
         except content.APIError:
@@ -229,13 +233,14 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             failed(item["key"], str(error))
             continue
         log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
-        post = {"topic": draft["topic"], "format": "repost" if mode == "repost" else "inspired",
-                "text": draft["text"], "inspiration": item["key"]}
-        if mode == "repost":
-            # The original keeps its media and author; image_page records which post was reposted.
-            post.update(image_path="", image_title="", image_page=item["link"],
-                        image_credit=item["author"], image_license="")
-            return post, {"title": f"repost of {item['author']}", "path": ""}, ""
+        post = {"topic": draft["topic"], "format": "adapted", "text": draft["text"], "inspiration": item["key"]}
+        if reused:
+            # The original's image, checked for topic and author marks; the source post is kept for the record.
+            picked = {"title": f"image of the post by {item['author']}", "path": item["media_path"],
+                      "relevance": item["analysis"].get("media_what", ""), "page_url": item["link"]}
+            post.update(image_path=picked["path"], image_title=picked["title"], image_page=item["link"],
+                        image_credit="", image_license="")
+            return post, picked, image_alt_text(picked)
 
         def vision(path, subject, _title=draft["topic"]):
             return content.vision_check(api_key, path, f"{_title}. {subject}")
@@ -339,14 +344,7 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
         post_id = store.save_draft(post)
         text = post["text"]
         try:
-            if post["format"] == "repost":
-                shot = ""
-                if args.dry_run:
-                    DRAFT_DIR.mkdir(parents=True, exist_ok=True)
-                    shot = str(DRAFT_DIR / f"repost-{int(time.time())}.png")
-                url = linkedin_trends.repost_with_thoughts(session, post["image_page"], text, dry_run=args.dry_run,
-                                                           screenshot=shot)
-            elif args.dry_run:
+            if args.dry_run:
                 linkedin_ui.prepare(session, text, picked["path"], alt)
                 url = ""
             else:
@@ -355,9 +353,7 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
             store.mark_failed(post_id)
             if post.get("inspiration") and not args.dry_run:
-                # After the submit click the repost may be live: never use that post again either way.
-                status = "used" if isinstance(error, linkedin_trends.RepostUncertain) else "failed"
-                store.mark_inspiration(post["inspiration"], status, f"publishing: {error}")
+                store.mark_inspiration(post["inspiration"], "failed", f"publishing: {error}")
             raise
         if args.dry_run:
             DRAFT_DIR.mkdir(parents=True, exist_ok=True)

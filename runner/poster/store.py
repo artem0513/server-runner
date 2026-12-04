@@ -253,6 +253,10 @@ class Store:
             result.append(item)
         return result
 
+    def update_analysis(self, key: str, analysis: dict) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE inspirations SET analysis = ? WHERE key = ?", (dumps(analysis), key))
+
     def judge_inspiration(self, key: str, allowed: bool, reason: str, analysis: dict, content_key: str = "") -> None:
         """Record the verdict; a post whose own text was collected before (feed and search, another day)
         is blocked as a duplicate, so one post is never used twice."""

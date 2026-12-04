@@ -92,7 +92,7 @@ PROMOTED_TEXT = "Promoted"
 MENU_ITEM = '[role="menuitem"]'
 POST_COPY_LINK_TEXT = "Copy link to post"
 
-# --- Popular posts to learn from, and reposts with own text (markup probed 2026-12-03) -------
+# --- Popular posts to learn from (markup probed 2026-12-03) ---------------------------------
 # Post search, this week, by relevance; keywords are URL-encoded.
 CONTENT_SEARCH_URL = (
     "https://www.linkedin.com/search/results/content/?keywords={keywords}"
@@ -106,11 +106,3 @@ REPOST_LABEL = "Repost"
 SEE_MORE_TEXT = "… more"
 # An image in a post (not an avatar) has this alt text; a video post has a <video> element.
 POST_IMAGE_ALT = "View image"
-# Group posts link here instead of carrying a post card of their own.
-GROUP_POST_MARK = "urn:li:groupPost:"
-# The Repost button opens a menu of role="button" items; only this one lets the account add a text.
-REPOST_WITH_THOUGHTS_TEXT = "Repost with thoughts"
-# The repost composer is the usual composer dialog; its submit button is labelled like this.
-REPOST_SUBMIT_TEXT = "Repost"
-# Closing a composer with a draft asks to discard it with this button.
-DISCARD_TEXT = "Discard"
