@@ -60,67 +60,61 @@ def tearDownModule():
 def raw_item(author="Ann Example", text="A long enough post text about interviews", reactions="1,252",
              comments="40", promoted=False, video=False, image=False):
     return {"author": author, "text": text, "promoted": promoted, "reactions": reactions, "comments": comments,
-            "reposts": "​", "video": video, "images": int(image)}
+            "reposts": "​", "video": video, "images": int(image),
+            "imageUrl": "https://media.licdn.com/dms/image/one" if image else ""}
 
 
-class ImageCaptureSession:
-    def __init__(self, boxes):
-        self.boxes, self.calls = list(boxes), []
-
-    def evaluate(self, expression, **_):
-        return self.boxes.pop(0) if self.boxes else None
-
-    def call(self, method, params=None):
-        self.calls.append((method, params))
-        return {"data": base64.b64encode(b"jpeg-bytes").decode()}
-
-
-class ImageCaptureTest(unittest.TestCase):
-    def capture(self, boxes):
+class SavePostImageTest(unittest.TestCase):
+    def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        destination = Path(directory.name) / "x" / "a.jpg"
-        session = ImageCaptureSession(boxes)
-        with patch.object(trends.time, "sleep"):
-            return trends.capture_image(session, "Ann", "A post text", destination), session, destination
+        patcher = patch.object(poster, "INSPIRATION_MEDIA_DIR", Path(directory.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.directory = Path(directory.name)
 
-    def test_the_settled_box_is_saved(self):
-        box = {"x": 10, "y": 2400, "width": 500, "height": 400}
-        saved, session, destination = self.capture([dict(box, y=2000), box])
-        self.assertTrue(saved)
-        self.assertEqual(destination.read_bytes(), b"jpeg-bytes")
-        clip = session.calls[0][1]["clip"]
-        self.assertEqual((clip["x"], clip["y"], clip["width"], clip["height"]), (10, 2400, 500, 400))
+    def save(self, url, download=None):
+        def fake_download(candidate, destination):
+            destination.write_bytes(b"raw")
+            return destination
 
-    def test_an_image_gone_after_settling_is_not_saved_at_an_old_position(self):
-        saved, session, destination = self.capture([{"x": 1, "y": 2, "width": 300, "height": 300}])
-        self.assertFalse(saved)
-        self.assertEqual(session.calls, [])
-        self.assertFalse(destination.exists())
+        def fake_normalize(source, destination):
+            destination.write_bytes(b"jpeg")
+            return destination
+        with patch.object(poster.images, "download", side_effect=download or fake_download) as fetch, \
+                patch.object(poster.images, "normalize", side_effect=fake_normalize), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return poster.save_post_image({"key": "post:abc", "author": "Ann", "media_url": url}), fetch
 
-    def test_a_covered_image_is_saved_once_clear_and_never_while_covered(self):
-        box = {"x": 10, "y": 2400, "width": 500, "height": 400}
-        saved, session, _ = self.capture([box, dict(box, covered=3), dict(box, covered=0)])
-        self.assertTrue(saved)
-        self.assertEqual(len(session.calls), 1)
-        saved, session, destination = self.capture([box] + [dict(box, covered=1)] * trends.COVER_ATTEMPTS)
-        self.assertFalse(saved)
-        self.assertEqual(session.calls, [])
-        self.assertFalse(destination.exists())
+    def test_the_image_file_is_saved_as_a_jpeg(self):
+        saved, fetch = self.save("https://media.licdn.com/dms/image/x/feedshare-shrink_800/0?e=1&t=2")
+        self.assertEqual(saved, str(self.directory / "abc.jpg"))
+        self.assertEqual(Path(saved).read_bytes(), b"jpeg")
+        self.assertEqual(fetch.call_args.args[0]["url"], "https://media.licdn.com/dms/image/x/feedshare-shrink_800/0?e=1&t=2")
+        self.assertEqual([item.name for item in self.directory.iterdir()], ["abc.jpg"])
 
-    def test_the_cover_check_tests_the_topmost_element_over_the_image(self):
-        self.assertIn("elementFromPoint", trends._IMAGE_BOX)  # noqa: SLF001
-        self.assertIn('"GRID": 8', trends._CONSTANTS)  # noqa: SLF001
+    def test_only_linkedin_media_over_https_is_fetched(self):
+        for url in ("", "http://media.licdn.com/a", "https://example.invalid/a.jpg",
+                    "https://media.licdn.com.example.invalid/a", "data:image/png;base64,AAAA"):
+            with self.subTest(url=url):
+                saved, fetch = self.save(url)
+                self.assertEqual(saved, "")
+                fetch.assert_not_called()
 
-    def test_the_clip_is_measured_from_the_document_and_only_one_image_is_taken(self):
-        self.assertIn("window.scrollY", trends._IMAGE_BOX)  # noqa: SLF001
-        self.assertIn("images.length !== 1", trends._IMAGE_BOX)  # noqa: SLF001
+    def test_a_failed_download_leaves_nothing(self):
+        def failing(candidate, destination):
+            destination.write_bytes(b"part")
+            raise poster.images.ImageError("downloaded file is too small")
+        saved, _ = self.save("https://media.licdn.com/a", download=failing)
+        self.assertEqual(saved, "")
+        self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_several_images_make_a_gallery_whose_image_is_never_reused(self):
         self.assertEqual(trends.media_of({"images": 2}), "gallery")
         self.assertEqual(trends.media_of({"images": 1}), "image")
         self.assertFalse(inspire.image_reusable({"media": "gallery", "media_path": __file__,
-                                                 "analysis": {"media_allowed": True, "media_clean": True}}))
+                                                 "analysis": {"media_allowed": True, "media_clean": True,
+                                                              "media_what": "a meme"}}))
 
 
 class CountTest(unittest.TestCase):
@@ -175,6 +169,7 @@ class CollectTest(unittest.TestCase):
         found, links, _ = self.collect(screens)
         self.assertEqual([item["author"] for item in found], ["Ann Example", "Cid Pictures"])
         self.assertEqual([item["media"] for item in found], ["video", "image"])
+        self.assertEqual([item["media_url"] for item in found], ["", "https://media.licdn.com/dms/image/one"])
         self.assertEqual(found[0]["reactions"], 1252)
         self.assertEqual(found[0]["link"], "https://lnkd.in/ann")
         self.assertEqual(links, ["Ann Example", "Cid Pictures"])

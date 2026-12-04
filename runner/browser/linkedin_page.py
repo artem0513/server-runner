@@ -106,3 +106,5 @@ REPOST_LABEL = "Repost"
 SEE_MORE_TEXT = "… more"
 # An image in a post (not an avatar) has this alt text; a video post has a <video> element.
 POST_IMAGE_ALT = "View image"
+# Post images are served from this host; only it is fetched when an image is saved.
+MEDIA_HOST = "media.licdn.com"

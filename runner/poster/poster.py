@@ -15,7 +15,10 @@ import random
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path
+
+import requests
 
 from runner.browser import cdp
 from runner.browser import linkedin_page as page
@@ -38,7 +41,7 @@ TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
-# Images of collected posts, saved as shown in the feed: checked, then used again when clean.
+# Image files of collected posts as JPEG: checked, then used again when clean.
 INSPIRATION_MEDIA_DIR = DATA_DIR / "inspirations"
 DRAFT_DIR = DATA_DIR / "drafts"
 DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
@@ -171,8 +174,7 @@ def collect(args) -> None:
         try:
             found = linkedin_trends.collect(
                 session, linkedin_trends.source_urls(trend_queries()), min_reactions=MIN_TREND_REACTIONS,
-                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log,
-                media_dir=INSPIRATION_MEDIA_DIR)
+                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log)
         except (cdp.BrowserError, linkedin_trends.TrendError):
             Recorder("collect", DIAGNOSTICS_DIR).capture(session, "collect-failed")
             raise
@@ -182,6 +184,8 @@ def collect(args) -> None:
             except Exception:  # noqa: BLE001 - leaving the page tidy must not hide the result
                 pass
             session.close()
+    for item in found:
+        item["media_path"] = save_post_image(item)
     added = store.add_inspirations(found)
     judged = {"allowed": 0, "blocked": 0}
     for item in store.inspirations("new", inspire.MAX_AGE_DAYS, limit=TREND_LIMIT * 2):
@@ -198,6 +202,27 @@ def collect(args) -> None:
         log(f"{'allowed' if verdict['allowed'] else 'blocked'}: {item['author']} "
             f"({item['reactions']}/{item['comments']}, {item['media']}): {verdict['reason']}")
     print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
+
+
+def save_post_image(item: dict) -> str:
+    """Save the image file of a collected image post as a JPEG; "" when there is none or it fails.
+
+    Only LinkedIn's own media host is fetched: the address comes from the page.
+    """
+    url = item.get("media_url") or ""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != page.MEDIA_HOST:
+        return ""
+    name = item["key"].split(":")[-1]
+    raw = INSPIRATION_MEDIA_DIR / f"{name}.download"
+    try:
+        images.download({"url": url}, raw)
+        return str(images.normalize(raw, INSPIRATION_MEDIA_DIR / f"{name}.jpg"))
+    except (images.ImageError, OSError, requests.RequestException) as error:
+        log(f"could not save the image of the post by {item.get('author', '')}: {error}")
+        return ""
+    finally:
+        raw.unlink(missing_ok=True)
 
 
 def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
