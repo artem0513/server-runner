@@ -326,35 +326,17 @@ class ArchiveRevisionTest(unittest.TestCase):
         self.assertIn(head.encode(), archived)
 
 
-@unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "needs bash")
 class DesktopAppsTest(unittest.TestCase):
-    """Only the optional-app block, run in isolation: a missing app must not join the waited pids."""
+    """The desktop runs only what the jobs need: any of its processes ending stops the whole desktop."""
 
-    def block(self):
+    def test_the_desktop_starts_no_chatgpt_app(self):
+        self.assertNotIn("chatgpt", DESKTOP.read_text(encoding="utf-8").lower())
+
+    def test_every_waited_process_is_one_the_jobs_need(self):
         text = DESKTOP.read_text(encoding="utf-8")
-        start = text.index("# Optional desktop apps")
-        return text[start:text.index("\nwait -n", start)]
-
-    def run_block(self, with_app):
-        with tempfile.TemporaryDirectory() as directory:
-            bin_dir = Path(directory) / "bin"
-            bin_dir.mkdir()
-            (Path(directory) / "logs").mkdir()
-            if with_app:
-                (bin_dir / "chatgpt").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                (bin_dir / "chatgpt").chmod(0o755)
-            script = "pids=()\n" + self.block() + '\necho "count=${#pids[@]}"\nwait\n'
-            # PATH holds only the stub directory: a real chatgpt on the host must not count.
-            result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30,
-                                    env={"PATH": str(bin_dir), "HOME": directory})
-        return result.stdout.strip()
-
-    def test_a_missing_app_is_skipped_and_an_installed_one_is_started(self):
-        self.assertEqual(self.run_block(with_app=False), "count=0")
-        self.assertEqual(self.run_block(with_app=True), "count=1")
-
-    def test_the_desktop_no_longer_starts_chatgpt_unconditionally(self):
-        self.assertNotIn("\nchatgpt --disable-gpu", DESKTOP.read_text(encoding="utf-8"))
+        self.assertEqual(text.count('pids+=("$!")'), 5)
+        for command in ("\nXvfb ", "\nopenbox ", "\nx11vnc ", "websockify_init", "\ngoogle-chrome-stable "):
+            self.assertIn(command, text)
 
 
 if __name__ == "__main__":

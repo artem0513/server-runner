@@ -42,13 +42,5 @@ pids+=("$!")
 
 google-chrome-stable --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$HOME/.config/chrome-scout" --disable-dev-shm-usage --renderer-process-limit=2 --js-flags=--max-old-space-size=512 --no-first-run --no-default-browser-check --disable-background-networking --window-size=1280,800 --mute-audio --disable-extensions --disable-sync --disable-component-update --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication > "$HOME/logs/chrome.log" 2>&1 &
 pids+=("$!")
-# Optional desktop apps: started only where installed, so a server without them keeps the session.
-# A missing one must not end up in pids, because `wait -n` would then stop the whole desktop.
-for app in chatgpt; do
-    if command -v "$app" > /dev/null; then
-        "$app" --disable-gpu > "$HOME/logs/$app.log" 2>&1 &
-        pids+=("$!")
-    fi
-done
 
 wait -n "${pids[@]}"
