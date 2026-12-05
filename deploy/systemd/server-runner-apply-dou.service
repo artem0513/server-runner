@@ -1,0 +1,23 @@
+[Unit]
+Description=Apply to at most one remote DOU vacancy that fits the owner's profile
+After=network-online.target scout-browser.service
+Wants=network-online.target scout-browser.service
+ConditionPathExists=/etc/server-runner/deepseek-api-key
+ConditionPathExists=/var/lib/server-runner/apply/resume.pdf
+
+[Service]
+Type=oneshot
+User=server-runner
+Group=server-runner
+WorkingDirectory=/opt/server-runner
+Environment=HOME=/var/lib/server-runner
+Environment=PYTHONUNBUFFERED=1
+LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+# Wants= alone does not start the browser while it is still stopping after the previous job.
+ExecStartPre=+/usr/bin/systemctl start scout-browser.service
+# The job takes /run/lock/linkedin-browser.lock itself (runner/apply/jobs.py) only while it reads pages
+# or fills the form; the model judges the vacancies without it.
+ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py apply dou
+# Up to 30 minutes waiting for the browser, a few minutes of reading, one model call per vacancy.
+TimeoutStartSec=5400
+UMask=0077

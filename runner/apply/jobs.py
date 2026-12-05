@@ -1,0 +1,285 @@
+"""Apply to remote vacancies on DOU through the owner's logged-in account, one application per run.
+
+  server_runner.py apply dou [--dry-run]   look for vacancies, judge them, send at most one application
+  server_runner.py apply status            show the latest vacancies and what happened to them
+"""
+
+import argparse
+import os
+import random
+import sys
+import time
+import zoneinfo
+from datetime import datetime
+from pathlib import Path
+
+from runner.apply import match
+from runner.apply.store import READY, Store
+from runner.browser import cdp, dou
+from runner.browser.lock import browser_lock
+from runner.poster import content
+from runner.scout.candidates import is_excluded_company
+
+CONFIG_DIR = Path(os.environ.get("SERVER_RUNNER_CONFIG", "/etc/server-runner"))
+DATA_DIR = Path(os.environ.get("SERVER_RUNNER_APPLY_DATA", "/var/lib/server-runner/apply"))
+PROFILE_FILE = Path(os.environ.get("SERVER_RUNNER_PROFILE", "/var/lib/server-runner/scout/profile.local.md"))
+KEY_FILE = CONFIG_DIR / "deepseek-api-key"
+# The CV the browser attaches: the browser runs as another user, so the file is world-readable
+# inside a folder others may only traverse (see README).
+RESUME_FILE = DATA_DIR / "resume.pdf"
+DB_FILE = DATA_DIR / "applications.sqlite3"
+# DOU list pages to read, one address per line; the built-ins follow the owner's profile.
+SEARCHES_FILE = CONFIG_DIR / "apply" / "dou-searches.txt"
+DOU_SEARCHES = (
+    "https://jobs.dou.ua/vacancies/?remote&category=.NET",
+    "https://jobs.dou.ua/vacancies/?remote&search=LLM",
+    "https://jobs.dou.ua/vacancies/?remote&search=RAG",
+    "https://jobs.dou.ua/vacancies/?remote&search=Azure+.NET",
+)
+# Applications per site and Kyiv calendar day; the timer runs hourly, so they spread over the day.
+DAILY_LIMIT = 5
+# A company that got an application is not written to again for this many days.
+COOLDOWN_DAYS = 60
+# New vacancies opened per run, so a run reads a handful of pages like a person would.
+MAX_OPEN = 4
+# Pause between two page loads, in seconds.
+PAUSE_RANGE = (8, 25)
+# After a human check the job stays away from the site for this long.
+CHALLENGE_PAUSE_HOURS = 24
+# The calendar day of the daily limit; the server has the zone database, a bare test machine may not.
+LOCAL_ZONE_NAME = "Europe/Kyiv"
+
+
+def local_zone():
+    try:
+        return zoneinfo.ZoneInfo(LOCAL_ZONE_NAME)
+    except zoneinfo.ZoneInfoNotFoundError:
+        return datetime.now().astimezone().tzinfo
+
+
+def log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def key_file() -> Path | None:
+    credential_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if credential_dir:
+        candidate = Path(credential_dir) / "deepseek-api-key"
+        if candidate.exists():
+            return candidate
+    return KEY_FILE if KEY_FILE.exists() else None
+
+
+def day_start(now: float | None = None) -> float:
+    moment = datetime.fromtimestamp(time.time() if now is None else now, local_zone())
+    return moment.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def searches() -> list[str]:
+    try:
+        lines = SEARCHES_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return list(DOU_SEARCHES)
+    chosen = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    return chosen or list(DOU_SEARCHES)
+
+
+def challenge_stamp(site: str) -> Path:
+    return DATA_DIR / f"challenge-{site}.stamp"
+
+
+def paused_by_challenge(site: str, now: float | None = None) -> bool:
+    try:
+        stamp = challenge_stamp(site).stat().st_mtime
+    except OSError:
+        return False
+    return (time.time() if now is None else now) - stamp < CHALLENGE_PAUSE_HOURS * 3600
+
+
+def pause() -> None:
+    time.sleep(random.uniform(*PAUSE_RANGE))
+
+
+class Tab:
+    """A tab of its own in the shared browser, closed when the block ends."""
+
+    def __enter__(self):
+        self.base = cdp.attach()
+        self.target = self.base.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        page = next((item for item in cdp.page_targets() if item.get("id") == self.target), None)
+        if page is None:
+            self.base.call("Target.closeTarget", {"targetId": self.target})
+            self.base.close()
+            raise cdp.BrowserError("the new tab did not appear")
+        self.session = cdp.Session(page["webSocketDebuggerUrl"])
+        return self.session
+
+    def __exit__(self, *exc):
+        try:
+            self.session.close()
+        finally:
+            try:
+                self.base.call("Target.closeTarget", {"targetId": self.target})
+            finally:
+                self.base.close()
+        return False
+
+
+def skip_reason(store: Store, company: str, title: str) -> str:
+    if is_excluded_company(f"{company} {title}"):
+        return "excluded"
+    if store.company_on_cooldown(company, COOLDOWN_DAYS):
+        return "cooldown"
+    return ""
+
+
+def discover(store: Store, session) -> list[dict]:
+    """Open up to MAX_OPEN new vacancies; log every one; return those with an open form."""
+    fresh, seen = [], set()
+    for search in searches():
+        for item in dou.list_vacancies(session, search):
+            if len(fresh) >= MAX_OPEN:
+                break
+            if item["url"] in seen or store.known(item["url"]):
+                continue
+            seen.add(item["url"])
+            reason = skip_reason(store, item["company"], item["title"])
+            if reason == "excluded":
+                store.record(item["url"], dou.SITE, item["company"], item["title"], "excluded")
+            elif not reason:
+                fresh.append(item)
+        pause()
+        if len(fresh) >= MAX_OPEN:
+            break
+    open_forms = []
+    for item in fresh:
+        page = dou.read_vacancy(session, item["url"])
+        company = page.get("company") or item["company"]
+        title = page.get("title") or item["title"]
+        state = page.get("state")
+        if state == "login":
+            raise dou.DouError("DOU shows the apply button without the form: log in to DOU in the browser")
+        if state == "applied":
+            store.record(item["url"], dou.SITE, company, title, "already")
+        elif state == "external":
+            store.record(item["url"], dou.SITE, company, title, "external", page.get("external", ""))
+        elif state == "form":
+            open_forms.append({**page, "company": company, "title": title})
+        else:
+            store.record(item["url"], dou.SITE, company, title, "no_form")
+        pause()
+    return open_forms
+
+
+def judge_all(store: Store, api_key: str, profile: str, resume: str, pages: list[dict]) -> None:
+    for page in pages:
+        try:
+            verdict = match.judge(api_key, profile, resume, page)
+        except content.LLMError as error:
+            log(f"could not judge {page['url']}: {error}")
+            continue
+        status = READY if match.is_fit(verdict) else "unfit"
+        reason = f"fit {verdict['fit']}, remote {verdict['remote']}: {verdict['reason']}"
+        store.record(page["url"], dou.SITE, page["company"], page["title"], status, reason, verdict["letter"])
+        log(f"{status}: {page['company']} | {page['title']} ({reason})")
+
+
+def next_ready(store: Store) -> dict | None:
+    for item in store.ready(dou.SITE):
+        reason = skip_reason(store, item["company"], item["title"])
+        if not reason:
+            return item
+        store.record(item["url"], dou.SITE, item["company"], item["title"], reason)
+    return None
+
+
+def run_dou(args) -> int:
+    store = Store(DB_FILE)
+    if paused_by_challenge(dou.SITE):
+        log("DOU asked for a human check less than a day ago; skipping this run")
+        return 0
+    sent_today = store.sent_since(dou.SITE, day_start())
+    if sent_today >= args.daily_limit:
+        log(f"daily limit reached: {sent_today} of {args.daily_limit} applications today")
+        return 0
+    if not os.access(RESUME_FILE, os.R_OK):
+        log(f"the CV is missing: put it at {RESUME_FILE} (see README)")
+        return 1
+    resume = match.resume_text(RESUME_FILE)
+    try:
+        profile = PROFILE_FILE.read_text(encoding="utf-8")
+    except OSError:
+        profile = ""
+    if not resume or not profile:
+        log("the CV text or the profile could not be read; nothing is judged without them")
+        return 1
+    api_key = content.read_api_key(key_file())
+    try:
+        candidate = next_ready(store)
+        if candidate is None:
+            with browser_lock(), Tab() as session:
+                pages = discover(store, session)
+            judge_all(store, api_key, profile, resume, pages)
+            candidate = next_ready(store)
+        if candidate is None:
+            log("no new vacancy fits this run")
+            return 0
+        with browser_lock(), Tab() as session:
+            try:
+                dou.fill_form(session, candidate["url"], candidate["letter"], str(RESUME_FILE))
+            except dou.DouChallenge:
+                raise
+            except dou.DouError as error:
+                # Nothing was sent: the vacancy leaves the queue so the next run takes another one.
+                store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "failed",
+                             str(error))
+                raise
+            if args.dry_run:
+                dou.cancel_form(session)
+                log(f"dry run, nothing sent: {candidate['company']} | {candidate['title']}\n{candidate['letter']}")
+                return 0
+            # Logged before Send, so a crash after the click can never lead to a second application.
+            store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "unconfirmed",
+                         "pressed Send")
+            confirmed = dou.submit(session)
+        if confirmed:
+            store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "sent")
+        log(f"{'sent' if confirmed else 'sent, not confirmed by the page'}: "
+            f"{candidate['company']} | {candidate['title']}")
+        return 0
+    except dou.DouChallenge as error:
+        challenge_stamp(dou.SITE).touch()
+        log(str(error))
+        return 1
+    except dou.DouError as error:
+        log(f"DOU: {error}")
+        return 1
+
+
+def status(args) -> int:
+    store = Store(DB_FILE)
+    print(f"sent today on DOU: {store.sent_since(dou.SITE, day_start())}")
+    for row in store.latest(args.limit, args.status):
+        stamp = datetime.fromtimestamp(row["updated_ts"], local_zone()).strftime("%Y-%m-%d %H:%M")
+        print(f"{stamp}  {row['status']:<11} {row['company']} | {row['title']}\n"
+              f"    {row['url']}  {row['reason']}")
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="server_runner.py apply", description="Job applications")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("dou", help="Find, judge and send at most one DOU application")
+    run.add_argument("--dry-run", action="store_true", help="fill the form, then cancel: nothing is sent")
+    run.add_argument("--daily-limit", type=int, default=DAILY_LIMIT)
+    run.set_defaults(func=run_dou)
+    show = commands.add_parser("status", help="Show the latest vacancies and their outcome")
+    show.add_argument("--limit", type=int, default=30)
+    show.add_argument("--status", help="only this status, e.g. external, sent, ready")
+    show.set_defaults(func=status)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

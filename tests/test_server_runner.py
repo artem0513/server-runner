@@ -280,7 +280,8 @@ class UnitTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in UNIT_DIR.iterdir()),
                          sorted([*expected, *self.JOBS, "scout-browser.service", "scout-browser-login.service",
                                  "server-runner-engage.service", "server-runner-engage.timer",
-                                 "server-runner-collect.service", "server-runner-collect.timer"]))
+                                 "server-runner-collect.service", "server-runner-collect.timer",
+                                 "server-runner-apply-dou.service", "server-runner-apply-dou.timer"]))
 
 
 class MigrationScriptTest(unittest.TestCase):

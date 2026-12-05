@@ -35,9 +35,9 @@ WEBSOCKIFY_VERSION=0.13.0
 WEBSOCKIFY_URL=https://files.pythonhosted.org/packages/19/e8/6476cd85a71f7cfb04ca1e199809b75bc8580d075d4338ffcde4c761d620/websockify-0.13.0-py3-none-any.whl
 WEBSOCKIFY_SHA256=ac497a8dafc7f51d28ca989f01cdf5f8add663a497d425a56b159dcb8d6a314c
 PACKAGES=(python3 python3-requests python3-pil xvfb openbox x11vnc novnc xauth dbus-user-session dbus-x11
-          fonts-dejavu-core fonts-liberation curl ca-certificates util-linux)
+          fonts-dejavu-core fonts-liberation curl ca-certificates util-linux poppler-utils)
 TIMERS=(server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
-        server-runner-engage.timer server-runner-collect.timer)
+        server-runner-engage.timer server-runner-collect.timer server-runner-apply-dou.timer)
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'SETUP FAIL: %s\n' "$*" >&2; exit 1; }
@@ -154,7 +154,9 @@ done
 # The browser user reads the poster's images, so the jobs' home is traversable; scout data stays private.
 install -d -m 0755 "$DATA_DIR"
 install -d -m 0700 "$DATA_DIR/scout"
-chown server-runner:server-runner "$DATA_DIR" "$DATA_DIR/scout"
+# The browser attaches the CV from here: others may pass through the folder but not list it.
+install -d -m 0711 "$DATA_DIR/apply"
+chown server-runner:server-runner "$DATA_DIR" "$DATA_DIR/scout" "$DATA_DIR/apply"
 install -d -m 0700 "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
 chown scout-browser:scout-browser "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
 

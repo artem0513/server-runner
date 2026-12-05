@@ -11,9 +11,10 @@
 
 | Путь | Что там |
 |---|---|
-| `server_runner.py` | единая точка входа: `scout`, `post`, `tidy-tabs` |
+| `server_runner.py` | единая точка входа: `scout`, `post`, `apply`, `tidy-tabs` |
 | `runner/scout/` | поиск рекрутеров (DeepSeek, Codex), подборки в SQLite, приглашения в LinkedIn: `candidates.py` — разбор карточек, приоритеты и тексты заметок, `invite_store.py` — история попыток, `scout_linkedin.py` — сценарий в браузере |
 | `runner/poster/` | генерация текста, поиск картинок, публикация и метрики постов |
+| `runner/apply/` | отклики на вакансии DOU: оценка вакансии и сопроводительное письмо (`match.py`), журнал вакансий и компаний (`store.py`), задача (`jobs.py`); страницы DOU — в `runner/browser/dou.py` |
 | `runner/browser/` | общая работа с Chrome через DevTools: клиент `cdp.py` (им пользуются и приглашения, и постер), `linkedin_ui.py` для постера, `tidy_tabs.py`; `linkedin_page.py` — все адреса, селекторы и надписи кнопок LinkedIn в одном месте; `diagnostics.py` — сохранение страницы при сбое |
 | `deploy/systemd/` | юниты и таймеры всех задач |
 | `deploy/scout-browser/` | скрипт виртуального рабочего стола с Chrome (`desktop-session.sh`); сами юниты браузера `scout-browser.service` и `scout-browser-login.service` лежат в `deploy/systemd/` |
@@ -162,6 +163,27 @@ python -B server_runner.py scout demo-serve
 systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key \
     -p Wants=scout-browser.service -p After=scout-browser.service \
     /usr/bin/python3 -B /opt/server-runner/server_runner.py post engage --dry-run   # всё до кнопки отправки, ничего не отправляет и не записывает
+```
+
+## apply: отклики на вакансии DOU
+
+`apply dou` откликается на удалённые вакансии DOU с аккаунта владельца, залогиненного в общем браузере. Таймер `server-runner-apply-dou.timer` запускает задачу каждый рабочий час, с понедельника по пятницу с 09:00 до 17:45 по Киеву; за один запуск уходит не больше одного отклика.
+
+1. **Поиск.** Задача читает первые страницы встроенных запросов: категория .NET, LLM, RAG и Azure .NET, всё с фильтром remote. Свои адреса можно положить в `/etc/server-runner/apply/dou-searches.txt`, по одному на строку. За запуск открывается не больше 4 новых вакансий, между страницами паузы 8–25 секунд.
+2. **Отсев.** Компании из общего списка исключений (`/etc/server-runner/scout/exclusions.txt`, тот же, что для LinkedIn) записываются как `excluded`. Компания, которой отклик ушёл за последние 60 дней, пропускается; через 60 дней на её вакансии снова можно откликнуться.
+3. **Состояние вакансии.** Если вы уже откликнулись вручную, вакансия записывается как `already` и тоже запускает 60 дней паузы для компании. Если отклик ведёт на сайт компании, она записывается как `external` со ссылкой: такие отклики остаются вам. Без формы — `no_form`.
+4. **Оценка.** `deepseek-flash` сравнивает вакансию с профилем `/var/lib/server-runner/scout/profile.local.md` и текстом резюме и ставит оценку от 1 до 10. Отклик идёт только при оценке от 7 и полностью удалённой работе. Не подходят: офис или гибрид, требование гражданства или разрешения на работу, junior-уровень, чужой стек, не инженерные роли. Для подходящей вакансии модель пишет письмо на языке вакансии (украинский для украинских и русских, иначе английский), 3–5 предложений, только по фактам резюме. Локальная проверка отклоняет письмо со ссылками, почтой или телефоном и письмо длиной не 250–1100 символов.
+5. **Отправка.** Задача открывает форму DOU, вставляет письмо, прикрепляет резюме и нажимает Send. Попытка записывается как `unconfirmed` до нажатия, а после того как страница показала отправку, — как `sent`. Поэтому сбой после клика никогда не приводит ко второму отклику.
+
+Лимит — 5 отправленных откликов в календарный день по Киеву (`--daily-limit`). Если сайт показал проверку «вы человек», задача ничего не обходит, останавливается и не заходит на DOU сутки (файл `challenge-dou.stamp` в папке данных).
+
+Резюме лежит в `/var/lib/server-runner/apply/resume.pdf`. Браузер работает под другим пользователем, поэтому у папки права `0711` (проходить можно, смотреть список нельзя), а у файла `0644`. Журнал `applications.sqlite3` в той же папке закрыт (`0600`). Для текста резюме нужен `pdftotext` из пакета `poppler-utils`.
+
+```sh
+install -o server-runner -g server-runner -m 0644 resume.pdf /var/lib/server-runner/apply/resume.pdf
+systemd-run -P -p User=server-runner -p LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key     -p Wants=scout-browser.service -p After=scout-browser.service     /usr/bin/python3 -B /opt/server-runner/server_runner.py apply dou --dry-run   # заполняет форму и отменяет её, ничего не отправляет
+sudo -u server-runner python3 -B /opt/server-runner/server_runner.py apply status --status external   # ссылки на отклики через сайт компании
+systemctl enable --now server-runner-apply-dou.timer
 ```
 
 ## Когда LinkedIn меняет страницы

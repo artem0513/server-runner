@@ -2,6 +2,7 @@
 
   server_runner.py scout ...      recruiter search and LinkedIn invitations
   server_runner.py post ...       LinkedIn technical posts and their metrics
+  server_runner.py apply ...      job applications on DOU
   server_runner.py tidy-tabs      leave one LinkedIn tab in the shared browser
 """
 
@@ -12,6 +13,7 @@ from importlib import import_module
 COMMANDS = {
     "scout": ("runner.scout.cli", "Find recruiters and send LinkedIn invitations"),
     "post": ("runner.poster.poster", "Write, publish and measure LinkedIn posts"),
+    "apply": ("runner.apply.jobs", "Apply to remote vacancies on DOU"),
     "tidy-tabs": ("runner.browser.tidy_tabs", "Keep one LinkedIn tab in the shared browser"),
 }
 USAGE_EXIT = 2
