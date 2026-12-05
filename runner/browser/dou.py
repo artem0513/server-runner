@@ -105,6 +105,9 @@ def fill_form(session, url: str, letter: str, resume_path: str) -> None:
                             timeout=FORM_WAIT_SECONDS):
         raise DouError("the application form did not open")
     if not session.click("document.querySelector('#reply_descr')"):
+        raise DouError("could not click the cover letter field")
+    if not session.evaluate("(() => { const area = document.querySelector('#reply_descr'); area.focus(); "
+                            "return document.activeElement === area; })()"):
         raise DouError("could not focus the cover letter field")
     session.insert_text(letter)
     typed = session.evaluate("document.querySelector('#reply_descr').value")

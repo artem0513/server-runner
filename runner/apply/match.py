@@ -43,6 +43,9 @@ When the score is 7 or more, write the cover letter:
 - 3 to 5 sentences, first person, plain and specific: why this role, and one or two concrete matches
   between the vacancy and the CV;
 - only facts the CV states; never invent numbers, employers, projects or skills;
+- applicant tracking systems match keywords: for each skill the vacancy asks for and the CV shows,
+  use the vacancy's own spelling of it (for example "ASP.NET Core", "Azure Functions", "RAG"),
+  and name the role as the vacancy names it;
 - no greeting line with a name, no contact details, links, salary or availability, no flattery.
 
 Return JSON: {{"fit": 1-10, "remote": true or false, "reason": "one short sentence",

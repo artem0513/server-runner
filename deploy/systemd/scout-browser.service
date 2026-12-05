@@ -14,5 +14,9 @@ MemoryMax=5368709120
 Environment=HOME=/var/lib/scout-browser
 Environment=XDG_RUNTIME_DIR=/run/scout-browser
 ExecStart=/usr/bin/dbus-run-session -- /bin/bash /opt/scout-browser/desktop-session.sh
+# The unit counts as started only once Chrome answers on its debugging port, so a job ordered
+# After= it never connects to a browser that is still starting.
+ExecStartPost=/bin/sh -c 'for i in $(seq 120); do curl -sf -o /dev/null http://127.0.0.1:9222/json/version && exit 0; sleep 0.5; done; exit 1'
+TimeoutStartSec=90
 Restart=no
 

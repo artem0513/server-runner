@@ -383,6 +383,13 @@ class UnitTest(unittest.TestCase):
         self.assertIn("server_runner.py apply dou", service)
         self.assertIn("ExecStartPre=+/usr/bin/systemctl start scout-browser.service", service)
 
+    def test_the_browser_counts_as_started_only_when_its_port_answers(self):
+        unit = (Path(__file__).resolve().parents[1] / "deploy" / "systemd" / "scout-browser.service").read_text(
+            encoding="utf-8")
+        post = next(line for line in unit.splitlines() if line.startswith("ExecStartPost="))
+        self.assertIn("http://127.0.0.1:9222/json/version", post)
+        self.assertIn("exit 1", post)
+
 
 if __name__ == "__main__":
     unittest.main()

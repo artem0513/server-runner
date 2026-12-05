@@ -112,6 +112,8 @@ class Tab:
             self.base.close()
             raise cdp.BrowserError("the new tab did not appear")
         self.session = cdp.Session(page["webSocketDebuggerUrl"])
+        # A background tab gets no keyboard focus, so typed text would go nowhere.
+        self.session.call("Page.bringToFront")
         return self.session
 
     def __exit__(self, *exc):
