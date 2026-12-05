@@ -1,6 +1,5 @@
 """DOU job board pages: read the vacancy lists and vacancies, and send the site's own application form."""
 
-import json
 import re
 import time
 import urllib.parse
@@ -13,8 +12,14 @@ VACANCY_PATH = re.compile(r"^/companies/[^/]+/vacancies/\d+/?$")
 PAGE_WAIT_SECONDS = 4
 FORM_WAIT_SECONDS = 15
 SENT_WAIT_SECONDS = 30
-# Words of a challenge page; the job stops there and never tries to pass it.
-CHALLENGE = re.compile(r"captcha|humans only|just a moment|verify you are human|unusual traffic", re.IGNORECASE)
+# Words of a challenge page; the job stops there and never tries to pass it. Only the title and the
+# top of the page are read, so a vacancy that mentions a captcha in its text is not mistaken for one.
+CHALLENGE = re.compile(r"captcha|humans only|just a moment|verify you are human|unusual traffic|"
+                       r"attention required", re.IGNORECASE)
+CHALLENGE_TEXT_CHARS = 600
+# A challenge widget shown over the page: a reCAPTCHA puzzle frame or a Cloudflare check.
+CHALLENGE_FRAME = ("iframe[src*='recaptcha'][src*='bframe'], iframe[src*='challenges.cloudflare.com'], "
+                   "iframe[src*='hcaptcha.com']")
 
 
 class DouError(BrowserError):
@@ -57,23 +62,27 @@ _READ_VACANCY = r"""(() => {
     title: ((document.querySelector('.l-vacancy h1') || {}).innerText || '').trim(),
     company: ((document.querySelector('.b-compinfo .l-n a') || {}).innerText || '').trim(),
     text: ((document.querySelector('.l-vacancy') || {}).innerText || '').trim(),
-    place: ((document.querySelector('.l-vacancy .sh-info') || {}).innerText || '').trim(),
     external: external ? external.href : '',
     state,
   };
 })()"""
 
 
-def _check_challenge(session) -> None:
-    text = session.evaluate("(document.title || '') + ' ' + (document.body ? document.body.innerText.slice(0, 3000) : '')")
-    if CHALLENGE.search(str(text or "")):
+def check_challenge(session) -> None:
+    """Raise DouChallenge when the page shows a human check."""
+    found = session.evaluate(
+        "(() => { const frame = [...document.querySelectorAll(%r)].some(f => f.offsetParent); "
+        "return {frame, text: (document.title || '') + ' ' + "
+        "(document.body ? document.body.innerText.slice(0, %d) : '')}; })()"
+        % (CHALLENGE_FRAME, CHALLENGE_TEXT_CHARS)) or {}
+    if found.get("frame") or CHALLENGE.search(str(found.get("text") or "")):
         raise DouChallenge("DOU showed a human check; the job stops and does not try to pass it")
 
 
 def list_vacancies(session, search_url: str) -> list[dict]:
     session.navigate(search_url)
     time.sleep(PAGE_WAIT_SECONDS)
-    _check_challenge(session)
+    check_challenge(session)
     found = []
     for item in session.evaluate(_READ_LIST) or []:
         url = vacancy_url(item.get("url", ""))
@@ -88,7 +97,7 @@ def read_vacancy(session, url: str) -> dict:
         raise DouError(f"not a DOU vacancy: {url}")
     session.navigate(url)
     time.sleep(PAGE_WAIT_SECONDS)
-    _check_challenge(session)
+    check_challenge(session)
     page = session.evaluate(_READ_VACANCY) or {}
     page["url"] = url
     return page
@@ -103,6 +112,7 @@ def fill_form(session, url: str, letter: str, resume_path: str) -> None:
         raise DouError("could not open the application form")
     if not session.wait_for("!!document.querySelector('form[name=reply-form] #reply_descr')?.offsetParent",
                             timeout=FORM_WAIT_SECONDS):
+        check_challenge(session)
         raise DouError("the application form did not open")
     if not session.click("document.querySelector('#reply_descr')"):
         raise DouError("could not click the cover letter field")
@@ -127,10 +137,10 @@ def submit(session) -> bool:
     """Press Send; True once the page shows the sent state. The caller has already logged the attempt."""
     if not session.click("document.querySelector('form[name=reply-form] button.replied-btn.send')"):
         raise DouError("could not press Send")
-    return session.wait_for(
+    sent = session.wait_for(
         r"/(^|\s)sent(\s|$)/.test(document.querySelector('form[name=reply-form]')?.className || '')",
         timeout=SENT_WAIT_SECONDS)
+    if not sent:
+        check_challenge(session)
+    return sent
 
-
-def describe(page: dict) -> str:
-    return json.dumps({key: page.get(key) for key in ("title", "company", "state")}, ensure_ascii=False)

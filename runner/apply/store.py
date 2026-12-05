@@ -68,6 +68,19 @@ class Store:
                        updated_ts = excluded.updated_ts""",
                 (url, site, company, company_key(company), title, status, reason, letter, stamp, stamp))
 
+    def status(self, url: str) -> str:
+        with closing(self.connect()) as database:
+            row = database.execute("SELECT status FROM vacancies WHERE url = ?", (url,)).fetchone()
+        return row["status"] if row else ""
+
+    def move(self, url: str, expected: str, status: str, reason: str = "") -> bool:
+        """Change the status only from the expected one; False when another run changed it first."""
+        with closing(self.connect()) as database, database:
+            changed = database.execute(
+                "UPDATE vacancies SET status = ?, reason = ?, updated_ts = ? WHERE url = ? AND status = ?",
+                (status, reason, time.time(), url, expected)).rowcount
+        return changed == 1
+
     def company_on_cooldown(self, company: str, days: float, now: float | None = None) -> bool:
         since = (time.time() if now is None else now) - days * 86400
         marks = ",".join("?" * len(CONTACTED))

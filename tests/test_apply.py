@@ -126,11 +126,17 @@ class LetterTest(unittest.TestCase):
         self.assertIn("length", match.letter_problem("Hi."))
         self.assertIn("length", match.letter_problem(GOOD_LETTER * 5))
 
-    def test_the_resume_text_loses_its_contact_lines(self):
-        pdf = "NAME\nname@example.com | +380 50 000 00 00\nLead .NET engineer\nlinkedin: https://example.com/in/x\n"
+    def test_the_resume_text_loses_its_contact_details_but_keeps_job_dates(self):
+        pdf = ("NAME\nname@example.com | +380 50 000 00 00\nLead .NET engineer\n"
+               "Senior .NET Engineer   Acme   2019 - 2023\nSkills (2014 - 2024)\nhttps://example.com/in/x\n")
         done = subprocess.CompletedProcess([], 0, stdout=pdf, stderr="")
         with patch.object(match.subprocess, "run", return_value=done):
-            self.assertEqual(match.resume_text(Path("cv.pdf")), "NAME\nLead .NET engineer")
+            text = match.resume_text(Path("cv.pdf"))
+        self.assertEqual(text, "NAME\nLead .NET engineer\nSenior .NET Engineer   Acme   2019 - 2023\n"
+                               "Skills (2014 - 2024)")
+
+    def test_a_letter_with_year_ranges_passes(self):
+        self.assertEqual(match.letter_problem(GOOD_LETTER + " I worked on payroll systems (2019 - 2022)."), "")
 
     def test_an_unreadable_resume_is_empty(self):
         with patch.object(match.subprocess, "run", side_effect=OSError("no pdftotext")):
@@ -150,6 +156,28 @@ class JudgeTest(unittest.TestCase):
         result = self.verdict('{"fit": 9, "remote": true, "reason": "", "letter": "%s Mail me: a@b.co"}' % GOOD_LETTER)
         self.assertFalse(match.is_fit(result))
         self.assertIn("contact", result["reason"])
+
+    def test_a_rejected_letter_goes_back_once_with_the_reason(self):
+        dashed = GOOD_LETTER.replace(". Your role", " — your role")
+        answers = ['{"fit": 8, "remote": true, "reason": "ok", "letter": "%s"}' % dashed,
+                   '{"fit": 8, "remote": true, "reason": "ok", "letter": "%s"}' % GOOD_LETTER]
+        prompts = []
+
+        def complete(key, payload):
+            prompts.append(payload["messages"])
+            return answers.pop(0)
+        with patch.object(match.content, "complete", side_effect=complete):
+            result = match.judge("key", "profile", "resume", {"title": "Dev", "company": "Acme", "text": "x"})
+        self.assertEqual(result["letter"], GOOD_LETTER)
+        self.assertIn("dash", prompts[1][-1]["content"])
+
+    def test_a_letter_still_failing_after_the_retry_is_not_sent(self):
+        dashed = GOOD_LETTER.replace(". Your role", " — your role")
+        with patch.object(match.content, "complete",
+                          return_value='{"fit": 8, "remote": true, "letter": "%s"}' % dashed) as complete:
+            result = match.judge("key", "profile", "resume", {"title": "Dev", "company": "Acme", "text": "x"})
+        self.assertFalse(match.is_fit(result))
+        self.assertEqual(complete.call_count, 2)
 
     def test_low_fit_not_remote_or_broken_fit_is_not_a_fit(self):
         for answer in ('{"fit": 6, "remote": true, "letter": "%s"}' % GOOD_LETTER,
@@ -198,7 +226,9 @@ class RunTest(unittest.TestCase):
         self.listed = []
         self.verdicts = {}
         self.submit_result = True
+        self.submit_error = None
         self.fill_error = None
+        self.on_lock = []
         patches = [
             patch.object(jobs, "DATA_DIR", root),
             patch.object(jobs, "DB_FILE", root / "a.sqlite3"),
@@ -229,6 +259,8 @@ class RunTest(unittest.TestCase):
     @contextlib.contextmanager
     def lock(self):
         self.events.append("lock")
+        if self.on_lock:
+            self.on_lock.pop(0)()
         yield
         self.events.append("unlock")
 
@@ -248,6 +280,8 @@ class RunTest(unittest.TestCase):
     def submit(self, session):
         self.events.append("submit")
         self.sent.append([row["status"] for row in self.store.latest(10) if row["status"] == "unconfirmed"])
+        if self.submit_error:
+            raise self.submit_error
         return self.submit_result
 
     def vacancy(self, n, company="Acme", state="form", **extra):
@@ -284,7 +318,7 @@ class RunTest(unittest.TestCase):
         self.assertNotIn(f"fill {url}", self.events)
         self.assertTrue(self.store.company_on_cooldown("Acme", 60))
 
-    def test_a_dry_run_sends_and_records_nothing(self):
+    def test_a_dry_run_sends_nothing_and_keeps_the_vacancy_ready(self):
         url = self.vacancy(1)
         self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
         self.apply_once(dry_run=True)
@@ -355,6 +389,48 @@ class RunTest(unittest.TestCase):
         self.vacancy(1, state="login")
         self.assertEqual(self.apply_once(), 1)
         self.assertNotIn("judge", self.events)
+
+    def test_a_vacancy_another_run_sent_is_not_touched(self):
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.fill_error = dou.DouError("the vacancy has no open application form (state applied)")
+        # The discovery lock passes; while this run waits for the send lock, another run sends it.
+        self.on_lock = [lambda: None, lambda: self.store.record(url, "dou", "Acme", "Dev 1", "sent")]
+        self.assertEqual(self.apply_once(), 0)
+        self.assertEqual(self.status_of(url), "sent")
+        self.assertNotIn(f"fill {url}", self.events)
+
+    def test_the_daily_limit_is_checked_again_under_the_lock(self):
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.on_lock = [lambda: None, lambda: self.store.record("other", "dou", "B", "Dev", "sent")]
+        self.assertEqual(self.apply_once(limit=1), 0)
+        self.assertNotIn("submit", self.events)
+        self.assertEqual(self.status_of(url), READY)
+
+    def test_any_browser_error_while_filling_takes_the_vacancy_out_of_the_queue(self):
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.fill_error = jobs.cdp.BrowserError("File input not found")
+        self.assertEqual(self.apply_once(), 1)
+        self.assertEqual(self.status_of(url), "failed")
+
+    def test_a_human_check_after_send_keeps_the_attempt_and_stops_the_site(self):
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.submit_error = dou.DouChallenge("check")
+        self.assertEqual(self.apply_once(), 1)
+        self.assertEqual(self.status_of(url), "unconfirmed")
+        self.assertTrue(jobs.paused_by_challenge("dou"))
+
+    def test_a_model_network_error_leaves_the_vacancy_unknown(self):
+        url = self.vacancy(1)
+
+        def broken(*args):
+            raise ConnectionError("reset")
+        with patch.object(jobs.match, "judge", side_effect=broken):
+            self.assertEqual(self.apply_once(), 0)
+        self.assertFalse(self.store.known(url))
 
     def test_a_missing_cv_stops_before_the_browser(self):
         (jobs.RESUME_FILE).unlink()

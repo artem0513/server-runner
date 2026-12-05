@@ -105,23 +105,28 @@ class Tab:
 
     def __enter__(self):
         self.base = cdp.attach()
-        self.target = self.base.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-        page = next((item for item in cdp.page_targets() if item.get("id") == self.target), None)
-        if page is None:
-            self.base.call("Target.closeTarget", {"targetId": self.target})
-            self.base.close()
-            raise cdp.BrowserError("the new tab did not appear")
-        self.session = cdp.Session(page["webSocketDebuggerUrl"])
-        # A background tab gets no keyboard focus, so typed text would go nowhere.
-        self.session.call("Page.bringToFront")
+        self.target = self.session = None
+        try:
+            self.target = self.base.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+            page = next((item for item in cdp.page_targets() if item.get("id") == self.target), None)
+            if page is None:
+                raise cdp.BrowserError("the new tab did not appear")
+            self.session = cdp.Session(page["webSocketDebuggerUrl"])
+            # A background tab gets no keyboard focus, so typed text would go nowhere.
+            self.session.call("Page.bringToFront")
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
         return self.session
 
     def __exit__(self, *exc):
         try:
-            self.session.close()
+            if self.session is not None:
+                self.session.close()
         finally:
             try:
-                self.base.call("Target.closeTarget", {"targetId": self.target})
+                if self.target is not None:
+                    self.base.call("Target.closeTarget", {"targetId": self.target})
             finally:
                 self.base.close()
         return False
@@ -177,7 +182,8 @@ def judge_all(store: Store, api_key: str, profile: str, resume: str, pages: list
     for page in pages:
         try:
             verdict = match.judge(api_key, profile, resume, page)
-        except content.LLMError as error:
+        except (content.LLMError, OSError) as error:
+            # requests' errors are OSErrors; the vacancy stays unknown and is read again next run.
             log(f"could not judge {page['url']}: {error}")
             continue
         status = READY if match.is_fit(verdict) else "unfit"
@@ -191,7 +197,7 @@ def next_ready(store: Store) -> dict | None:
         reason = skip_reason(store, item["company"], item["title"])
         if not reason:
             return item
-        store.record(item["url"], dou.SITE, item["company"], item["title"], reason)
+        store.move(item["url"], READY, reason)
     return None
 
 
@@ -226,26 +232,34 @@ def run_dou(args) -> int:
         if candidate is None:
             log("no new vacancy fits this run")
             return 0
+        url = candidate["url"]
         with browser_lock(), Tab() as session:
+            # Another run may have taken this vacancy or filled the day while this one waited for the lock.
+            if store.status(url) != READY or skip_reason(store, candidate["company"], candidate["title"]):
+                log("the vacancy was taken by another run; nothing sent")
+                return 0
+            if store.sent_since(dou.SITE, day_start()) >= args.daily_limit:
+                log("daily limit reached while waiting for the browser; nothing sent")
+                return 0
             try:
-                dou.fill_form(session, candidate["url"], candidate["letter"], str(RESUME_FILE))
+                dou.fill_form(session, url, candidate["letter"], str(RESUME_FILE))
             except dou.DouChallenge:
                 raise
-            except dou.DouError as error:
+            except cdp.BrowserError as error:
                 # Nothing was sent: the vacancy leaves the queue so the next run takes another one.
-                store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "failed",
-                             str(error))
-                raise
+                store.move(url, READY, "failed", str(error))
+                raise dou.DouError(str(error)) from error
             if args.dry_run:
                 dou.cancel_form(session)
                 log(f"dry run, nothing sent: {candidate['company']} | {candidate['title']}\n{candidate['letter']}")
                 return 0
             # Logged before Send, so a crash after the click can never lead to a second application.
-            store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "unconfirmed",
-                         "pressed Send")
+            if not store.move(url, READY, "unconfirmed", "pressed Send"):
+                log("the vacancy was taken by another run; nothing sent")
+                return 0
             confirmed = dou.submit(session)
         if confirmed:
-            store.record(candidate["url"], dou.SITE, candidate["company"], candidate["title"], "sent")
+            store.move(url, "unconfirmed", "sent")
         log(f"{'sent' if confirmed else 'sent, not confirmed by the page'}: "
             f"{candidate['company']} | {candidate['title']}")
         return 0
