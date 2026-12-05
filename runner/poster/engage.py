@@ -20,7 +20,7 @@ import time
 from runner.browser import cdp, linkedin_engage, tidy_tabs
 from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
-from runner.poster import content
+from runner.poster import content, plain
 from runner.poster.store import EngagementLog, Store
 
 MAX_REPLIES_PER_DAY = 5
@@ -110,6 +110,10 @@ def plan(comments: list[dict], posts: list[dict], engaged: EngagementLog, api_ke
             break
         try:
             decision = content.decide_reply(api_key, style, item["post_text"], item["author"], item["text"])
+            habit = plain.tell(decision["text"]) if decision["action"] == "reply" else ""
+            if habit:
+                # A reply worth writing came out machine-like: not recorded, so the next run writes it again.
+                raise content.LLMError(f"the reply reads as machine-written: {habit}")
             approved = decision["action"] == "reply" and content.check_engage_text(api_key, item["text"], decision["text"])
         except content.APIError:
             raise  # DeepSeek is down: stop the run, nothing is known about the texts

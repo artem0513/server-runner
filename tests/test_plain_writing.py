@@ -19,7 +19,7 @@ class TellTest(unittest.TestCase):
 
     def test_dashes_and_semicolons_are_caught(self):
         for text in ("The cache helps — until it does not.", "Fast – and cheap.",
-                     "It works -- mostly.", "It works; mostly."):
+                     "It works -- mostly.", "It works; mostly.", "3–5 retries."):
             self.assertTrue(plain.tell(text), text)
 
     def test_a_hyphen_inside_a_word_or_a_range_is_fine(self):
@@ -29,14 +29,19 @@ class TellTest(unittest.TestCase):
         for text in ("We leverage Kafka.", "A robust design.", "Let's delve into it.", "A seamless setup.",
                      "It's not just a cache, but a contract.", "It's not a bug, it's a feature.",
                      "Here's the thing: retries hurt.", "Let that sink in.", "I hope this helps.",
-                     "This is a game-changer."):
+                     "This is a game-changer.", "It’s not a bug, it’s a feature.",
+                     "Here’s the thing: retries hurt.", "Let’s dive in.",
+                     "This is not a cache problem, but a contract problem.", "It is not the cache, it is the TTL.",
+                     "Not because it is slow, but because it lies.", "It isn’t about speed. It’s about trust.",
+                     "We utilize queues.", "At its core, it is a queue."):
             self.assertIn("stock phrase", plain.tell(text), text)
 
     def test_ordinary_uses_of_not_and_but_pass(self):
         self.assertEqual(plain.tell("It did not crash. But the latency doubled."), "")
 
     def test_the_rules_ban_what_the_check_catches(self):
-        for word in ("leverage", "delve", "robust", "seamless", "dashes", "semicolons", "not X but Y"):
+        for word in ("leverage", "utilize", "delve", "robust", "seamless", "groundbreaking", "world-class",
+                     "at its core", "to be clear", "en dashes", "number ranges", "semicolons", "not X but Y"):
             self.assertIn(word, plain.RULES)
 
 
@@ -84,6 +89,33 @@ class UseTest(unittest.TestCase):
                   "every day. Your role asks for the same stack and the same kind of event-driven services, "
                   "so I would like to bring that experience to your team and your product.")
         self.assertIn("machine-written", self.match.letter_problem(letter))
+
+    def test_a_reworked_post_with_a_tell_is_rejected(self):
+        import importlib
+        inspire = importlib.import_module("runner.poster.inspire")
+        text = PLAIN.replace("The broker", "Retries are crucial. The broker") * 2
+        self.assertIn("machine-written", inspire.local_problem(text, "an unrelated original text"))
+
+    def test_a_machine_like_reply_is_not_recorded_so_the_next_run_writes_it_again(self):
+        import contextlib
+        import importlib
+        import io
+        from unittest.mock import patch
+        sys.modules.pop("runner.poster.engage", None)
+        engage = importlib.import_module("runner.poster.engage")
+
+        class Log:
+            def count_today(self, kind):
+                return 0
+        comment = {"urn": "c1", "author": "Ann", "post_text": "post", "text": "How big was the window?",
+                   "post_url": "https://example.invalid/p"}
+        reply = {"action": "reply", "text": "A crucial detail: the window was ten seconds."}
+        with patch.object(engage.content, "decide_reply", return_value=reply), \
+                patch.object(engage.content, "check_engage_text", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            steps = engage.plan([comment], [], Log(), "key", "style")
+        self.assertEqual(steps, [])
+        sys.modules.pop("runner.poster.engage", None)
 
     def test_every_prompt_carries_the_rules(self):
         self.assertIn(plain.RULES, self.content.RULES)
