@@ -235,8 +235,13 @@ def run_dou(args) -> int:
         url = candidate["url"]
         with browser_lock(), Tab() as session:
             # Another run may have taken this vacancy or filled the day while this one waited for the lock.
-            if store.status(url) != READY or skip_reason(store, candidate["company"], candidate["title"]):
+            if store.status(url) != READY:
                 log("the vacancy was taken by another run; nothing sent")
+                return 0
+            reason = skip_reason(store, candidate["company"], candidate["title"])
+            if reason:
+                store.move(url, READY, reason)
+                log(f"the company is now {reason}; nothing sent")
                 return 0
             if store.sent_since(dou.SITE, day_start()) >= args.daily_limit:
                 log("daily limit reached while waiting for the browser; nothing sent")
@@ -245,7 +250,7 @@ def run_dou(args) -> int:
                 dou.fill_form(session, url, candidate["letter"], str(RESUME_FILE))
             except dou.DouChallenge:
                 raise
-            except cdp.BrowserError as error:
+            except (cdp.BrowserError, OSError) as error:
                 # Nothing was sent: the vacancy leaves the queue so the next run takes another one.
                 store.move(url, READY, "failed", str(error))
                 raise dou.DouError(str(error)) from error

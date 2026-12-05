@@ -126,6 +126,16 @@ class LetterTest(unittest.TestCase):
         self.assertIn("length", match.letter_problem("Hi."))
         self.assertIn("length", match.letter_problem(GOOD_LETTER * 5))
 
+    def test_the_prompt_names_the_same_letter_limit_the_check_uses(self):
+        captured = {}
+
+        def complete(key, payload):
+            captured["prompt"] = payload["messages"][0]["content"]
+            return '{"fit": 1, "remote": false}'
+        with patch.object(match.content, "complete", side_effect=complete):
+            match.judge("key", "profile", "resume", {"title": "Dev", "company": "Acme", "text": "x"})
+        self.assertIn(f"at most {match.LETTER_LIMITS[1]}", captured["prompt"])
+
     def test_the_resume_text_loses_its_contact_details_but_keeps_job_dates(self):
         pdf = ("NAME\nname@example.com | +380 50 000 00 00\nLead .NET engineer\n"
                "Senior .NET Engineer   Acme   2019 - 2023\nSkills (2014 - 2024)\nhttps://example.com/in/x\n")
@@ -414,6 +424,21 @@ class RunTest(unittest.TestCase):
         self.fill_error = jobs.cdp.BrowserError("File input not found")
         self.assertEqual(self.apply_once(), 1)
         self.assertEqual(self.status_of(url), "failed")
+
+    def test_a_dropped_browser_connection_while_filling_also_takes_it_out(self):
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.fill_error = TimeoutError("timed out")
+        self.assertEqual(self.apply_once(), 1)
+        self.assertEqual(self.status_of(url), "failed")
+
+    def test_a_company_excluded_while_waiting_is_not_sent(self):
+        url = self.vacancy(1, "Acme")
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.on_lock = [lambda: None, lambda: self.store.record("o", "dou", "Acme", "Other", "sent")]
+        self.assertEqual(self.apply_once(), 0)
+        self.assertEqual(self.status_of(url), "cooldown")
+        self.assertNotIn(f"fill {url}", self.events)
 
     def test_a_human_check_after_send_keeps_the_attempt_and_stops_the_site(self):
         url = self.vacancy(1)

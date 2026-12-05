@@ -17,7 +17,8 @@ SENT_WAIT_SECONDS = 30
 CHALLENGE = re.compile(r"captcha|humans only|just a moment|verify you are human|unusual traffic|"
                        r"attention required", re.IGNORECASE)
 CHALLENGE_TEXT_CHARS = 600
-# A challenge widget shown over the page: a reCAPTCHA puzzle frame or a Cloudflare check.
+# A challenge widget shown over the page: a reCAPTCHA puzzle frame or a Cloudflare check. These frames
+# are often loaded hidden or off-screen in advance, so only a visible one with a size on screen counts.
 CHALLENGE_FRAME = ("iframe[src*='recaptcha'][src*='bframe'], iframe[src*='challenges.cloudflare.com'], "
                    "iframe[src*='hcaptcha.com']")
 
@@ -71,7 +72,11 @@ _READ_VACANCY = r"""(() => {
 def check_challenge(session) -> None:
     """Raise DouChallenge when the page shows a human check."""
     found = session.evaluate(
-        "(() => { const frame = [...document.querySelectorAll(%r)].some(f => f.offsetParent); "
+        "(() => { const frame = [...document.querySelectorAll(%r)].some(f => { "
+        "const style = getComputedStyle(f); const box = f.getBoundingClientRect(); "
+        "return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0 "
+        "&& box.width > 20 && box.height > 20 && box.bottom > 0 && box.right > 0 "
+        "&& box.top < innerHeight && box.left < innerWidth; }); "
         "return {frame, text: (document.title || '') + ' ' + "
         "(document.body ? document.body.innerText.slice(0, %d) : '')}; })()"
         % (CHALLENGE_FRAME, CHALLENGE_TEXT_CHARS)) or {}
@@ -109,6 +114,7 @@ def fill_form(session, url: str, letter: str, resume_path: str) -> None:
     if page.get("state") != "form":
         raise DouError(f"the vacancy has no open application form (state {page.get('state')})")
     if not session.click("document.querySelector('#reply-btn-id')"):
+        check_challenge(session)
         raise DouError("could not open the application form")
     if not session.wait_for("!!document.querySelector('form[name=reply-form] #reply_descr')?.offsetParent",
                             timeout=FORM_WAIT_SECONDS):
@@ -136,6 +142,7 @@ def cancel_form(session) -> None:
 def submit(session) -> bool:
     """Press Send; True once the page shows the sent state. The caller has already logged the attempt."""
     if not session.click("document.querySelector('form[name=reply-form] button.replied-btn.send')"):
+        check_challenge(session)
         raise DouError("could not press Send")
     sent = session.wait_for(
         r"/(^|\s)sent(\s|$)/.test(document.querySelector('form[name=reply-form]')?.className || '')",

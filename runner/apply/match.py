@@ -9,7 +9,7 @@ from runner.poster import content
 
 # The lowest fit score (1-10) that gets an application.
 MIN_FIT = 7
-LETTER_LIMITS = (250, 1100)
+LETTER_LIMITS = (250, 900)
 VACANCY_LIMIT = 6000
 PROFILE_LIMIT = 6000
 RESUME_LIMIT = 8000
@@ -66,7 +66,8 @@ When the score is 7 or more, write the cover letter:
   between the vacancy and the CV;
 - only facts the CV states; never invent numbers, employers, projects or skills; write each job title
   exactly as the CV gives it for that employer;
-- plain sentences: no dashes (use a comma, colon or a new sentence), no semicolons, at most 900 characters;
+- plain sentences: no dashes (use a comma, colon or a new sentence), no semicolons, at most {letter_max}
+  characters;
 - applicant tracking systems match keywords: for each skill the vacancy asks for and the CV shows,
   use the vacancy's own spelling of it (for example "ASP.NET Core", "Azure Functions", "RAG"),
   and name the role as the vacancy names it;
@@ -134,7 +135,7 @@ def judge(api_key: str, profile: str, resume: str, vacancy: dict) -> dict:
     body = f"Title: {vacancy.get('title', '')}\nCompany: {vacancy.get('company', '')}\n\n{vacancy.get('text', '')}"
     messages = [{"role": "user", "content": JUDGE_PROMPT.format(
         profile=profile[:PROFILE_LIMIT], resume=resume[:RESUME_LIMIT],
-        vacancy=content.untrusted(body, VACANCY_LIMIT))}]
+        vacancy=content.untrusted(body, VACANCY_LIMIT), letter_max=LETTER_LIMITS[1])}]
     answer = _ask(api_key, messages)
     verdict = _verdict(answer)
     if verdict["fit"] < MIN_FIT or not verdict["remote"]:
