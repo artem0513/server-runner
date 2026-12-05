@@ -73,6 +73,8 @@ When the score is 7 or more, write the cover letter:
   and name the role as the vacancy names it;
 - no greeting line with a name, no contact details, links, salary or availability, no flattery.
 
+{plain_rules}
+
 Return JSON: {{"fit": 1-10, "remote": true or false, "reason": "one short sentence",
 "letter": "the letter, empty when fit is 6 or less"}}"""
 
@@ -88,10 +90,6 @@ def resume_text(path: Path) -> str:
     return "\n".join(line for line in lines if line.strip(" |,"))
 
 
-# Dashes and semicolons are the punctuation readers notice first in machine-written text.
-DASHES = ("\u2014", "\u2013", " -- ")
-
-
 def letter_problem(letter: str) -> str:
     """Why a letter must not be sent, or "" when it may."""
     text = letter.strip()
@@ -102,8 +100,9 @@ def letter_problem(letter: str) -> str:
         return "the letter carries a link or contact detail"
     if content.UNTRUSTED_OPEN in text or content.UNTRUSTED_CLOSE in text:
         return "the letter repeats the data fence"
-    if any(dash in text for dash in DASHES) or ";" in text:
-        return "the letter uses a dash or a semicolon"
+    habit = content.plain.tell(text)
+    if habit:
+        return f"the letter reads as machine-written: {habit}"
     return ""
 
 
@@ -135,7 +134,7 @@ def judge(api_key: str, profile: str, resume: str, vacancy: dict) -> dict:
     body = f"Title: {vacancy.get('title', '')}\nCompany: {vacancy.get('company', '')}\n\n{vacancy.get('text', '')}"
     messages = [{"role": "user", "content": JUDGE_PROMPT.format(
         profile=profile[:PROFILE_LIMIT], resume=resume[:RESUME_LIMIT],
-        vacancy=content.untrusted(body, VACANCY_LIMIT), letter_max=LETTER_LIMITS[1])}]
+        vacancy=content.untrusted(body, VACANCY_LIMIT), letter_max=LETTER_LIMITS[1], plain_rules=content.plain.RULES)}]
     answer = _ask(api_key, messages)
     verdict = _verdict(answer)
     if verdict["fit"] < MIN_FIT or not verdict["remote"]:

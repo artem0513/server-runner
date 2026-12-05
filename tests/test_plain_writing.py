@@ -1,0 +1,96 @@
+"""The plain-writing rules every bot text follows, and the local check that enforces them."""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from runner.poster import plain  # noqa: E402
+
+PLAIN = ("Our queue retried every failed message at once. The broker fell over twice in a week. "
+         "We added a backoff with jitter and the alerts stopped. What does your retry policy look like?")
+
+
+class TellTest(unittest.TestCase):
+    def test_plain_text_passes(self):
+        self.assertEqual(plain.tell(PLAIN), "")
+
+    def test_dashes_and_semicolons_are_caught(self):
+        for text in ("The cache helps — until it does not.", "Fast – and cheap.",
+                     "It works -- mostly.", "It works; mostly."):
+            self.assertTrue(plain.tell(text), text)
+
+    def test_a_hyphen_inside_a_word_or_a_range_is_fine(self):
+        self.assertEqual(plain.tell("A long-running job ran from 2019 - 2023 on a self-hosted runner."), "")
+
+    def test_stock_words_and_staged_phrases_are_caught(self):
+        for text in ("We leverage Kafka.", "A robust design.", "Let's delve into it.", "A seamless setup.",
+                     "It's not just a cache, but a contract.", "It's not a bug, it's a feature.",
+                     "Here's the thing: retries hurt.", "Let that sink in.", "I hope this helps.",
+                     "This is a game-changer."):
+            self.assertIn("stock phrase", plain.tell(text), text)
+
+    def test_ordinary_uses_of_not_and_but_pass(self):
+        self.assertEqual(plain.tell("It did not crash. But the latency doubled."), "")
+
+    def test_the_rules_ban_what_the_check_catches(self):
+        for word in ("leverage", "delve", "robust", "seamless", "dashes", "semicolons", "not X but Y"):
+            self.assertIn(word, plain.RULES)
+
+
+class UseTest(unittest.TestCase):
+    """Posts, comments and letters all go through the same check."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib
+        import importlib.util
+        import types
+        from unittest.mock import patch
+        stubs = {}
+        if importlib.util.find_spec("requests") is None:
+            requests = types.ModuleType("requests")
+            requests.RequestException = type("RequestException", (OSError,), {})
+            stubs["requests"] = requests
+        cls.modules = patch.dict(sys.modules, stubs)
+        cls.modules.start()
+        for name in ("runner.poster.content", "runner.apply.match"):
+            sys.modules.pop(name, None)
+        cls.content = importlib.import_module("runner.poster.content")
+        cls.match = importlib.import_module("runner.apply.match")
+
+    @classmethod
+    def tearDownClass(cls):
+        for name in ("runner.poster.content", "runner.apply.match"):
+            sys.modules.pop(name, None)
+        cls.modules.stop()
+
+    def test_a_post_draft_with_a_tell_is_rejected(self):
+        from unittest.mock import patch
+        text = PLAIN.replace("The broker", "Retries are crucial. The broker") * 3
+        answer = '{"text": "%s", "image_query": "retry backoff diagram"}' % text
+        with patch.object(self.content, "complete", return_value=answer):
+            with self.assertRaisesRegex(self.content.LLMError, "machine-written"):
+                self.content._draft("key", "prompt", "story")
+
+    def test_a_comment_with_a_tell_is_not_posted(self):
+        self.assertTrue(self.content.acceptable_text("The jitter detail matters here, how big was your window?"))
+        self.assertFalse(self.content.acceptable_text("The jitter detail is crucial here, how big was your window?"))
+
+    def test_a_letter_with_a_tell_is_rejected(self):
+        letter = ("I lead .NET work on a logistics platform on Azure. I leverage Azure Functions and Service Bus "
+                  "every day. Your role asks for the same stack and the same kind of event-driven services, "
+                  "so I would like to bring that experience to your team and your product.")
+        self.assertIn("machine-written", self.match.letter_problem(letter))
+
+    def test_every_prompt_carries_the_rules(self):
+        self.assertIn(plain.RULES, self.content.RULES)
+        self.assertIn(plain.RULES, self.content.ENGAGE_RULES)
+        self.assertIn("not X but Y", self.match.JUDGE_PROMPT.format(
+            profile="", resume="", vacancy="", letter_max=900, plain_rules=plain.RULES))
+
+
+if __name__ == "__main__":
+    unittest.main()

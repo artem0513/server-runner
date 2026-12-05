@@ -85,7 +85,7 @@ Hard rules:
 - Humour is welcome when it is about a situation; never at a person's, colleague's or employer's
   expense; no politics, no religion.
 - End with a short natural question or remark that invites replies, not with a lesson.
-Return a JSON object only."""
+""" + content.plain.RULES + "Return a JSON object only."
 
 SCHEMA = """{"title": "short topic name",
  "text": "the post, %d-%d characters, short paragraphs separated by \\n\\n",
@@ -254,6 +254,9 @@ def local_problem(text: str, original: str) -> str:
         return f"banned phrase {match.group(0)!r}"
     if any(ord(ch) > 0xFFFF or unicodedata.category(ch) == "So" or ch in EMOJI_MARKS for ch in text):
         return "emoji"
+    habit = content.plain.tell(text)
+    if habit:
+        return f"reads as machine-written: {habit}"
     if shared_ngram_share(text, original) > MAX_SHARED_5GRAMS or longest_shared_run(text, original) >= MAX_COPIED_RUN:
         return "copies the original"
     return ""
