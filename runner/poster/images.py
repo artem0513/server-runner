@@ -68,7 +68,7 @@ def _clean(text: str) -> str:
 
 
 def _usable(width: int, height: int, mime: str) -> bool:
-    if mime not in ("image/png", "image/jpeg", "image/webp"):
+    if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
         return False
     if width < MIN_WIDTH or height < MIN_HEIGHT:
         return False
@@ -90,7 +90,7 @@ def commons_candidates(query: str, limit: int = 8) -> list[dict]:
         if not _usable(info.get("width", 0), info.get("height", 0), info.get("mime", "")):
             continue
         title = page.get("title", "")
-        if re.search(r"logo|icon|portrait|screenshot of a|laptop sticker", title, re.IGNORECASE):
+        if re.search(r"logo|icon|portrait|screenshot of a|laptop sticker|watermark|watermarked|stock photo|shutterstock|getty|istock|@[a-z0-9_]+|handle", title, re.IGNORECASE):
             continue
         thumb = info.get("thumburl") or ""
         url = thumb if "/thumb/" in thumb else (

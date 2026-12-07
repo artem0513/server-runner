@@ -263,10 +263,19 @@ def run_dou(args) -> int:
                 log("the vacancy was taken by another run; nothing sent")
                 return 0
             confirmed = dou.submit(session)
+        if not confirmed:
+            # The page may not show the class but still have taken the form: ask the vacancy itself.
+            with browser_lock(), Tab() as session:
+                page_state = dou.read_vacancy(session, url).get("state")
+            if page_state == "applied":
+                confirmed = True
         if confirmed:
             store.move(url, "unconfirmed", "sent")
-        log(f"{'sent' if confirmed else 'sent, not confirmed by the page'}: "
-            f"{candidate['company']} | {candidate['title']}")
+            log(f"sent: {candidate['company']} | {candidate['title']}")
+        else:
+            store.move(url, "unconfirmed", "unconfirmed", "the page did not confirm the application")
+            log(f"NOT SENT, the form did not go through and is not repeated: "
+                f"{candidate['company']} | {candidate['title']}")
         return 0
     except dou.DouChallenge as error:
         challenge_stamp(dou.SITE).touch()

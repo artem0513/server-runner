@@ -27,11 +27,15 @@ SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
 # --- People search and invitations ----------------------------------------------------------
 # Each result card that can be invited has this link; its href carries vanityName=<slug>.
 INVITE_LINK = 'a[aria-label^="Invite "]'
+# A result card links to the person's own profile.
+PROFILE_LINK = 'a[href*="/in/"]'
 # Query parameter of an invite link (and of PRELOAD_URL) that carries the person's profile slug.
 INVITE_SLUG_PARAM = "vanityName"
 # Separator between the name and the connection degree on a result card ("Name • 2nd").
 CARD_SEPARATOR = "•"
 # Connection degree after the name, as a regular expression valid in Python and JavaScript.
+# Either a bullet or a middle dot separates the name from the degree today.
+DEGREE_MARKS = r"[•·]\s*(?:1st|2nd|3rd\+?)"
 DEGREE_PATTERN = CARD_SEPARATOR + r"\s*(1st|2nd|3rd\+?)"
 INVITE_DIALOG_TEXT = "Add a note to your invitation"
 # Shown by LinkedIn's weekly-limit window, before the dialog or instead of a sent invitation.

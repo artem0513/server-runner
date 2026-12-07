@@ -139,15 +139,63 @@ def cancel_form(session) -> None:
     session.click("document.querySelector('form[name=reply-form] .replied-btn.cancel')")
 
 
+def _sent(session) -> bool:
+    return bool(session.evaluate(
+        r"/(^|\s)sent(\s|$)/.test(document.querySelector('form[name=reply-form]')?.className || '')"))
+
+
+def _wait_sent(session, timeout: float = SENT_WAIT_SECONDS) -> bool:
+    if session.wait_for(
+            r"/(^|\s)sent(\s|$)/.test(document.querySelector('form[name=reply-form]')?.className || '')",
+            timeout=timeout):
+        return True
+    return _sent(session)
+
+
+def _wait_for_button(session, timeout: float = 20.0) -> bool:
+    """The Send button is sometimes still disabled while the page finishes its own checks."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ready = session.evaluate("""
+            (() => {
+              const button = document.querySelector('form[name=reply-form] button.replied-btn.send');
+              if (!button) return false;
+              return !button.disabled && !!button.offsetParent;
+            })()
+        """)
+        if ready:
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def submit(session) -> bool:
-    """Press Send; True once the page shows the sent state. The caller has already logged the attempt."""
+    """Press Send and confirm the page took it. False means the application was not sent.
+
+    A mouse click on this button regularly does nothing: the page keeps the "replied" class and the
+    form is never posted. The form's own submit path is then used, and the result is checked again.
+    """
+    if not _wait_for_button(session):
+        check_challenge(session)
+        raise DouError("the Send button never became ready")
     if not session.click("document.querySelector('form[name=reply-form] button.replied-btn.send')"):
         check_challenge(session)
         raise DouError("could not press Send")
-    sent = session.wait_for(
-        r"/(^|\s)sent(\s|$)/.test(document.querySelector('form[name=reply-form]')?.className || '')",
-        timeout=SENT_WAIT_SECONDS)
-    if not sent:
-        check_challenge(session)
-    return sent
+    if _wait_sent(session):
+        return True
+    time.sleep(2)
+    session.evaluate("""
+        (() => {
+          const form = document.querySelector('form[name=reply-form]');
+          const button = form && form.querySelector('button.replied-btn.send');
+          if (!form || !button) return false;
+          form.requestSubmit(button);
+          return true;
+        })()
+    """)
+    if _wait_sent(session):
+        return True
+    check_challenge(session)
+    return False
+
 

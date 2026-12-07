@@ -27,6 +27,7 @@ from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.poster import content
 from runner.poster import images
+from runner.poster import policy
 from runner.browser import linkedin_trends
 from runner.browser import linkedin_ui
 from runner.poster import inspire
@@ -302,6 +303,10 @@ def publish(args) -> None:
     if chosen is None:
         chosen = from_topics(args, api_key, style, store, recent, deadline)
     post, picked, alt = chosen
+    verdict = policy.judge(api_key, "post", post["text"], post["topic"])
+    if not verdict["allow"]:
+        log(f"post skipped by policy: {verdict['category']} ({verdict['reason']})")
+        return
     # Writing and image search above run without the lock; only the browser part holds it,
     # so invitations are not kept waiting while the model drafts and judges.
     with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):

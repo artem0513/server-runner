@@ -215,7 +215,10 @@ def parse_card(text: str) -> dict:
         match = re.search(page.DEGREE_PATTERN, line)
         if match:
             degree = match.group(1)
-            name = line.split(page.CARD_SEPARATOR, 1)[0].strip()
+            name = re.split(page.DEGREE_MARKS, line)[0].strip()
+            # LinkedIn now renders the name and the degree on separate lines.
+            if not name and position > 0:
+                name = lines[position - 1].strip()
             index = position
             break
     headline = ""
@@ -347,6 +350,28 @@ def build_note(person: dict, template: str = "", rng: random.Random | None = Non
         order = {used: position for position, used in enumerate(avoid)}
         chosen = min(variants, key=lambda variant: order.get(variant, -1))
     return chosen.replace("{name}", name)[:NOTE_LIMIT]
+
+
+def notes_mode() -> str:
+    """Who gets an invitation note: every recruiter, only those visibly hiring, or nobody.
+
+    The file /etc/server-runner/scout/notes-mode.txt holds one word: all, hiring or none.
+    """
+    path = Path(os.environ.get("SERVER_RUNNER_SCOUT_NOTES_MODE", CONFIG_DIR / "notes-mode.txt"))
+    try:
+        value = path.read_text(encoding="utf-8").strip().casefold()
+    except OSError:
+        return "all"
+    return value if value in ("all", "hiring", "none") else "all"
+
+
+def wants_note(person: dict) -> bool:
+    mode = notes_mode()
+    if mode == "none":
+        return False
+    if mode == "hiring":
+        return bool(person.get("hiring"))
+    return True
 
 
 def excluded_companies() -> tuple[str, ...]:

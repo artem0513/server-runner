@@ -14,6 +14,7 @@ from runner.browser.lock import browser_lock
 from runner.scout.candidates import (
     NOTE_REPEAT_DAYS,
     build_note,
+    wants_note,
     note_template_of,
     remember_note,
     candidate_from_card,
@@ -69,30 +70,53 @@ def cards(session: cdp.Session) -> list[dict]:
     return session.evaluate("""
         (() => {
           const out = [];
-          const slugPattern = new RegExp(%(slug)s + '=([^&]+)');
           const degreePattern = new RegExp(%(degree)s, 'g');
-          const slugOf = (link) => ((link.getAttribute('href') || '').match(slugPattern) || [])[1];
+          const slugOf = (href) => ((href || '').match(new RegExp(%(slug_pattern)s)) || [])[1];
+          const slugsIn = (node) => {
+            const seen = [];
+            for (const link of node.querySelectorAll(%(profile)s)) {
+              const slug = slugOf(link.getAttribute('href'));
+              if (slug && !seen.includes(slug)) seen.push(slug);
+            }
+            return seen;
+          };
+          const inviteSlugsIn = (node) => {
+            const seen = [];
+            for (const link of node.querySelectorAll(%(link)s)) {
+              const match = (link.getAttribute('href') || '').match(new RegExp('[?&]' + %(param)s + '=([^&]+)'));
+              const slug = match && match[1];
+              if (slug && !seen.includes(slug)) seen.push(slug);
+            }
+            return seen;
+          };
           for (const invite of document.querySelectorAll(%(link)s)) {
-            const slug = slugOf(invite);
-            if (!slug) continue;
-            let node = invite, card = '';
+            let node = invite, text = '', holder = null;
             for (let i = 0; i < 8 && node; i++) {
-              const text = (node.innerText || '').trim();
-              // Stop at the first ancestor that also holds another person: its text would mix two cards.
-              // A second invite link to the same person (a duplicate control) stays inside one card.
-              const degrees = (text.match(degreePattern) || []).length;
-              const others = Array.from(node.querySelectorAll(%(link)s)).some(link => (slugOf(link) || slug) !== slug);
-              if (degrees > 1 || others) break;
-              if (text.length > 20 && text.length < 500 && degrees === 1) card = text;
+              const inner = (node.innerText || '').trim();
+              const degrees = (inner.match(degreePattern) || []).length;
+              const slugs = slugsIn(node);
+              // Climbing into an ancestor that holds another person would mix two cards.
+              if (degrees > 1 || slugs.length > 1 || inviteSlugsIn(node).length > 1) break;
+              if (inner.length > 20 && inner.length < 500 && degrees === 1) {
+                text = inner;
+                holder = node;
+              }
               node = node.parentElement;
             }
-            if (!card) continue;
-            out.push({slug: decodeURIComponent(slug), text: card});
+            if (!text || !holder) continue;
+            const slugs = slugsIn(holder);
+            const fromInvite = ((invite.getAttribute('href') || '').match(
+                new RegExp('[?&]' + %(param)s + '=([^&]+)')) || [])[1];
+            // The invite link carries the slug while LinkedIn keeps it there; today it points at the
+            // search page instead, and the card's own profile link is the only source.
+            const slug = fromInvite || slugs[0];
+            if (!slug) continue;
+            out.push({slug: decodeURIComponent(slug), text: text});
           }
           return out;
         })()
-    """ % {"link": json.dumps(page.INVITE_LINK), "slug": json.dumps(page.INVITE_SLUG_PARAM),
-           "degree": json.dumps(page.DEGREE_PATTERN)}) or []
+    """ % {"link": json.dumps(page.INVITE_LINK), "profile": json.dumps(page.PROFILE_LINK), "degree": json.dumps(page.DEGREE_PATTERN),
+           "slug_pattern": json.dumps(r"/in/([^/?#]+)"), "param": json.dumps(page.INVITE_SLUG_PARAM)}) or []
 
 
 class SessionBlocked(RuntimeError):
@@ -276,7 +300,7 @@ def run(
                 if sent >= limit or (week_left is not None and counted >= week_left):
                     break
                 if dry_run:
-                    preview_note = build_note(person, note_template, avoid=used_notes) if person["hiring"] else ""
+                    preview_note = build_note(person, note_template, avoid=used_notes) if wants_note(person) else ""
                     if preview_note:
                         remember_note(used_notes, note_template_of(preview_note, person["name"]))
                     results.append({
@@ -287,7 +311,7 @@ def run(
                     })
                     sent += 1
                     continue
-                note = build_note(person, note_template, avoid=used_notes) if person["hiring"] else ""
+                note = build_note(person, note_template, avoid=used_notes) if wants_note(person) else ""
                 if note:
                     remember_note(used_notes, note_template_of(note, person["name"]))
                 try:

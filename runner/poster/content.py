@@ -9,6 +9,7 @@ from pathlib import Path
 import requests
 
 from runner.poster import plain
+from runner.poster import policy
 
 API_BASE = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
@@ -57,7 +58,7 @@ Hard rules:
 - Every post ends with a genuine question to the audience.
 - Never invent benchmarks, clients, or personal metrics. Experience can be described
   in general terms ("I have seen", "in my experience"), never with fake numbers.
-""" + plain.RULES + "Return a JSON object only."
+""" + plain.RULES + "\n\nContent policy for everything you write:\n" + policy.load_rules() + "Return a JSON object only."
 
 POST_SCHEMA = """\
 {"topic_title": "short topic name",
@@ -425,6 +426,8 @@ Return {{"action": "comment", "like" or "skip", "text": "the comment, empty unle
 def check_engage_text(api_key: str, context: str, text: str) -> bool:
     """A separate pass: is this comment specific and natural enough to post under the owner's name?"""
     if not acceptable_text(text):
+        return False
+    if not policy.judge(api_key, "comment", text, context)["allow"]:
         return False
     verdict = _json_block(complete(api_key, {
         "model": MODEL,

@@ -173,7 +173,7 @@ class FormulaTest(unittest.TestCase):
 class ImageFilterTest(unittest.TestCase):
     def test_size_type_and_aspect_limits(self):
         self.assertTrue(images._usable(1200, 800, "image/png"))
-        self.assertFalse(images._usable(1200, 800, "image/gif"))
+        self.assertTrue(images._usable(1200, 800, "image/gif"))
         self.assertFalse(images._usable(images.MIN_WIDTH - 1, 800, "image/jpeg"))
         self.assertFalse(images._usable(1200, images.MIN_HEIGHT - 1, "image/jpeg"))
         self.assertFalse(images._usable(3000, 1000, "image/webp"))
