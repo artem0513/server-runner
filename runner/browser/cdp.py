@@ -371,19 +371,27 @@ def attach(port: int = 9222) -> Session:
         dead.append(page)
     if session is None:
         try:
-            session = _answering(_tab_request(port, "new?about:blank"))
+            fresh = _tab_request(port, "new?about:blank")
         except (OSError, ValueError) as error:
             raise BrowserError(NOT_ANSWERING) from error
+        # With the new tab open Chrome survives closing every dead one, whether or not it answers.
+        _close_tabs(port, dead)
+        session = _answering(fresh)
         if session is None:
             raise BrowserError(NOT_ANSWERING)
-    for page in dead:
+        return session
+    _close_tabs(port, dead)
+    return session
+
+
+def _close_tabs(port: int, pages: list[dict]) -> None:
+    for page in pages:
         try:
             _tab_request(port, f"close/{page['id']}")
-        except (OSError, ValueError, KeyError):
-            pass  # a tab that is already gone needs no closing
-    if dead:
-        print(f"cdp: closed {len(dead)} tab(s) that did not answer", file=sys.stderr, flush=True)
-    return session
+            print(f"cdp: asked to close a tab that did not answer: {page.get('url', '')[:60]}",
+                  file=sys.stderr, flush=True)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"cdp: could not close a tab that did not answer: {error}", file=sys.stderr, flush=True)
 
 
 # --- poster helpers -------------------------------------------------------

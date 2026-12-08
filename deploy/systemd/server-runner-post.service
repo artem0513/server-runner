@@ -2,6 +2,9 @@
 Description=Publish one technical post to LinkedIn
 After=network-online.target scout-browser.service
 Wants=network-online.target scout-browser.service
+# An attempt can run for hours, so the limit counts per day: at most four tries a day.
+StartLimitIntervalSec=24h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -10,7 +13,13 @@ Group=server-runner
 WorkingDirectory=/opt/server-runner
 Environment=HOME=/var/lib/server-runner
 Environment=PYTHONUNBUFFERED=1
+# Every post is checked against /etc/server-runner/policy.md before it goes out.
+Environment=SERVER_RUNNER_POLICY=on
 LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+# A fresh browser for every job: a tab left over from an earlier job can run out of memory and hang.
+# Skipped while someone signs in (scout-browser-login.service) or another job holds the browser for
+# more than two minutes; that job is using a fresh browser already.
+ExecStartPre=-+/usr/bin/flock -w 120 /run/lock/linkedin-browser.lock /bin/sh -c "systemctl is-active --quiet scout-browser-login.service || systemctl restart scout-browser.service"
 ExecStartPre=+/usr/bin/systemctl start scout-browser.service
 # Tabs are tidied by the job itself once it holds the browser lock (it may wait for an invitation run).
 # The job takes /run/lock/linkedin-browser.lock itself, only around the browser part (runner/browser/lock.py).
@@ -20,3 +29,8 @@ ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post publish
 # (PUBLISH_LOCK_WAIT_SECONDS), and the publishing itself.
 TimeoutStartSec=32400
 UMask=0022
+# A retry first looks up a post whose Post press was not confirmed, and never adds a second post
+# on a day one went out (runner/poster/poster.py).
+# A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
+Restart=on-failure
+RestartSec=15min

@@ -122,6 +122,23 @@ class Store:
     def published_without_url(self, max_age_days: int = 21) -> list[dict]:
         return [post for post in self.posts_to_measure(max_age_days) if not post.get("linkedin_url")]
 
+    def mark_unconfirmed(self, post_id: int) -> None:
+        """Post was pressed but not confirmed: the next run looks it up before writing a new one."""
+        with closing(self.connect()) as database, database:
+            database.execute("UPDATE posts SET status = 'unconfirmed' WHERE id = ?", (post_id,))
+
+    def unconfirmed(self) -> list[dict]:
+        with closing(self.connect()) as database:
+            rows = database.execute("SELECT * FROM posts WHERE status = 'unconfirmed' ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    def published_on(self, day: str) -> bool:
+        """A post went out on this local date (YYYY-MM-DD)."""
+        with closing(self.connect()) as database:
+            return database.execute(
+                "SELECT 1 FROM posts WHERE status = 'published' AND published_at LIKE ?", (day + "%",)
+            ).fetchone() is not None
+
     def mark_failed(self, post_id: int) -> None:
         with closing(self.connect()) as database, database:
             database.execute("UPDATE posts SET status = 'failed' WHERE id = ?", (post_id,))

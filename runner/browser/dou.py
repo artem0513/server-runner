@@ -58,7 +58,7 @@ _MORE_VISIBLE = "!!document.querySelector('.more-btn a')?.offsetParent"
 MORE_PRESSES = 5
 MORE_WAIT_SECONDS = 15
 
-_READ_VACANCY =r"""(() => {
+_READ_VACANCY = r"""(() => {
   const form = document.querySelector('form[name=reply-form]');
   const external = document.querySelector('a.replied-external');
   const button = document.querySelector('#reply-btn-id');

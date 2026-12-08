@@ -360,6 +360,71 @@ class PublishFailureTest(TemporaryStore):
         self.assertEqual(self.store.recent()[0]["status"], "failed")
         self.assertTrue(self.session.closed)
 
+    def publish_once(self):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+
+    def fail_after_post(self):
+        error = poster.linkedin_ui.PublishUnconfirmed("the post was not confirmed by the page")
+        with patch.object(poster.linkedin_ui, "publish", side_effect=error), \
+                self.assertRaises(poster.linkedin_ui.PublishUnconfirmed):
+            self.publish_once()
+        self.assertEqual(self.store.recent()[0]["status"], "unconfirmed")
+
+    def test_a_retry_after_an_unconfirmed_post_that_went_out_publishes_nothing_new(self):
+        self.fail_after_post()
+        with patch.object(poster.linkedin_ui, "latest_post_url", return_value="https://example.invalid/p/7"), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                patch.object(poster.content, "generate") as generate:
+            self.publish_once()
+        publish.assert_not_called()
+        generate.assert_not_called()
+        post = self.store.recent()[0]
+        self.assertEqual((post["status"], post["linkedin_url"]), ("published", "https://example.invalid/p/7"))
+        self.assertEqual(len(self.store.recent()), 1)
+
+    def test_a_retry_after_an_unconfirmed_post_that_did_not_go_out_publishes_a_new_one(self):
+        self.fail_after_post()
+        missing = poster.linkedin_ui.PostNotFound("could not locate the published post")
+        with patch.object(poster.linkedin_ui, "latest_post_url", side_effect=missing), \
+                patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/8"):
+            self.publish_once()
+        statuses = [post["status"] for post in self.store.recent()]
+        self.assertEqual(statuses, ["published", "failed"])
+
+    def test_a_retry_whose_look_up_breaks_publishes_nothing_and_fails_again(self):
+        self.fail_after_post()
+        broken = poster.linkedin_ui.PublishError("no post card or analytics link on the activity page")
+        with patch.object(poster.linkedin_ui, "latest_post_url", side_effect=broken), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                self.assertRaises(poster.linkedin_ui.PublishError):
+            self.publish_once()
+        publish.assert_not_called()
+        self.assertEqual(self.store.recent()[0]["status"], "unconfirmed")
+
+    def test_a_run_after_todays_post_publishes_nothing(self):
+        with patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/1"):
+            self.publish_once()
+        with patch.object(poster.linkedin_ui, "publish") as publish, \
+                patch.object(poster.content, "generate") as generate:
+            self.publish_once()
+        publish.assert_not_called()
+        generate.assert_not_called()
+
+    def test_errors_after_the_post_press_count_as_unconfirmed_and_before_it_do_not(self):
+        ui = poster.linkedin_ui
+
+        class Broken:
+            def evaluate(self, expression):
+                raise poster.cdp.BrowserError("The browser closed the connection")
+        with patch.object(ui, "prepare"), patch.object(ui, "_click_label", return_value=True), \
+                patch.object(ui.time, "sleep"), self.assertRaises(ui.PublishUnconfirmed):
+            ui.publish(Broken(), "text", None)
+        with patch.object(ui, "prepare"), patch.object(ui, "_click_label", return_value=False), \
+                self.assertRaises(ui.PublishError) as raised:
+            ui.publish(Broken(), "text", None)
+        self.assertNotIsInstance(raised.exception, ui.PublishUnconfirmed)
+
     def test_a_successful_publish_saves_nothing(self):
         with patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/1"), \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):

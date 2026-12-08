@@ -31,6 +31,8 @@ PAGES_PER_QUERY = 2
 # page deeper each run (2, 3, ... DEEPEST_PAGE, then 2 again), so a query whose first pages hold only
 # people already invited ("Pending") still finds new ones without more searches per run.
 FIRST_DEEP_PAGE = 2
+# Ten pages keep the cycle short: at one run every two days a query comes back to page 2 in under
+# three weeks, when new recruiters have joined its first pages again.
 DEEPEST_PAGE = 10
 # Invite outcomes after which the page is saved for diagnosis: LinkedIn may have changed it.
 DIAGNOSED_OUTCOMES = ("no_dialog", "no_send_button", "unconfirmed")
@@ -171,34 +173,50 @@ def next_deep_page(deep: int, deep_page_had_people: bool) -> int:
 
 
 def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: bool = True,
-            recorder: Recorder | None = None, store: InviteStore | None = None) -> list[dict]:
+            recorder: Recorder | None = None, store: InviteStore | None = None,
+            advance: bool = True) -> list[dict]:
+    """Candidates from the search pages. `advance` moves each query's deep page on (not in a dry run)."""
     found: dict[str, dict] = {}
     companies = excluded_companies()
     terms = stack_terms()
     failures = 0
+    # Pages that showed people but no Invite link: everyone there was invited before, or LinkedIn
+    # changed the Invite link. A run where every page looks like that is saved once for diagnosis.
+    without_invite = 0
     total_steps = len(queries) * PAGES_PER_QUERY
     step = 0
+
+    def move_on(query: str, deep: int, had_people: bool) -> None:
+        if store is not None and advance:
+            store.set_deep_page(query, next_deep_page(deep, had_people))
+
+    def finish() -> list[dict]:
+        if not found and without_invite and recorder is not None:
+            recorder.capture(session, "search-no-invite-links")
+        return list(found.values())
+
     for query in queries:
         deep = store.deep_page(query, FIRST_DEEP_PAGE) if store is not None else FIRST_DEEP_PAGE
         for page_number in (1, deep):
             step += 1
             if len(found) >= wanted:
-                return list(found.values())
+                return finish()
             try:
                 if not open_search(session, query, page_number):
                     people = has_people(session)
-                    if page_number == deep and store is not None:
-                        store.set_deep_page(query, next_deep_page(deep, people))
+                    if page_number == deep:
+                        move_on(query, deep, people)
                     if people:
-                        print(f"[{step}/{total_steps}] nobody new to invite: {query} p{page_number}",
+                        without_invite += 1
+                        print(f"[{step}/{total_steps}] results without an Invite link: {query} p{page_number}",
                               file=sys.stderr, flush=True)
                         continue
                     print(f"[{step}/{total_steps}] no results: {query} p{page_number}", file=sys.stderr, flush=True)
                     if recorder is not None:
                         recorder.capture(session, "search-no-results")
                     continue
-                if page_number == deep and store is not None:
-                    store.set_deep_page(query, next_deep_page(deep, True))
+                if page_number == deep:
+                    move_on(query, deep, True)
                 for card in cards(session):
                     candidate = candidate_from_card(card, companies, terms)
                     if candidate is None:
@@ -211,11 +229,11 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
                 failures += 1
                 print(f"[{step}/{total_steps}] browser problem: {error}", file=sys.stderr, flush=True)
                 if failures >= 2:
-                    return list(found.values())
+                    return finish()
                 continue
             if pause:
                 time.sleep(random.uniform(*QUERY_PAUSE_SECONDS))
-    return list(found.values())
+    return finish()
 
 
 def invite(session: cdp.Session, slug: str, note: str = "") -> str:
@@ -309,7 +327,7 @@ def run(
             attempted = store.attempted()
             try:
                 found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run,
-                                recorder=search_recorder, store=store)
+                                recorder=search_recorder, store=store, advance=not dry_run)
             except SessionBlocked as error:
                 print(f"session blocked: {error}", file=sys.stderr, flush=True)
                 return {"status": "blocked", "sent": 0, "results": []}

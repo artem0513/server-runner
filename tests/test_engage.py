@@ -286,6 +286,39 @@ class EngageJobTest(unittest.TestCase):
             self.run_job()
         self.assertFalse(self.log.seen(comment(1)["urn"]))
 
+    def test_a_browser_that_breaks_before_sending_is_retried_in_the_same_run(self):
+        self.items = []
+        failures = [engage.cdp.BrowserError("not answering")]
+
+        def reply(session, urn, text, *, dry_run=False, on_send=None):
+            if failures:
+                raise failures.pop()
+            return self.fake_reply(session, urn, text, dry_run=dry_run, on_send=on_send)
+        with patch.object(engage.linkedin_engage, "reply", side_effect=reply):
+            self.run_job()
+        self.assertEqual(self.actions(), [("reply", comment(1)["urn"], False)])
+        self.assertTrue(self.log.seen(comment(1)["urn"]))
+        self.assertFalse(self.log.seen(comment(1)["urn"] + "#unconfirmed"))
+
+    def test_a_step_whose_browser_keeps_breaking_is_left_for_another_day(self):
+        self.items = []
+        calls = []
+
+        def reply(session, urn, text, *, dry_run=False, on_send=None):
+            calls.append(urn)
+            raise engage.cdp.BrowserError("not answering")
+        with patch.object(engage.linkedin_engage, "reply", side_effect=reply):
+            self.run_job()
+        self.assertEqual(len(calls), engage.STEP_ATTEMPTS)
+        self.assertFalse(self.log.seen(comment(1)["urn"]))
+
+    def test_a_browser_that_breaks_after_sending_is_not_retried(self):
+        self.items = []
+        self.break_after_send = engage.cdp.BrowserError("socket closed")
+        self.run_job()
+        self.break_after_send = None
+        self.assertEqual(self.actions(), [("reply", comment(1)["urn"], False)])
+
     def test_a_browser_that_breaks_after_sending_never_gets_the_text_sent_again(self):
         self.items = []
         self.break_after_send = engage.cdp.BrowserError("socket closed")
@@ -418,7 +451,12 @@ class EngageUnitTest(unittest.TestCase):
         timer = (ROOT / "deploy/systemd/server-runner-engage.timer").read_text(encoding="utf-8")
         self.assertIn("Wants=network-online.target scout-browser.service", unit)
         self.assertIn("server_runner.py post engage", unit)
-        self.assertNotIn("flock", unit)
+        # The job takes the lock in code; the only flock in the unit is the short fresh-browser step,
+        # and its failure is ignored, so a busy browser never fails the job.
+        flock_lines = [line for line in unit.splitlines() if "flock" in line and not line.startswith("#")]
+        self.assertEqual(len(flock_lines), 1)
+        self.assertTrue(flock_lines[0].startswith("ExecStartPre=-+"))
+        self.assertIn("-w 120 ", flock_lines[0])
         self.assertIn("RandomizedDelaySec=7h", timer)
         self.assertIn("Persistent=true", timer)
 

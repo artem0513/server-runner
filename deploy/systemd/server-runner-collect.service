@@ -2,6 +2,9 @@
 Description=Find popular LinkedIn posts and judge them as patterns for new posts
 After=network-online.target scout-browser.service
 Wants=network-online.target scout-browser.service
+# An attempt can run for up to two hours: at most four tries in twelve hours.
+StartLimitIntervalSec=12h
+StartLimitBurst=4
 ConditionPathExists=/etc/server-runner/deepseek-api-key
 
 [Service]
@@ -12,6 +15,10 @@ WorkingDirectory=/opt/server-runner
 Environment=HOME=/var/lib/server-runner
 Environment=PYTHONUNBUFFERED=1
 LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
+# A fresh browser for every job: a tab left over from an earlier job can run out of memory and hang.
+# Skipped while someone signs in (scout-browser-login.service) or another job holds the browser for
+# more than two minutes; that job is using a fresh browser already.
+ExecStartPre=-+/usr/bin/flock -w 120 /run/lock/linkedin-browser.lock /bin/sh -c "systemctl is-active --quiet scout-browser-login.service || systemctl restart scout-browser.service"
 # Wants= alone does not start the browser while it is still stopping after the previous job.
 ExecStartPre=+/usr/bin/systemctl start scout-browser.service
 # The job takes /run/lock/linkedin-browser.lock itself (runner/poster/poster.py) only while it reads
@@ -20,3 +27,6 @@ ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post collect
 # Up to 30 minutes waiting for the browser, about 15 minutes of reading, then one model call per post.
 TimeoutStartSec=7200
 UMask=0022
+# A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
+Restart=on-failure
+RestartSec=15min

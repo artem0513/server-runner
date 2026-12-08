@@ -290,8 +290,41 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
     return None
 
 
+def settle_unconfirmed(store: Store) -> None:
+    """Look up posts whose Post press was not confirmed: published ones are marked so, the rest failed.
+
+    A run that failed after pressing Post is retried by systemd; this keeps the retry from
+    publishing a second post when the first one did go out. Errors propagate: the retry comes later.
+    """
+    pending = store.unconfirmed()
+    if not pending:
+        return
+    tidy_tabs.main([])
+    session = cdp.attach()
+    try:
+        for post in pending:
+            try:
+                url = linkedin_ui.latest_post_url(session, post["text"])
+            except linkedin_ui.PostNotFound:
+                store.mark_failed(post["id"])
+                log(f"post {post['id']} was not published after all; a new one may go out")
+                continue
+            store.mark_published(post["id"], url)
+            log(f"post {post['id']} was published although the page did not confirm it: {url}")
+    finally:
+        session.close()
+
+
 def publish(args) -> None:
     store = Store(DB_FILE)
+    if not args.dry_run:
+        if store.unconfirmed():
+            with browser_lock(timeout=PUBLISH_LOCK_WAIT_SECONDS):
+                settle_unconfirmed(store)
+        if store.published_on(time.strftime("%Y-%m-%d")):
+            # One post a day: a retry after a run that did publish must not add a second one.
+            log("a post already went out today; nothing more to publish")
+            return
     api_key = content.read_api_key(key_file())
     style = load_style()
     recent = store.recent(10)
@@ -386,6 +419,13 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
                 url = ""
             else:
                 url = linkedin_ui.publish(session, text, picked["path"], alt)
+        except linkedin_ui.PublishUnconfirmed:
+            Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-unconfirmed")
+            store.mark_unconfirmed(post_id)
+            if post.get("inspiration"):
+                # The post may be out: its source is never used again, whatever the look-up finds.
+                store.mark_inspiration(post["inspiration"], "used")
+            raise
         except Exception as error:
             Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-failed")
             store.mark_failed(post_id)

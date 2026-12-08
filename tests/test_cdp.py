@@ -368,15 +368,16 @@ class AttachTest(unittest.TestCase):
             self.assertIs(cdp.attach(), fresh)
         self.assertEqual(requests, ["new?about:blank", "close/dead"])
 
-    def test_a_new_tab_that_does_not_answer_either_keeps_the_dead_ones(self):
+    def test_a_new_tab_that_does_not_answer_still_lets_the_dead_ones_close(self):
         targets = [{"type": "page", "id": "dead", "webSocketDebuggerUrl": "ws://127.0.0.1:1/dead"}]
         requests = []
         with patch.object(cdp, "page_targets", return_value=targets), \
                 patch.object(cdp, "_answering", return_value=None), \
-                patch.object(cdp, "_tab_request", side_effect=lambda port, path: requests.append(path) or {"id": "n"}):
+                patch.object(cdp, "_tab_request", side_effect=lambda port, path: requests.append(path) or {"id": "n"}),                 patch.object(cdp.sys, "stderr", io.StringIO()):
             with self.assertRaisesRegex(cdp.BrowserError, "not answering"):
                 cdp.attach()
-        self.assertEqual(requests, ["new?about:blank"])
+        # Closing them is safe once the new tab exists: Chrome does not exit with a tab left.
+        self.assertEqual(requests, ["new?about:blank", "close/dead"])
 
     def test_the_health_check_is_short_and_a_passing_session_gets_the_normal_timeout(self):
         session = self.healthy()

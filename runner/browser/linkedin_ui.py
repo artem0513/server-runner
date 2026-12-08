@@ -17,6 +17,14 @@ class PublishError(RuntimeError):
     pass
 
 
+class PublishUnconfirmed(PublishError):
+    """Post was pressed, then the page did not confirm it or broke: the post may be out."""
+
+
+class PostNotFound(PublishError):
+    """The activity page works, and none of its latest posts carries the text."""
+
+
 def _button_rect(label: str) -> str:
     """JS that returns the centre of the visible, enabled button with this exact label."""
     return f"""(() => {{
@@ -185,19 +193,22 @@ def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_
     prepare(session, text, image_path, alt_text)
     if not _click_label(session, page.POST_LABEL):
         raise PublishError("Post button is not clickable")
-    for _ in range(40):
-        time.sleep(1.0)
-        closed = not session.evaluate(f"!!document.querySelector({DIALOG_JS})")
-        toast = any(session.deep_contains(done_text) for done_text in page.POST_DONE_TEXTS)
-        if closed or toast:
-            # The toast with its "View post" link shows up a moment after the dialog closes.
-            for _ in range(5):
-                url = _toast_url(session)
-                if url:
-                    return url
-                time.sleep(1.0)
-            return ""
-    raise PublishError("the post was not confirmed by the page")
+    try:
+        for _ in range(40):
+            time.sleep(1.0)
+            closed = not session.evaluate(f"!!document.querySelector({DIALOG_JS})")
+            toast = any(session.deep_contains(done_text) for done_text in page.POST_DONE_TEXTS)
+            if closed or toast:
+                # The toast with its "View post" link shows up a moment after the dialog closes.
+                for _ in range(5):
+                    url = _toast_url(session)
+                    if url:
+                        return url
+                    time.sleep(1.0)
+                return ""
+    except (cdp.BrowserError, OSError) as error:
+        raise PublishUnconfirmed(f"the page broke after Post was pressed: {error}") from error
+    raise PublishUnconfirmed("the post was not confirmed by the page")
 
 
 def latest_post_url(session: cdp.Session, snippet: str) -> str:
@@ -223,6 +234,8 @@ def latest_post_url(session: cdp.Session, snippet: str) -> str:
     if activity:
         return page.POST_URL.format(activity=activity)
     if not session.evaluate(f"document.querySelectorAll({links_js}).length > 0"):
+        if session.evaluate(f"document.querySelectorAll({json.dumps(page.POST_CARD)}).length > 0"):
+            raise PostNotFound("none of the post cards on the activity page carries the text")
         raise PublishError("no post card or analytics link on the activity page")
     ids = session.evaluate("""Array.from(document.querySelectorAll(%s))
         .map(a => (a.href.match(/activity:(\\d+)/) || [])[1]).filter(Boolean)
@@ -234,7 +247,7 @@ def latest_post_url(session: cdp.Session, snippet: str) -> str:
         body = session.evaluate("(document.body.innerText || '').replace(/\\s+/g, ' ')") or ""
         if probe and probe[:30] in body:
             return url
-    raise PublishError("could not locate the published post")
+    raise PostNotFound("could not locate the published post")
 
 
 def read_metrics(session: cdp.Session, url: str) -> dict:

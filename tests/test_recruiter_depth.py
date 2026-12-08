@@ -64,7 +64,7 @@ class DeepPageTest(unittest.TestCase):
         self.run_collect(invitable_pages=(1, 2))
         self.assertEqual(self.store.deep_page("IT recruiter", 0), 3)
 
-    def test_a_page_of_people_already_invited_is_not_saved_as_an_empty_search(self):
+    def test_a_run_whose_pages_all_lack_an_invite_link_is_saved_once(self):
         captured = []
 
         class Recorder:
@@ -72,13 +72,36 @@ class DeepPageTest(unittest.TestCase):
                 captured.append(reason)
         with patch.object(scout_linkedin, "open_search", return_value=False), \
                 contextlib.redirect_stderr(io.StringIO()):
-            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, recorder=Recorder(), store=self.store)
-        self.assertEqual(captured, [])
+            scout_linkedin.collect(self.page, ["IT recruiter", "tech recruiter"], 10, pause=False,
+                                   recorder=Recorder(), store=self.store)
+        # Four pages with people and no Invite link: one capture, under its own reason.
+        self.assertEqual(captured, ["search-no-invite-links"])
+        captured.clear()
         self.page.people = False
         with patch.object(scout_linkedin, "open_search", return_value=False), \
                 contextlib.redirect_stderr(io.StringIO()):
             scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, recorder=Recorder(), store=self.store)
         self.assertEqual(captured, ["search-no-results"] * 2)
+
+    def test_a_dry_run_reads_the_deep_page_but_does_not_move_it(self):
+        self.store.set_deep_page("IT recruiter", 5)
+        with patch.object(scout_linkedin, "open_search", side_effect=lambda s, q, n: self.opened.append(n)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, store=self.store, advance=False)
+        self.assertEqual(self.opened, [1, 5])
+        self.assertEqual(self.store.deep_page("IT recruiter", 0), 5)
+
+    def test_a_browser_error_on_the_deep_page_leaves_it_where_it_was(self):
+        self.store.set_deep_page("IT recruiter", 4)
+
+        def open_search(session, query, page_number):
+            if page_number == 4:
+                raise scout_linkedin.cdp.BrowserError("gone")
+            return False
+        with patch.object(scout_linkedin, "open_search", side_effect=open_search), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, store=self.store)
+        self.assertEqual(self.store.deep_page("IT recruiter", 0), 4)
 
     def test_without_a_store_the_old_two_pages_are_read(self):
         with patch.object(scout_linkedin, "open_search", side_effect=lambda s, q, n: self.opened.append(n)), \

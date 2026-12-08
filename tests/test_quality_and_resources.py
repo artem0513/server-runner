@@ -220,6 +220,12 @@ class VisionOutageTest(unittest.TestCase):
             def __init__(self, path):
                 pass
 
+            def unconfirmed(self):
+                return []
+
+            def published_on(self, day):
+                return False
+
             def recent(self, limit=10):
                 return []
 
@@ -268,6 +274,12 @@ class TextOutageTest(unittest.TestCase):
         class Store:
             def __init__(self, path):
                 pass
+
+            def unconfirmed(self):
+                return []
+
+            def published_on(self, day):
+                return False
 
             def recent(self, limit=10):
                 return []
@@ -398,9 +410,12 @@ class BrowserOnDemandTest(unittest.TestCase):
                 if name != "server-runner-post.service":
                     self.assertTrue(any("tidy-tabs" in line for line in values.get("ExecStartPre", [])))
         self.assertFalse(any("sleep" in line for line in unit("server-runner-invite.service")["ExecStartPre"]))
-        # Publishing waits for the lock in code (up to PUBLISH_LOCK_WAIT_SECONDS), so no 30-minute
-        # flock step may stand before it in the unit.
-        self.assertFalse(any("flock" in line for line in unit("server-runner-post.service").get("ExecStartPre", [])))
+        # Publishing waits for the lock in code (up to PUBLISH_LOCK_WAIT_SECONDS), so no flock step may
+        # stand before it that can fail the job: only the short fresh-browser step, whose failure is ignored.
+        for line in unit("server-runner-post.service").get("ExecStartPre", []):
+            if "flock" in line:
+                self.assertTrue(line.startswith("-+") or line.startswith("+-"), line)
+                self.assertIn("-w 120 ", line)
         source = (ROOT / "runner" / "poster" / "poster.py").read_text(encoding="utf-8")
         self.assertLess(source.index("tidy_tabs.main([])"), source.index("    session = cdp.attach()\n    try:\n        # The draft"))
 

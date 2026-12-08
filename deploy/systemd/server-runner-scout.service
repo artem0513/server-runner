@@ -2,6 +2,8 @@
 Description=Prepare a recruiter shortlist with DeepSeek
 ConditionPathExists=/var/lib/server-runner/scout/profile.local.md
 ConditionPathExists=/etc/server-runner/deepseek-api-key
+StartLimitIntervalSec=3h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -13,3 +15,6 @@ Environment=TZ=Europe/Bucharest
 LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
 ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py scout --db /var/lib/server-runner/scout/scout.sqlite3 run --profile /var/lib/server-runner/scout/profile.local.md --deepseek-key-file %d/deepseek-api-key --mode profiles
 UMask=0077
+# A failed model search is tried again.
+Restart=on-failure
+RestartSec=15min

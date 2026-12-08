@@ -26,6 +26,9 @@ from runner.poster.store import EngagementLog, Store
 MAX_REPLIES_PER_DAY = 5
 MAX_COMMENTS_PER_DAY = 3
 MAX_LIKES_PER_DAY = 10
+# A step whose browser broke before anything was sent is tried this many times in the same run;
+# attach() replaces a crashed tab, so the next attempt usually works.
+STEP_ATTEMPTS = 2
 # Own posts younger than this get their new comments answered.
 OWN_POST_DAYS = 14
 # Feed posts looked at per run; each costs a page visit and a model call.
@@ -159,37 +162,46 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
                 engaged.record(step["target"], "skip", step["author"])
             done.append({"kind": "skip", "author": step["author"]})
             continue
-        clicked = []
-        try:
-            with Browser() as session:
-                try:
-                    if step["kind"] == "reply":
-                        linkedin_engage.read_comments(session, step["url"])
-                        ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run,
-                                                   on_send=lambda: clicked.append(True))
-                    elif step["kind"] == "comment":
-                        linkedin_engage.open_post(session, step["url"])
-                        ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run,
-                                                          on_send=lambda: clicked.append(True))
-                    else:
-                        linkedin_engage.open_post(session, step["url"])
-                        ok = linkedin_engage.like_here(session, dry_run=dry_run)
-                except linkedin_engage.EngageError:
-                    recorder.capture(session, f"{step['kind']}-failed")
-                    raise
-                if not ok:
-                    recorder.capture(session, f"{step['kind']}-unconfirmed")
-        except linkedin_engage.EngageError as error:
-            # Raised before anything was sent (no button, no editor): try again another day.
-            log(f"{step['kind']} for {step['author']} failed: {error}")
-            continue
-        except (cdp.BrowserError, OSError) as error:
-            # The browser broke mid-step. Once the send button was clicked the text may be out: never resend it.
-            # Before that click nothing left the page, and the target is tried again another day.
-            log(f"{step['kind']} for {step['author']} broke off: {error}")
-            if clicked and not dry_run and step["kind"] in ("reply", "comment"):
-                engaged.record(step["target"], step["kind"], step["author"], step["text"])
-                engaged.record(step["target"] + "#" + UNCONFIRMED, UNCONFIRMED, step["author"], step["text"])
+        outcome = "broken"
+        for attempt in range(1, STEP_ATTEMPTS + 1):
+            clicked = []
+            try:
+                with Browser() as session:
+                    try:
+                        if step["kind"] == "reply":
+                            linkedin_engage.read_comments(session, step["url"])
+                            ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run,
+                                                       on_send=lambda: clicked.append(True))
+                        elif step["kind"] == "comment":
+                            linkedin_engage.open_post(session, step["url"])
+                            ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run,
+                                                              on_send=lambda: clicked.append(True))
+                        else:
+                            linkedin_engage.open_post(session, step["url"])
+                            ok = linkedin_engage.like_here(session, dry_run=dry_run)
+                    except linkedin_engage.EngageError:
+                        recorder.capture(session, f"{step['kind']}-failed")
+                        raise
+                    if not ok:
+                        recorder.capture(session, f"{step['kind']}-unconfirmed")
+            except linkedin_engage.EngageError as error:
+                # Raised before anything was sent (no button, no editor): try again another day.
+                log(f"{step['kind']} for {step['author']} failed: {error}")
+                outcome = "failed"
+                break
+            except (cdp.BrowserError, OSError) as error:
+                # The browser broke mid-step. Once the send button was clicked the text may be out: never resend it.
+                log(f"{step['kind']} for {step['author']} broke off (attempt {attempt}): {error}")
+                if clicked:
+                    if not dry_run and step["kind"] in ("reply", "comment"):
+                        engaged.record(step["target"], step["kind"], step["author"], step["text"])
+                        engaged.record(step["target"] + "#" + UNCONFIRMED, UNCONFIRMED, step["author"], step["text"])
+                    break
+                # Before that click nothing left the page: the next attempt gets a working tab from attach().
+                continue
+            outcome = "done"
+            break
+        if outcome != "done":
             continue
         done.append({"kind": step["kind"], "author": step["author"], "text": step.get("text", ""),
                      "sent": ok and not dry_run})
