@@ -417,6 +417,29 @@ class PublishFailureTest(TemporaryStore):
         publish.assert_not_called()
         self.assertEqual(self.store.recent()[0]["status"], "unconfirmed")
 
+    def test_a_post_left_unconfirmed_while_waiting_for_the_lock_stops_the_run(self):
+        @contextlib.contextmanager
+        def lock_then_other_run(timeout=None):
+            other = self.store.save_draft({"topic": "Other", "format": "story", "text": "Another post"})
+            self.store.mark_unconfirmed(other)
+            yield
+        with patch.object(poster, "browser_lock", lock_then_other_run), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                self.assertRaisesRegex(poster.linkedin_ui.PublishError, "unconfirmed meanwhile"):
+            self.publish_once()
+        publish.assert_not_called()
+
+    def test_a_post_published_by_another_run_while_waiting_stops_this_one(self):
+        @contextlib.contextmanager
+        def lock_then_other_run(timeout=None):
+            other = self.store.save_draft({"topic": "Other", "format": "story", "text": "Another post"})
+            self.store.mark_published(other, "https://example.invalid/p/other")
+            yield
+        with patch.object(poster, "browser_lock", lock_then_other_run), \
+                patch.object(poster.linkedin_ui, "publish") as publish:
+            self.publish_once()
+        publish.assert_not_called()
+
     def test_the_post_is_marked_unconfirmed_before_the_post_press(self):
         seen = []
         with patch.object(poster.linkedin_ui, "publish",

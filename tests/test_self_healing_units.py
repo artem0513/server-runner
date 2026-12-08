@@ -47,6 +47,12 @@ class SelfHealingUnitTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"StartLimitIntervalSec={window}", lines(job))
 
+    def test_a_post_retry_comes_late_enough_to_settle_an_unconfirmed_post(self):
+        import re
+        text = "\n".join(lines("post"))
+        minutes = int(re.search(r"^RestartSec=(\d+)min$", text, re.MULTILINE).group(1))
+        self.assertGreaterEqual(minutes * 60, 20 * 60)
+
     def test_posts_and_comments_are_checked_against_the_owners_rules(self):
         for job in ("post", "engage"):
             with self.subTest(job=job):

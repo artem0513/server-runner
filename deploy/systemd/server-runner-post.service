@@ -32,6 +32,7 @@ TimeoutStartSec=32400
 UMask=0022
 # A retry first looks up a post whose Post press was not confirmed, and never adds a second post
 # on a day one went out (runner/poster/poster.py).
-# A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
+# A failed run is tried again; every attempt gets a fresh browser through ExecStartPre. Twenty
+# minutes, so the first retry after a failed Post press may already conclude the post did not go out.
 Restart=on-failure
-RestartSec=15min
+RestartSec=20min

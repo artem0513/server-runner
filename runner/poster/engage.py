@@ -164,7 +164,7 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
             continue
         outcome = "broken"
 
-        def pressed(step=step, clicked=None):
+        def pressed(step=step):
             # Recorded at the press: even if the job dies right after it, the text is never sent again.
             if not dry_run and step["kind"] in ("reply", "comment"):
                 engaged.record(step["target"], step["kind"], step["author"], step["text"])

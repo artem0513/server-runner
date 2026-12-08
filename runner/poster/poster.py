@@ -436,6 +436,9 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             # Checked again under the lock: a run started by hand may have published meanwhile.
             log("a post already went out today; nothing more to publish")
             return
+        if not args.dry_run and store.unconfirmed():
+            # A run started by hand left a post unconfirmed while this one waited: look it up first.
+            raise linkedin_ui.PublishError("a post became unconfirmed meanwhile; the next try looks it up first")
         post_id = store.save_draft(post)
         if not args.dry_run:
             # Marked before the press: if the job dies around it, the next try looks the post up first.
