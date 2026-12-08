@@ -40,7 +40,9 @@ PYTHONPATH=/opt/scout-browser/vendor python3 -c 'from websockify.websocketproxy 
 pids+=("$!")
 
 
-google-chrome-stable --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$HOME/.config/chrome-scout" --disable-dev-shm-usage --renderer-process-limit=2 --js-flags=--max-old-space-size=512 --no-first-run --no-default-browser-check --disable-background-networking --window-size=1280,800 --mute-audio --disable-extensions --disable-sync --disable-component-update --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication > "$HOME/logs/chrome.log" 2>&1 &
+# A LinkedIn tab that scrolls the feed for a few hours ran out of a 512 MB JavaScript heap and crashed;
+# 1024 MB leaves room on this server while MemoryMax still caps the whole browser.
+google-chrome-stable --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$HOME/.config/chrome-scout" --disable-dev-shm-usage --renderer-process-limit=2 --js-flags=--max-old-space-size=1024 --no-first-run --no-default-browser-check --disable-background-networking --window-size=1280,800 --mute-audio --disable-extensions --disable-sync --disable-component-update --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication > "$HOME/logs/chrome.log" 2>&1 &
 pids+=("$!")
 
 wait -n "${pids[@]}"

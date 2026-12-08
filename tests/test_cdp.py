@@ -1,12 +1,14 @@
 """The shared Chrome DevTools client used by the invitations and the poster."""
 
 import base64
+import io
 import json
 import socket
 import struct
 import sys
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -326,10 +328,68 @@ class AttachTest(unittest.TestCase):
 
     def test_a_failed_health_check_closes_the_session(self):
         session = session_with([answer({"result": {"value": 3}})])
-        targets = [{"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1:1/x"}]
-        with patch.object(cdp, "page_targets", return_value=targets), patch.object(cdp, "Session", return_value=session):
+        targets = [{"type": "page", "id": "a", "webSocketDebuggerUrl": "ws://127.0.0.1:1/x"}]
+        with patch.object(cdp, "page_targets", return_value=targets), \
+                patch.object(cdp, "Session", return_value=session), \
+                patch.object(cdp, "_tab_request", side_effect=OSError("refused")):
             with self.assertRaisesRegex(cdp.BrowserError, "not answering"):
                 cdp.attach()
+        self.assertTrue(session.ws.closed)
+
+    def healthy(self):
+        session = session_with([answer({"result": {"value": 2}})])
+        session.ws.sock = unittest.mock.Mock()
+        return session
+
+    def test_the_first_tab_that_answers_is_used_and_dead_ones_are_closed(self):
+        targets = [{"type": "page", "id": "dead", "webSocketDebuggerUrl": "ws://127.0.0.1:1/dead"},
+                   {"type": "page", "id": "live", "webSocketDebuggerUrl": "ws://127.0.0.1:1/live"}]
+        live = self.healthy()
+        requests = []
+        with patch.object(cdp, "page_targets", return_value=targets), \
+                patch.object(cdp, "_answering", side_effect=lambda page: live if page["id"] == "live" else None), \
+                patch.object(cdp, "_tab_request", side_effect=lambda port, path: requests.append(path) or {}), \
+                patch.object(cdp.sys, "stderr", io.StringIO()):
+            self.assertIs(cdp.attach(), live)
+        self.assertEqual(requests, ["close/dead"])
+
+    def test_when_no_tab_answers_a_new_tab_is_opened_before_the_dead_ones_close(self):
+        targets = [{"type": "page", "id": "dead", "webSocketDebuggerUrl": "ws://127.0.0.1:1/dead"}]
+        fresh = self.healthy()
+        requests = []
+
+        def tab_request(port, path):
+            requests.append(path)
+            return {"id": "new", "webSocketDebuggerUrl": "ws://127.0.0.1:1/new"} if path.startswith("new") else {}
+        with patch.object(cdp, "page_targets", return_value=targets), \
+                patch.object(cdp, "_answering", side_effect=lambda page: fresh if page["id"] == "new" else None), \
+                patch.object(cdp, "_tab_request", side_effect=tab_request), \
+                patch.object(cdp.sys, "stderr", io.StringIO()):
+            self.assertIs(cdp.attach(), fresh)
+        self.assertEqual(requests, ["new?about:blank", "close/dead"])
+
+    def test_a_new_tab_that_does_not_answer_either_keeps_the_dead_ones(self):
+        targets = [{"type": "page", "id": "dead", "webSocketDebuggerUrl": "ws://127.0.0.1:1/dead"}]
+        requests = []
+        with patch.object(cdp, "page_targets", return_value=targets), \
+                patch.object(cdp, "_answering", return_value=None), \
+                patch.object(cdp, "_tab_request", side_effect=lambda port, path: requests.append(path) or {"id": "n"}):
+            with self.assertRaisesRegex(cdp.BrowserError, "not answering"):
+                cdp.attach()
+        self.assertEqual(requests, ["new?about:blank"])
+
+    def test_the_health_check_is_short_and_a_passing_session_gets_the_normal_timeout(self):
+        session = self.healthy()
+        with patch.object(cdp, "Session", return_value=session) as make:
+            self.assertIs(cdp._answering({"webSocketDebuggerUrl": "ws://127.0.0.1:1/x"}), session)
+        self.assertEqual(make.call_args.kwargs["timeout"], cdp.HEALTH_CHECK_SECONDS)
+        session.ws.sock.settimeout.assert_called_once_with(cdp.SESSION_TIMEOUT_SECONDS)
+
+    def test_a_tab_that_times_out_is_not_answering(self):
+        session = session_with([])
+        session.ws.receive = unittest.mock.Mock(side_effect=TimeoutError("timed out"))
+        with patch.object(cdp, "Session", return_value=session):
+            self.assertIsNone(cdp._answering({"webSocketDebuggerUrl": "ws://127.0.0.1:1/x"}))
         self.assertTrue(session.ws.closed)
 
     def test_page_targets_keeps_only_pages(self):

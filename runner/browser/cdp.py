@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -321,19 +322,67 @@ def page_targets(port: int = 9222) -> list[dict]:
     return [item for item in targets if item.get("type") == "page"]
 
 
+# A tab whose page crashed (for example when it ran out of JavaScript memory) or hangs never
+# answers; a working tab answers the health check within a few seconds even on a busy server.
+HEALTH_CHECK_SECONDS = 15
+SESSION_TIMEOUT_SECONDS = 180.0
+NOT_ANSWERING = "The browser is not answering; restart scout-browser.service and try again."
+
+
+def _answering(page: dict) -> "Session | None":
+    """A session on the tab when it passes the health check, else None (the tab is left as it is)."""
+    try:
+        session = Session(page["webSocketDebuggerUrl"], timeout=HEALTH_CHECK_SECONDS)
+    except (BrowserError, OSError, KeyError, ValueError):
+        return None
+    try:
+        if session.evaluate("1 + 1") == 2:
+            session.ws.sock.settimeout(SESSION_TIMEOUT_SECONDS)
+            return session
+    except (BrowserError, OSError):
+        pass
+    session.close()
+    return None
+
+
+def _tab_request(port: int, path: str) -> dict:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/json/{path}", method="PUT")
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = response.read()
+    return json.loads(body) if body.strip().startswith(b"{") else {}
+
+
 def attach(port: int = 9222) -> Session:
+    """A session on the first tab that answers.
+
+    Tabs that do not answer are closed. When none answers, a new tab is opened first (closing the
+    last tab would end Chrome) and the dead ones are closed after it, so a crashed page no longer
+    blocks every later job until someone restarts the browser.
+    """
     pages = page_targets(port)
     if not pages:
         raise BrowserError("The browser has no open page to attach to.")
-    session = Session(pages[0]["webSocketDebuggerUrl"])
-    try:
-        if session.evaluate("1 + 1", ) != 2:
-            raise BrowserError("The browser did not answer the health check.")
-    except (BrowserError, OSError, TimeoutError) as error:
-        session.close()
-        raise BrowserError(
-            "The browser is not answering; restart scout-browser.service and try again."
-        ) from error
+    dead = []
+    session = None
+    for page in pages:
+        session = _answering(page)
+        if session is not None:
+            break
+        dead.append(page)
+    if session is None:
+        try:
+            session = _answering(_tab_request(port, "new?about:blank"))
+        except (OSError, ValueError) as error:
+            raise BrowserError(NOT_ANSWERING) from error
+        if session is None:
+            raise BrowserError(NOT_ANSWERING)
+    for page in dead:
+        try:
+            _tab_request(port, f"close/{page['id']}")
+        except (OSError, ValueError, KeyError):
+            pass  # a tab that is already gone needs no closing
+    if dead:
+        print(f"cdp: closed {len(dead)} tab(s) that did not answer", file=sys.stderr, flush=True)
     return session
 
 

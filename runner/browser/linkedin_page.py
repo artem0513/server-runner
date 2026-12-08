@@ -29,6 +29,8 @@ SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
 INVITE_LINK = 'a[aria-label^="Invite "]'
 # A result card links to the person's own profile.
 PROFILE_LINK = 'a[href*="/in/"]'
+# A result card on the search page, whether or not it can still be invited ("Pending", "Follow").
+RESULT_PROFILE_LINK = 'main a[href*="/in/"]'
 # Query parameter of an invite link (and of PRELOAD_URL) that carries the person's profile slug.
 INVITE_SLUG_PARAM = "vanityName"
 # Separator between the name and the connection degree on a result card ("Name • 2nd").

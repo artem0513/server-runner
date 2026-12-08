@@ -1,0 +1,91 @@
+"""Recruiter search reads page 1 and one deeper page per query, moving deeper each run."""
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from runner.scout import scout_linkedin  # noqa: E402
+from runner.scout.invite_store import InviteStore  # noqa: E402
+
+
+class Page:
+    """A search page: `people` says whether it shows any result card at all."""
+
+    def __init__(self):
+        self.people = True
+
+    def evaluate(self, expression, **_):
+        return self.people
+
+
+class DeepPageTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = InviteStore(Path(folder.name) / "invites.sqlite3")
+        self.opened = []
+        self.page = Page()
+
+    def run_collect(self, invitable_pages=(), people=True):
+        self.page.people = people
+
+        def open_search(session, query, page_number):
+            self.opened.append(page_number)
+            return page_number in invitable_pages
+        with patch.object(scout_linkedin, "open_search", side_effect=open_search), \
+                patch.object(scout_linkedin, "cards", return_value=[]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, store=self.store)
+
+    def test_page_one_and_a_deeper_page_that_moves_on_each_run(self):
+        for _ in range(3):
+            self.run_collect()
+        self.assertEqual(self.opened, [1, 2, 1, 3, 1, 4])
+
+    def test_the_deep_page_wraps_after_the_deepest(self):
+        self.store.set_deep_page("IT recruiter", scout_linkedin.DEEPEST_PAGE)
+        self.run_collect()
+        self.run_collect()
+        self.assertEqual(self.opened, [1, scout_linkedin.DEEPEST_PAGE, 1, scout_linkedin.FIRST_DEEP_PAGE])
+
+    def test_the_end_of_the_results_starts_again_at_page_two(self):
+        self.store.set_deep_page("IT recruiter", 6)
+        self.run_collect(people=False)
+        self.assertEqual(self.store.deep_page("IT recruiter", 0), scout_linkedin.FIRST_DEEP_PAGE)
+
+    def test_a_page_of_invitable_people_also_moves_the_deep_page_on(self):
+        self.run_collect(invitable_pages=(1, 2))
+        self.assertEqual(self.store.deep_page("IT recruiter", 0), 3)
+
+    def test_a_page_of_people_already_invited_is_not_saved_as_an_empty_search(self):
+        captured = []
+
+        class Recorder:
+            def capture(self, session, reason):
+                captured.append(reason)
+        with patch.object(scout_linkedin, "open_search", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, recorder=Recorder(), store=self.store)
+        self.assertEqual(captured, [])
+        self.page.people = False
+        with patch.object(scout_linkedin, "open_search", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False, recorder=Recorder(), store=self.store)
+        self.assertEqual(captured, ["search-no-results"] * 2)
+
+    def test_without_a_store_the_old_two_pages_are_read(self):
+        with patch.object(scout_linkedin, "open_search", side_effect=lambda s, q, n: self.opened.append(n)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scout_linkedin.collect(self.page, ["IT recruiter"], 10, pause=False)
+        self.assertEqual(self.opened, [1, 2])
+
+
+if __name__ == "__main__":
+    unittest.main()

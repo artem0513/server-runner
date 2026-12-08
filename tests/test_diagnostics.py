@@ -163,7 +163,7 @@ class InviteCaptureTest(unittest.TestCase):
         self.assertEqual(len(self.reasons()), 5)
 
     def test_empty_search_pages_do_not_use_up_the_invite_captures(self):
-        def collect_with_empty_pages(session, queries, wanted, *, pause=True, recorder=None):
+        def collect_with_empty_pages(session, queries, wanted, *, pause=True, recorder=None, store=None):
             for _ in range(6):
                 recorder.capture(session, "search-no-results")
             return [person(i) for i in range(8)]

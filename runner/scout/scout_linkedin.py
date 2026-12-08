@@ -27,6 +27,11 @@ from runner.scout.invite_store import WEEKLY_COUNTED, InviteStore
 
 
 PAGES_PER_QUERY = 2
+# Page 1 of a query is read every run: new recruiters appear there first. The other page moves one
+# page deeper each run (2, 3, ... DEEPEST_PAGE, then 2 again), so a query whose first pages hold only
+# people already invited ("Pending") still finds new ones without more searches per run.
+FIRST_DEEP_PAGE = 2
+DEEPEST_PAGE = 10
 # Invite outcomes after which the page is saved for diagnosis: LinkedIn may have changed it.
 DIAGNOSED_OUTCOMES = ("no_dialog", "no_send_button", "unconfirmed")
 # Empty search pages saved per run; the same layout change usually empties every query.
@@ -153,8 +158,20 @@ def open_search(session: cdp.Session, query: str, page_number: int = 1) -> bool:
     return True
 
 
+def has_people(session: cdp.Session) -> bool:
+    """The results page shows people, even if none of them can still be invited."""
+    return session.evaluate(
+        f"document.querySelectorAll({json.dumps(page.RESULT_PROFILE_LINK)}).length > 0") is True
+
+
+def next_deep_page(deep: int, deep_page_had_people: bool) -> int:
+    if not deep_page_had_people or deep >= DEEPEST_PAGE:
+        return FIRST_DEEP_PAGE
+    return deep + 1
+
+
 def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: bool = True,
-            recorder: Recorder | None = None) -> list[dict]:
+            recorder: Recorder | None = None, store: InviteStore | None = None) -> list[dict]:
     found: dict[str, dict] = {}
     companies = excluded_companies()
     terms = stack_terms()
@@ -162,16 +179,26 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
     total_steps = len(queries) * PAGES_PER_QUERY
     step = 0
     for query in queries:
-        for page_number in range(1, PAGES_PER_QUERY + 1):
+        deep = store.deep_page(query, FIRST_DEEP_PAGE) if store is not None else FIRST_DEEP_PAGE
+        for page_number in (1, deep):
             step += 1
             if len(found) >= wanted:
                 return list(found.values())
             try:
                 if not open_search(session, query, page_number):
+                    people = has_people(session)
+                    if page_number == deep and store is not None:
+                        store.set_deep_page(query, next_deep_page(deep, people))
+                    if people:
+                        print(f"[{step}/{total_steps}] nobody new to invite: {query} p{page_number}",
+                              file=sys.stderr, flush=True)
+                        continue
                     print(f"[{step}/{total_steps}] no results: {query} p{page_number}", file=sys.stderr, flush=True)
                     if recorder is not None:
                         recorder.capture(session, "search-no-results")
                     continue
+                if page_number == deep and store is not None:
+                    store.set_deep_page(query, next_deep_page(deep, True))
                 for card in cards(session):
                     candidate = candidate_from_card(card, companies, terms)
                     if candidate is None:
@@ -282,7 +309,7 @@ def run(
             attempted = store.attempted()
             try:
                 found = collect(session, search_queries(profile_text), limit * 4, pause=not dry_run,
-                                recorder=search_recorder)
+                                recorder=search_recorder, store=store)
             except SessionBlocked as error:
                 print(f"session blocked: {error}", file=sys.stderr, flush=True)
                 return {"status": "blocked", "sent": 0, "results": []}

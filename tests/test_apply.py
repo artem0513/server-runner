@@ -102,6 +102,46 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(os.stat(self.store.path).st_mode & 0o777, 0o600)
 
 
+class LoadAllTest(unittest.TestCase):
+    """A DOU list shows 20 vacancies until "More jobs" is pressed."""
+
+    class Page:
+        def __init__(self, sizes):
+            self.sizes = list(sizes)  # list length after each press
+            self.count = self.sizes.pop(0)
+            self.presses = 0
+
+        def evaluate(self, expression):
+            if expression == dou._COUNT_ITEMS:
+                return self.count
+            if expression == dou._MORE_VISIBLE:
+                return bool(self.sizes)
+            raise AssertionError(expression)
+
+        def click(self, expression):
+            self.presses += 1
+            self.count = self.sizes.pop(0)
+            return True
+
+        def wait_for(self, expression, timeout):
+            return self.count > int(expression.rsplit(">", 1)[1])
+
+    def test_more_is_pressed_until_the_button_goes(self):
+        page = self.Page([20, 57])
+        dou._load_all(page)
+        self.assertEqual((page.presses, page.count), (1, 57))
+
+    def test_a_press_that_adds_nothing_stops_the_loading(self):
+        page = self.Page([20, 20, 40])
+        dou._load_all(page)
+        self.assertEqual(page.presses, 1)
+
+    def test_the_presses_are_capped(self):
+        page = self.Page(range(20, 20 + 10 * (dou.MORE_PRESSES + 3), 10))
+        dou._load_all(page)
+        self.assertEqual(page.presses, dou.MORE_PRESSES)
+
+
 class VacancyUrlTest(unittest.TestCase):
     def test_only_dou_vacancy_pages_pass(self):
         self.assertEqual(dou.vacancy_url("https://jobs.dou.ua/companies/acme/vacancies/123"),

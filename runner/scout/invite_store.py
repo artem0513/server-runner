@@ -41,6 +41,12 @@ class InviteStore:
                 except sqlite3.OperationalError:
                     pass
             database.execute("""
+                CREATE TABLE IF NOT EXISTS query_pages (
+                    query TEXT PRIMARY KEY,
+                    page INTEGER NOT NULL
+                )
+                """)
+            database.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     ran_on TEXT NOT NULL
@@ -108,6 +114,18 @@ class InviteStore:
             if attempted >= since:
                 count += 1
         return count
+
+    def deep_page(self, query: str, default: int) -> int:
+        """The deeper results page to read next for this query."""
+        with closing(self.connect()) as database:
+            row = database.execute("SELECT page FROM query_pages WHERE query = ?", (query,)).fetchone()
+        return int(row[0]) if row else default
+
+    def set_deep_page(self, query: str, page: int) -> None:
+        with closing(self.connect()) as database, database:
+            database.execute(
+                "INSERT INTO query_pages (query, page) VALUES (?, ?) "
+                "ON CONFLICT(query) DO UPDATE SET page = excluded.page", (query, page))
 
     def last_run(self) -> date | None:
         with closing(self.connect()) as database:

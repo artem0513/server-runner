@@ -50,7 +50,15 @@ _READ_LIST = r"""(() => [...document.querySelectorAll('li.l-vacancy')].map(li =>
   company: ((li.querySelector('a.company') || {}).innerText || '').trim(),
 })))()"""
 
-_READ_VACANCY = r"""(() => {
+_COUNT_ITEMS = "document.querySelectorAll('li.l-vacancy').length"
+_MORE_BUTTON = "document.querySelector('.more-btn a')"
+_MORE_VISIBLE = "!!document.querySelector('.more-btn a')?.offsetParent"
+# One press loads the rest of a list today (57 remote .NET jobs on 2026-12-08); the cap guards
+# against a list that keeps offering more.
+MORE_PRESSES = 5
+MORE_WAIT_SECONDS = 15
+
+_READ_VACANCY =r"""(() => {
   const form = document.querySelector('form[name=reply-form]');
   const external = document.querySelector('a.replied-external');
   const button = document.querySelector('#reply-btn-id');
@@ -84,10 +92,21 @@ def check_challenge(session) -> None:
         raise DouChallenge("DOU showed a human check; the job stops and does not try to pass it")
 
 
+def _load_all(session) -> None:
+    """Press "More jobs" until the list stops growing: a list page shows only its first 20 at first."""
+    for _ in range(MORE_PRESSES):
+        before = session.evaluate(_COUNT_ITEMS) or 0
+        if not session.evaluate(_MORE_VISIBLE) or not session.click(_MORE_BUTTON):
+            return
+        if not session.wait_for(f"{_COUNT_ITEMS} > {int(before)}", timeout=MORE_WAIT_SECONDS):
+            return
+
+
 def list_vacancies(session, search_url: str) -> list[dict]:
     session.navigate(search_url)
     time.sleep(PAGE_WAIT_SECONDS)
     check_challenge(session)
+    _load_all(session)
     found = []
     for item in session.evaluate(_READ_LIST) or []:
         url = vacancy_url(item.get("url", ""))
