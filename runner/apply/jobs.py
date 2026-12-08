@@ -1,7 +1,8 @@
-"""Apply to remote vacancies on DOU through the owner's logged-in account, one application per run.
+"""Apply to remote vacancies, one application per run.
 
-  server_runner.py apply dou [--dry-run]   look for vacancies, judge them, send at most one application
-  server_runner.py apply status            show the latest vacancies and what happened to them
+  server_runner.py apply dou [--dry-run]      DOU through the owner's logged-in account; when no vacancy
+                                              with DOU's own form waits, one that applies on the company's site
+  server_runner.py apply status               show the latest vacancies and what happened to them
 """
 
 import argparse
@@ -230,8 +231,9 @@ def run_dou(args) -> int:
             judge_all(store, api_key, profile, resume, pages)
             candidate = next_ready(store)
         if candidate is None:
-            log("no new vacancy fits this run")
-            return 0
+            # Nothing with DOU's own form: a vacancy that applies on the company's site goes instead.
+            from runner.apply import sites
+            return sites.run_dou_external(store, api_key, args)
         url = candidate["url"]
         with browser_lock(), Tab() as session:
             # Another run may have taken this vacancy or filled the day while this one waited for the lock.
@@ -300,7 +302,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="server_runner.py apply", description="Job applications")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("dou", help="Find, judge and send at most one DOU application")
-    run.add_argument("--dry-run", action="store_true", help="fill the form, then cancel: nothing is sent")
+    run.add_argument("--dry-run", action="store_true",
+                     help="fill the form, then cancel (DOU) or stop before the final button (company site)")
     run.add_argument("--daily-limit", type=int, default=DAILY_LIMIT)
     run.set_defaults(func=run_dou)
     show = commands.add_parser("status", help="Show the latest vacancies and their outcome")

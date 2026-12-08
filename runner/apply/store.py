@@ -30,6 +30,10 @@ SENT = ("sent", "unconfirmed")
 CONTACTED = SENT + ("already",)
 # Judged a fit and given a letter, but not sent yet.
 READY = "ready"
+# A DOU vacancy whose application goes through the company's own site: "external" until judged, then
+# READY_EXTERNAL with its letter (the reason keeps the site's apply link).
+EXTERNAL = "external"
+READY_EXTERNAL = "ready_external"
 # Every other status ("external", "no_form", "unfit", "excluded", "failed") only marks the vacancy as seen.
 
 
@@ -96,12 +100,18 @@ class Store:
                 f"SELECT COUNT(*) FROM vacancies WHERE site = ? AND status IN ({marks}) AND updated_ts >= ?",
                 (site, *SENT, since)).fetchone()[0]
 
-    def ready(self, site: str) -> list[dict]:
+    def ready(self, site: str, status: str = READY) -> list[dict]:
+        return self.rows(site, status)
+
+    def rows(self, site: str, status: str, limit: int = 1000) -> list[dict]:
         with closing(self.connect()) as database:
             rows = database.execute(
-                "SELECT * FROM vacancies WHERE site = ? AND status = ? ORDER BY updated_ts",
-                (site, READY)).fetchall()
+                "SELECT * FROM vacancies WHERE site = ? AND status = ? ORDER BY updated_ts LIMIT ?",
+                (site, status, limit)).fetchall()
         return [dict(row) for row in rows]
+
+    def sent_since_any(self, sites: tuple[str, ...], since: float) -> int:
+        return sum(self.sent_since(site, since) for site in sites)
 
     def latest(self, limit: int = 30, status: str | None = None) -> list[dict]:
         query, params = "SELECT * FROM vacancies", []

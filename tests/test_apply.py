@@ -23,13 +23,14 @@ from runner.apply.store import READY, Store  # noqa: E402
 from runner.browser import dou  # noqa: E402
 
 # The job imports the poster's model client, which needs requests; tests stub it where it is missing.
-MODULES = ("runner.poster.content", "runner.apply.match", "runner.apply.jobs")
+MODULES = ("runner.poster.content", "runner.apply.match", "runner.apply.jobs", "runner.apply.filler",
+           "runner.apply.sites")
 _modules_patch = None
-jobs = match = None
+jobs = match = sites = None
 
 
 def setUpModule():
-    global _modules_patch, jobs, match
+    global _modules_patch, jobs, match, sites
     stubs = {}
     if importlib.util.find_spec("requests") is None:
         requests = types.ModuleType("requests")
@@ -41,6 +42,7 @@ def setUpModule():
         sys.modules.pop(name, None)
     match = importlib.import_module("runner.apply.match")
     jobs = importlib.import_module("runner.apply.jobs")
+    sites = importlib.import_module("runner.apply.sites")
 
 
 def tearDownModule():
@@ -293,6 +295,9 @@ class RunTest(unittest.TestCase):
             patch.object(jobs.match, "resume_text", return_value="Lead .NET"),
             patch.object(jobs.match, "judge", side_effect=self.judge),
             patch.object(jobs.content, "read_api_key", return_value="key"),
+            patch.object(sites, "resolve", side_effect=lambda link: link),
+            patch.object(sites, "load_facts", return_value={"resume": "Lead .NET", "profile": "Senior .NET",
+                                                            "answers": "", "contacts": "a@b.example"}),
             patch.object(jobs.dou, "list_vacancies", side_effect=lambda session, url: list(self.listed)),
             patch.object(jobs.dou, "read_vacancy", side_effect=self.read),
             patch.object(jobs.dou, "fill_form", side_effect=self.fill),
@@ -314,7 +319,7 @@ class RunTest(unittest.TestCase):
         yield
         self.events.append("unlock")
 
-    def judge(self, key, profile, resume, page):
+    def judge(self, key, profile, resume, page, answers=""):
         self.events.append("judge")
         return self.verdicts.get(page["url"], {"fit": 3, "remote": True, "reason": "stack", "letter": ""})
 
@@ -403,7 +408,8 @@ class RunTest(unittest.TestCase):
         unfit = self.vacancy(6, "E")
         self.apply_once()
         self.assertEqual(self.status_of(already), "already")
-        self.assertEqual(self.status_of(external), "external")
+        # With nothing on DOU's own form the same run judges the vacancy that applies on the company's site.
+        self.assertEqual(self.status_of(external), "unfit")
         self.assertEqual(self.status_of(none), "no_form")
         self.assertEqual(self.status_of(excluded), "excluded")
         self.assertFalse(self.store.known(cooled))

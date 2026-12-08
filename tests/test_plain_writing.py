@@ -121,7 +121,7 @@ class UseTest(unittest.TestCase):
         self.assertIn(plain.RULES, self.content.RULES)
         self.assertIn(plain.RULES, self.content.ENGAGE_RULES)
         self.assertIn("not X but Y", self.match.JUDGE_PROMPT.format(
-            profile="", resume="", vacancy="", letter_max=900, plain_rules=plain.RULES))
+            profile="", resume="", answers="", vacancy="", letter_max=900, plain_rules=plain.RULES))
 
 
 if __name__ == "__main__":
