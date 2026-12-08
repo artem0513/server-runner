@@ -292,6 +292,8 @@ class RunTest(unittest.TestCase):
             patch.object(jobs, "pause", lambda: None),
             patch.object(jobs, "Tab", lambda: FakeTab(self.events)),
             patch.object(jobs, "browser_lock", self.lock),
+            # The outgoing-link path takes the lock in runner/apply/sites.py: never the real one in tests.
+            patch.object(sites, "browser_lock", self.lock),
             patch.object(jobs.match, "resume_text", return_value="Lead .NET"),
             patch.object(jobs.match, "judge", side_effect=self.judge),
             patch.object(jobs.content, "read_api_key", return_value="key"),

@@ -34,7 +34,7 @@ READY = "ready"
 # READY_EXTERNAL with its letter (the reason keeps the site's apply link).
 EXTERNAL = "external"
 READY_EXTERNAL = "ready_external"
-# Every other status ("external", "no_form", "unfit", "excluded", "failed") only marks the vacancy as seen.
+# Every other status ("no_form", "unfit", "excluded", "cooldown", "failed") only marks the vacancy as seen.
 
 
 def company_key(name: str) -> str:
@@ -109,9 +109,6 @@ class Store:
                 "SELECT * FROM vacancies WHERE site = ? AND status = ? ORDER BY updated_ts LIMIT ?",
                 (site, status, limit)).fetchall()
         return [dict(row) for row in rows]
-
-    def sent_since_any(self, sites: tuple[str, ...], since: float) -> int:
-        return sum(self.sent_since(site, since) for site in sites)
 
     def latest(self, limit: int = 30, status: str | None = None) -> list[dict]:
         query, params = "SELECT * FROM vacancies", []

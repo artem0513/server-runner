@@ -1,19 +1,20 @@
 """Applications on a company's own site, for DOU vacancies whose Apply button links out.
 
 The browser opens the apply link and the form filler (runner/apply/filler.py) fills and sends the
-form, with the model choosing each step and the code checking it. The vacancy is logged as "unconfirmed" right before the final click, so a crash after
-it never leads to a second application.
+form, with the model choosing each step and the code checking it. The vacancy is logged as
+"unconfirmed" right before every final click, so a crash after it never leads to a second
+application; it goes back to the queue only when the click did not happen or the site showed the
+form again with its errors.
 """
 
 import json
-import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from runner.apply import filler, jobs, match
-from runner.apply.store import EXTERNAL, READY, READY_EXTERNAL, Store
+from runner.apply.store import EXTERNAL, READY_EXTERNAL, Store
 from runner.browser import cdp, dou
 from runner.browser.lock import browser_lock
 from runner.poster import content
@@ -23,31 +24,29 @@ TIMEOUT = 30
 # New vacancies the model judges per run.
 MAX_JUDGE = 4
 ANSWERS_FILE = jobs.CONFIG_DIR / "apply" / "answers.md"
+# The owner's contact details, read from LinkedIn's Contact info ({"text": [...lines], "mail": [...]}).
 CONTACTS_FILE = jobs.DATA_DIR / "contacts.json"
-# Apply links that lead to a chat, an e-mail or a site where the owner chose not to apply automatically.
-NOT_A_FORM = re.compile(r"(^|\.)(t\.me|telegram\.me|telegram\.org|wa\.me|whatsapp\.com|linkedin\.com|djinni\.co)$",
-                        re.IGNORECASE)
 
 
 def load_facts() -> dict | None:
-    """CV, profile, the owner's answers and contact details; None when the CV or profile is missing."""
+    """CV, profile, the owner's answers and contact details; None when one of the needed ones is missing."""
     resume = match.resume_text(jobs.RESUME_FILE)
     try:
         profile = jobs.PROFILE_FILE.read_text(encoding="utf-8")
     except OSError:
         profile = ""
-    if not resume or not profile:
-        return None
     try:
         answers = ANSWERS_FILE.read_text(encoding="utf-8")
     except OSError:
         answers = ""
     try:
         saved = json.loads(CONTACTS_FILE.read_text(encoding="utf-8"))
-        contacts = "\n".join(str(line) for line in saved.get("text", []))
-        contacts += "\n" + "\n".join(saved.get("mail", []))
-    except (OSError, ValueError, AttributeError):
+        contacts = "\n".join([str(line) for line in saved.get("text", [])] + list(saved.get("mail", [])))
+    except (OSError, ValueError, AttributeError, TypeError):
         contacts = ""
+    if not resume or not profile or not match.EMAIL.search(contacts):
+        # Without an address of the owner's every contact field would be refused and the vacancy burned.
+        return None
     return {"resume": resume, "profile": profile, "answers": answers, "contacts": contacts.strip()}
 
 
@@ -62,7 +61,10 @@ def https_url(url: str) -> str:
 
 
 def resolve(link: str) -> str:
-    """Where a redirecting apply link leads (one hop), or the link itself; "" for anything not https."""
+    """Where a redirecting apply link leads (one hop), or the link itself; "" for anything not https.
+
+    Only the first hop is followed here; every page the form then shows is checked again by the filler.
+    """
     if not https_url(link):
         return ""
 
@@ -71,10 +73,11 @@ def resolve(link: str) -> str:
             return None
     opener = urllib.request.build_opener(NoRedirect)
     try:
-        opener.open(urllib.request.Request(link, headers={"User-Agent": USER_AGENT}), timeout=TIMEOUT)
-        return link
+        with opener.open(urllib.request.Request(link, headers={"User-Agent": USER_AGENT}), timeout=TIMEOUT):
+            return link
     except urllib.error.HTTPError as error:
-        target = error.headers.get("Location", "") if 300 <= error.code < 400 else ""
+        with error:
+            target = error.headers.get("Location", "") if 300 <= error.code < 400 else ""
         if target.startswith(("mailto:", "tg:")):
             return target
         return https_url(urllib.parse.urljoin(link, target)) if target else link
@@ -87,7 +90,7 @@ def not_a_form(link: str) -> str:
     if link.startswith(("mailto:", "tg:")):
         return f"applies through {link.split(':', 1)[0]}"
     host = urllib.parse.urlsplit(link).hostname or ""
-    return f"applies through {host}" if NOT_A_FORM.search(host) else ""
+    return f"applies through {host}" if filler.blocked_host(host) else ""
 
 
 def apply_with_form(store: Store, session, api_key: str, facts: dict, row: dict, start_url: str, *,
@@ -100,93 +103,94 @@ def apply_with_form(store: Store, session, api_key: str, facts: dict, row: dict,
         if not store.move(url, ready_status, "unconfirmed", "pressed the final button"):
             raise filler.FillStopped("the vacancy was taken by another run")
 
+    def undo_submit():
+        # The click did not land, or the site showed the form again with its errors: nothing was taken.
+        store.move(url, "unconfirmed", ready_status, start_url)
+
     def give_up(reason: str) -> None:
         if store.status(url) == ready_status:
             store.move(url, ready_status, "failed", reason[:300])
 
-    session.navigate(start_url)
-    time.sleep(jobs.PAUSE_RANGE[0] / 2)
     vacancy = {"title": row["title"], "company": row["company"], "letter": row["letter"]}
     try:
+        session.navigate(start_url)
+        time.sleep(dou.PAGE_WAIT_SECONDS)
         result = filler.run(session, api_key, facts, vacancy, str(jobs.RESUME_FILE), dry_run=dry_run,
-                            before_submit=before_submit, log=jobs.log)
+                            before_submit=before_submit, undo_submit=undo_submit, log=jobs.log)
     except filler.FillStopped as error:
         give_up(str(error))
         return f"stopped: {error}"
-    except content.LLMError as error:
-        # A model outage says nothing about the form: the vacancy stays in the queue.
+    except content.APIError as error:
+        # DeepSeek is down or unreachable: that says nothing about the form, so the vacancy waits.
         jobs.log(f"the model did not answer while filling {url}: {error}")
-        return "model error"
+        return "model unavailable"
+    except content.LLMError as error:
+        give_up(f"the model gave no usable step: {error}")
+        return f"stopped: {error}"
     except (cdp.BrowserError, OSError) as error:
         give_up(f"browser: {error}")
         raise
     if result == "submitted":
-        store.move(url, "unconfirmed", "sent", "confirmed by the page")
-    elif result == "unconfirmed":
-        store.move(url, "unconfirmed", "unconfirmed", "the page did not confirm the application")
+        # Usually after the final click; a page that said so without one still means it was sent.
+        if not store.move(url, "unconfirmed", "sent", "confirmed by the page"):
+            store.move(url, ready_status, "sent", "the page said the application was received")
     return result
 
 
-def judge_and_record(store: Store, api_key: str, facts: dict, site: str, page: dict, ready_status: str,
-                     apply_link: str = "") -> None:
+def judge_and_record(store: Store, api_key: str, facts: dict, page: dict, apply_link: str) -> None:
     try:
         verdict = match.judge(api_key, facts["profile"], facts["resume"], page, facts["answers"])
     except (content.LLMError, OSError) as error:
         jobs.log(f"could not judge {page['url']}: {error}")
         return
-    fit = match.is_fit(verdict)
-    status = ready_status if fit else "unfit"
-    reason = apply_link if fit and apply_link else f"fit {verdict['fit']}, remote {verdict['remote']}: {verdict['reason']}"
-    store.record(page["url"], site, page["company"], page["title"], status, reason, verdict["letter"])
-    jobs.log(f"{status}: {page['company']} | {page['title']} ({verdict['fit']}, {verdict['reason'][:120]})")
+    if match.is_fit(verdict):
+        store.record(page["url"], dou.SITE, page["company"], page["title"], READY_EXTERNAL, apply_link,
+                     verdict["letter"])
+    else:
+        store.record(page["url"], dou.SITE, page["company"], page["title"], "unfit",
+                     f"fit {verdict['fit']}, remote {verdict['remote']}: {verdict['reason']}")
+    jobs.log(f"{'ready' if match.is_fit(verdict) else 'unfit'}: {page['company']} | {page['title']} "
+             f"({verdict['fit']}, {verdict['reason'][:120]})")
 
 
-def next_ready(store: Store, sites: tuple[str, ...], status: str) -> dict | None:
-    for site in sites:
-        for row in store.ready(site, status):
-            reason = jobs.skip_reason(store, row["company"], row["title"])
-            if not reason:
-                return row
-            store.move(row["url"], status, reason)
+def next_ready(store: Store) -> dict | None:
+    for row in store.ready(dou.SITE, READY_EXTERNAL):
+        reason = jobs.skip_reason(store, row["company"], row["title"])
+        if not reason:
+            return row
+        store.move(row["url"], READY_EXTERNAL, reason)
     return None
 
 
-def send_one(store: Store, api_key: str, facts: dict, candidate: dict, *, ready_status: str, start_url: str,
-             sites: tuple[str, ...], daily_limit: int, dry_run: bool) -> int:
-    url = candidate["url"]
-    with browser_lock(), jobs.Tab() as session:
-        if store.status(url) != ready_status:
-            jobs.log("the vacancy was taken by another run; nothing sent")
-            return 0
-        reason = jobs.skip_reason(store, candidate["company"], candidate["title"])
+def waiting_external(store: Store) -> list[dict]:
+    """Up to MAX_JUDGE outgoing vacancies to judge; excluded ones and companies on cooldown leave the queue."""
+    chosen = []
+    for row in store.rows(dou.SITE, EXTERNAL):
+        reason = jobs.skip_reason(store, row["company"], row["title"])
         if reason:
-            store.move(url, ready_status, reason)
-            jobs.log(f"the company is now {reason}; nothing sent")
-            return 0
-        if store.sent_since_any(sites, jobs.day_start()) >= daily_limit:
-            jobs.log("daily limit reached while waiting for the browser; nothing sent")
-            return 0
-        result = apply_with_form(store, session, api_key, facts, candidate, start_url,
-                                 ready_status=ready_status, dry_run=dry_run)
-    jobs.log(f"{result}: {candidate['company']} | {candidate['title']}")
-    return 0
+            store.move(row["url"], EXTERNAL, reason)
+            continue
+        chosen.append(row)
+        if len(chosen) >= MAX_JUDGE:
+            break
+    return chosen
 
 
 def run_dou_external(store: Store, api_key: str, args) -> int:
     """Called by the DOU job when no vacancy with DOU's own form is waiting: one outgoing link at most."""
     facts = load_facts()
     if facts is None:
-        return 1
-    candidate = next_ready(store, (dou.SITE,), READY_EXTERNAL)
+        jobs.log(f"the CV, the profile or the owner's e-mail in {CONTACTS_FILE} is missing; "
+                 "no application on a company's site")
+        return 0
+    candidate = next_ready(store)
     if candidate is None:
-        rows = [row for row in store.rows(dou.SITE, EXTERNAL, limit=MAX_JUDGE * 3)
-                if not jobs.skip_reason(store, row["company"], row["title"])][:MAX_JUDGE]
+        rows = waiting_external(store)
         pages = []
         if rows:
             with browser_lock(), jobs.Tab() as session:
                 for row in rows:
-                    page = dou.read_vacancy(session, row["url"])
-                    pages.append((row, page))
+                    pages.append((row, dou.read_vacancy(session, row["url"])))
                     jobs.pause()
         for row, page in pages:
             if page.get("state") == "applied":
@@ -198,10 +202,25 @@ def run_dou_external(store: Store, api_key: str, args) -> int:
                 store.move(row["url"], EXTERNAL, "no_form", why)
                 continue
             page = {**page, "company": page.get("company") or row["company"], "title": page.get("title") or row["title"]}
-            judge_and_record(store, api_key, facts, dou.SITE, page, READY_EXTERNAL, link)
-        candidate = next_ready(store, (dou.SITE,), READY_EXTERNAL)
+            judge_and_record(store, api_key, facts, page, link)
+        candidate = next_ready(store)
     if candidate is None:
         jobs.log("no vacancy fits this run")
         return 0
-    return send_one(store, api_key, facts, candidate, ready_status=READY_EXTERNAL, start_url=candidate["reason"],
-                    sites=(dou.SITE,), daily_limit=args.daily_limit, dry_run=args.dry_run)
+    url = candidate["url"]
+    with browser_lock(), jobs.Tab() as session:
+        if store.status(url) != READY_EXTERNAL:
+            jobs.log("the vacancy was taken by another run; nothing sent")
+            return 0
+        reason = jobs.skip_reason(store, candidate["company"], candidate["title"])
+        if reason:
+            store.move(url, READY_EXTERNAL, reason)
+            jobs.log(f"the company is now {reason}; nothing sent")
+            return 0
+        if store.sent_since(dou.SITE, jobs.day_start()) >= args.daily_limit:
+            jobs.log("daily limit reached while waiting for the browser; nothing sent")
+            return 0
+        result = apply_with_form(store, session, api_key, facts, candidate, candidate["reason"],
+                                 ready_status=READY_EXTERNAL, dry_run=args.dry_run)
+    jobs.log(f"{result}: {candidate['company']} | {candidate['title']}")
+    return 0
