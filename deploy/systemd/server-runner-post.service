@@ -2,8 +2,9 @@
 Description=Publish one technical post to LinkedIn
 After=network-online.target scout-browser.service
 Wants=network-online.target scout-browser.service
-# An attempt can run for hours, so the limit counts per day: at most four tries a day.
-StartLimitIntervalSec=24h
+# An attempt can run for hours: at most four tries in 20 hours. The window is shorter than a day so
+# that a Monday that used every try does not refuse Tuesday's start.
+StartLimitIntervalSec=20h
 StartLimitBurst=4
 
 [Service]

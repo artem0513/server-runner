@@ -387,10 +387,43 @@ class PublishFailureTest(TemporaryStore):
         self.fail_after_post()
         missing = poster.linkedin_ui.PostNotFound("could not locate the published post")
         with patch.object(poster.linkedin_ui, "latest_post_url", side_effect=missing), \
+                patch.object(poster, "_age_seconds", return_value=poster.SETTLE_AFTER_SECONDS + 1), \
                 patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/8"):
             self.publish_once()
         statuses = [post["status"] for post in self.store.recent()]
         self.assertEqual(statuses, ["published", "failed"])
+
+    def test_a_post_not_found_soon_after_the_press_is_looked_up_again_later(self):
+        self.fail_after_post()
+        missing = poster.linkedin_ui.PostNotFound("could not locate the published post")
+        with patch.object(poster.linkedin_ui, "latest_post_url", side_effect=missing), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                self.assertRaisesRegex(poster.linkedin_ui.PublishError, "not on the activity page yet"):
+            self.publish_once()
+        publish.assert_not_called()
+        self.assertEqual(self.store.recent()[0]["status"], "unconfirmed")
+
+    def test_a_match_with_an_older_post_does_not_count(self):
+        older = self.store.save_draft({"topic": "Old", "format": "story", "text": "A post about queues"})
+        self.store.mark_published(older, "https://example.invalid/p/old")
+        self.store.set_url(older, "https://example.invalid/p/old")
+        with contextlib.closing(self.store.connect()) as database, database:
+            database.execute("UPDATE posts SET published_at = '2026-01-01T10:00:00+0100' WHERE id = ?", (older,))
+        self.fail_after_post()
+        with patch.object(poster.linkedin_ui, "latest_post_url", return_value="https://example.invalid/p/old"), \
+                patch.object(poster.linkedin_ui, "publish") as publish, \
+                self.assertRaisesRegex(poster.linkedin_ui.PublishError, "not on the activity page yet"):
+            self.publish_once()
+        publish.assert_not_called()
+        self.assertEqual(self.store.recent()[0]["status"], "unconfirmed")
+
+    def test_the_post_is_marked_unconfirmed_before_the_post_press(self):
+        seen = []
+        with patch.object(poster.linkedin_ui, "publish",
+                          side_effect=lambda *a, **k: seen.append(self.store.recent()[0]["status"]) or "u"):
+            self.publish_once()
+        self.assertEqual(seen, ["unconfirmed"])
+        self.assertEqual(self.store.recent()[0]["status"], "published")
 
     def test_a_retry_whose_look_up_breaks_publishes_nothing_and_fails_again(self):
         self.fail_after_post()

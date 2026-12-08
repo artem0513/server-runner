@@ -132,6 +132,11 @@ class Store:
             rows = database.execute("SELECT * FROM posts WHERE status = 'unconfirmed' ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
+    def known_urls(self) -> set[str]:
+        with closing(self.connect()) as database:
+            return {row[0] for row in database.execute(
+                "SELECT linkedin_url FROM posts WHERE linkedin_url IS NOT NULL AND linkedin_url != ''")}
+
     def published_on(self, day: str) -> bool:
         """A post went out on this local date (YYYY-MM-DD)."""
         with closing(self.connect()) as database:

@@ -159,6 +159,14 @@ install -d -m 0711 "$DATA_DIR/apply"
 chown server-runner:server-runner "$DATA_DIR" "$DATA_DIR/scout" "$DATA_DIR/apply"
 install -d -m 0700 "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
 chown scout-browser:scout-browser "$BROWSER_HOME" "$BROWSER_HOME/logs" "$BROWSER_HOME/data"
+# The browser lock lives in /run/lock, which is emptied at every boot. Created there by root with mode
+# 0666 at boot, every job can open it: one created by a job with a private umask would lock the others
+# out, and with fs.protected_regular root could not open one owned by a job user.
+install -d -m 0755 "$PREFIX/etc/tmpfiles.d"
+printf 'f /run/lock/linkedin-browser.lock 0666 root root -\n' > "$PREFIX/etc/tmpfiles.d/server-runner.conf"
+if [[ -z $PREFIX ]]; then
+    systemd-tmpfiles --create /etc/tmpfiles.d/server-runner.conf
+fi
 
 # --- 6. Example config where none exists yet --------------------------------------------------
 copy_example() {  # source, target, mode

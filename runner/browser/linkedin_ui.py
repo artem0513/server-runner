@@ -21,6 +21,10 @@ class PublishUnconfirmed(PublishError):
     """Post was pressed, then the page did not confirm it or broke: the post may be out."""
 
 
+# Screens of the activity page scrolled before a post counts as not there.
+ACTIVITY_SCROLLS = 3
+
+
 class PostNotFound(PublishError):
     """The activity page works, and none of its latest posts carries the text."""
 
@@ -222,7 +226,7 @@ def latest_post_url(session: cdp.Session, snippet: str) -> str:
     session.navigate(page.ACTIVITY_URL)
     session.wait_for(f"document.querySelectorAll({json.dumps(page.POST_CARD)}).length > 0 "
                      f"|| document.querySelectorAll({links_js}).length > 0", timeout=45, interval=1.0)
-    activity = session.evaluate("""(() => {
+    scan = """(() => {
         const probe = %s;
         for (const card of document.querySelectorAll(%s)) {
             const text = (card.innerText || '').replace(/\\s+/g, ' ');
@@ -230,7 +234,15 @@ def latest_post_url(session: cdp.Session, snippet: str) -> str:
             if (match && probe && text.includes(probe)) return match[1];
         }
         return '';
-    })()""" % (json.dumps(probe[:30]), json.dumps(page.POST_CARD)))
+    })()""" % (json.dumps(probe[:30]), json.dumps(page.POST_CARD))
+    activity = session.evaluate(scan)
+    for _ in range(ACTIVITY_SCROLLS):
+        if activity:
+            break
+        # Cards below the first screen render only once they are scrolled into view.
+        session.evaluate("window.scrollBy(0, 1400)")
+        time.sleep(2.0)
+        activity = session.evaluate(scan)
     if activity:
         return page.POST_URL.format(activity=activity)
     if not session.evaluate(f"document.querySelectorAll({links_js}).length > 0"):

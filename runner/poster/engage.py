@@ -163,6 +163,11 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
             done.append({"kind": "skip", "author": step["author"]})
             continue
         outcome = "broken"
+
+        def pressed(step=step, clicked=None):
+            # Recorded at the press: even if the job dies right after it, the text is never sent again.
+            if not dry_run and step["kind"] in ("reply", "comment"):
+                engaged.record(step["target"], step["kind"], step["author"], step["text"])
         for attempt in range(1, STEP_ATTEMPTS + 1):
             clicked = []
             try:
@@ -171,11 +176,11 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
                         if step["kind"] == "reply":
                             linkedin_engage.read_comments(session, step["url"])
                             ok = linkedin_engage.reply(session, step["target"], step["text"], dry_run=dry_run,
-                                                       on_send=lambda: clicked.append(True))
+                                                       on_send=lambda: (pressed(), clicked.append(True)))
                         elif step["kind"] == "comment":
                             linkedin_engage.open_post(session, step["url"])
                             ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run,
-                                                              on_send=lambda: clicked.append(True))
+                                                              on_send=lambda: (pressed(), clicked.append(True)))
                         else:
                             linkedin_engage.open_post(session, step["url"])
                             ok = linkedin_engage.like_here(session, dry_run=dry_run)

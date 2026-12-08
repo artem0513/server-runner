@@ -312,6 +312,16 @@ class EngageJobTest(unittest.TestCase):
         self.assertEqual(len(calls), engage.STEP_ATTEMPTS)
         self.assertFalse(self.log.seen(comment(1)["urn"]))
 
+    def test_a_reply_is_recorded_at_the_press_so_a_job_killed_right_after_it_never_resends(self):
+        self.items = []
+
+        def reply(session, urn, text, *, dry_run=False, on_send=None):
+            on_send()
+            raise RuntimeError("the job was killed")
+        with patch.object(engage.linkedin_engage, "reply", side_effect=reply), self.assertRaises(RuntimeError):
+            self.run_job()
+        self.assertTrue(self.log.seen(comment(1)["urn"]))
+
     def test_a_browser_that_breaks_after_sending_is_not_retried(self):
         self.items = []
         self.break_after_send = engage.cdp.BrowserError("socket closed")

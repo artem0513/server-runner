@@ -43,7 +43,7 @@ class SelfHealingUnitTest(unittest.TestCase):
 
     def test_long_jobs_count_their_tries_over_a_long_window(self):
         # A window shorter than a few attempts never reaches the limit: a lasting failure would retry forever.
-        for job, window in (("post", "24h"), ("collect", "12h"), ("engage", "12h")):
+        for job, window in (("post", "20h"), ("collect", "12h"), ("engage", "12h")):
             with self.subTest(job=job):
                 self.assertIn(f"StartLimitIntervalSec={window}", lines(job))
 

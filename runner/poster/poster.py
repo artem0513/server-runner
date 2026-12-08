@@ -15,6 +15,7 @@ import random
 import re
 import sys
 import time
+from datetime import datetime
 import urllib.parse
 from pathlib import Path
 
@@ -290,11 +291,25 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
     return None
 
 
+# A post that did go out can take a while to show on the activity page; only a look-up this long
+# after the press may conclude that it did not go out.
+SETTLE_AFTER_SECONDS = 20 * 60
+
+
+def _age_seconds(stamp: str) -> float:
+    try:
+        return time.time() - datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
 def settle_unconfirmed(store: Store) -> None:
     """Look up posts whose Post press was not confirmed: published ones are marked so, the rest failed.
 
-    A run that failed after pressing Post is retried by systemd; this keeps the retry from
-    publishing a second post when the first one did go out. Errors propagate: the retry comes later.
+    A run that failed around the Post press is retried by systemd; this keeps the retry from
+    publishing a second post when the first one did go out. A post is taken as not published only
+    when a look-up SETTLE_AFTER_SECONDS after the press does not find it; a younger one stops the run
+    so systemd looks again later. Other errors propagate the same way.
     """
     pending = store.unconfirmed()
     if not pending:
@@ -302,10 +317,16 @@ def settle_unconfirmed(store: Store) -> None:
     tidy_tabs.main([])
     session = cdp.attach()
     try:
+        known = store.known_urls()
         for post in pending:
             try:
                 url = linkedin_ui.latest_post_url(session, post["text"])
+                if url in known:
+                    raise linkedin_ui.PostNotFound(f"the matching card is an older post: {url}")
             except linkedin_ui.PostNotFound:
+                if _age_seconds(post["created_at"]) < SETTLE_AFTER_SECONDS:
+                    raise linkedin_ui.PublishError(
+                        f"post {post['id']} is not on the activity page yet; looking again on the next try")
                 store.mark_failed(post["id"])
                 log(f"post {post['id']} was not published after all; a new one may go out")
                 continue
@@ -411,7 +432,14 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
     try:
         # The draft row is written only once the browser is ours: a busy lock or a browser that cannot
         # be attached leaves no row behind, so the topic is not counted as used.
+        if not args.dry_run and store.published_on(time.strftime("%Y-%m-%d")):
+            # Checked again under the lock: a run started by hand may have published meanwhile.
+            log("a post already went out today; nothing more to publish")
+            return
         post_id = store.save_draft(post)
+        if not args.dry_run:
+            # Marked before the press: if the job dies around it, the next try looks the post up first.
+            store.mark_unconfirmed(post_id)
         text = post["text"]
         try:
             if args.dry_run:
