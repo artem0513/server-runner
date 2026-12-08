@@ -28,20 +28,24 @@ LETTER_LIMIT = 2000
 VALUE_LIMIT = 3000
 ACTIONS = ("fill", "select", "check", "uncheck", "choose", "upload_cv", "click")
 CONTACT_LABEL = re.compile(r"e-?mail|phone|mobile|телефон|електронн\w* пошт|электронн\w* почт", re.IGNORECASE)
-ACCOUNT_LABEL = re.compile(r"password|пароль|create (an )?account|sign ?up|register|реєстрац|регистрац", re.IGNORECASE)
+ACCOUNT_LABEL = re.compile(r"password|пароль|create (an )?account|sign ?up", re.IGNORECASE)
 # Buttons and links that sign in, register or hand the owner's identity to another site.
-ACCOUNT_CLICK = re.compile(r"sign ?(up|in)|log ?in|register|create (an )?account|continue with|"
-                           r"(apply|sign in) with (linkedin|indeed|google|facebook|apple|github)|"
-                           r"увійти|ввійти|войти|зареєстр|зарегистр", re.IGNORECASE)
-# The words of a button that sends an application; on a page with a form such a click is final.
+ACCOUNT_CLICK = re.compile(r"sign ?(up|in)|log ?in|\bregister\b|create (an )?account|"
+                           r"(continue|apply|sign in) with (linkedin|indeed|google|facebook|apple|github|microsoft)|"
+                           r"увійти|ввійти|войти|зареєструватися|зарегистрироваться", re.IGNORECASE)
+# The words of a button that sends an application. A real submit button of a form with these words is
+# final whatever the model says; a link never is, and "continue" or "next" only moves to the next page.
 SEND_CLICK = re.compile(r"\b(submit|send)\b|^apply\b|\bapply now\b|відправ|надісл|подати|отправ|откликн|відгукн",
                         re.IGNORECASE)
+NEXT_PAGE = re.compile(r"continue|next|далі|далее|продовж", re.IGNORECASE)
+# One send the site turned back with errors may be fixed and sent again in a run, not more.
+RESENDS = 1
 # Hosts the bot never applies on: chats, LinkedIn and Djinni (the owner's choice) and sign-in pages.
 BLOCKED_HOST = re.compile(r"(^|\.)(t\.me|telegram\.(me|org|dog)|wa\.me|whatsapp\.com|linkedin\.com|lnkd\.in|"
                           r"djinni\.co|accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|"
                           r"appleid\.apple\.com|facebook\.com)$", re.IGNORECASE)
 # Owner phones are matched on their last digits: a form may want them without the country code.
-PHONE_SUFFIX_DIGITS = 9
+PHONE_SUFFIX_DIGITS = forms.PHONE_DIGITS_COMPARED
 # The longest country calling code has three digits.
 COUNTRY_CODE_DIGITS = 3
 FORM_KINDS = ("text", "email", "tel", "textarea", "file", "div", "select", "radio_group", "checkbox", "number", "url")
@@ -164,7 +168,10 @@ def check_action(action: dict, page: dict, emails: set[str], phones: set[str]) -
         href_host = re.sub(r"^https?://([^/:?#]+).*$", r"\1", target.get("href", "") or "")
         if target.get("href") and blocked_host(href_host):
             raise FillStopped(f"the link leads to {href_host}, where the bot does not apply")
-        final = action.get("final") is True or (bool(SEND_CLICK.search(target.get("text", ""))) and is_form(page))
+        button_text = target.get("text", "")
+        forced = (target.get("submit") is True and not target.get("href") and bool(SEND_CLICK.search(button_text))
+                  and not NEXT_PAGE.search(button_text) and is_form(page))
+        final = action.get("final") is True or forced
         return {"id": element_id, "do": kind, "value": "", "final": final}
     if kind in ("choose", "check") and (element_id in fields and fields[element_id].get("kind") == "radio_group"
                                         or element_id in options):
@@ -245,11 +252,12 @@ def _stop(answer: dict):
     return HumanCheck(reason) if "human check" in reason.lower() else FillStopped(reason)
 
 
-def _same_form(before: dict, after: dict) -> bool:
-    """The page after a send still shows the form that was sent: the site did not take it."""
+def _rejected(before: dict, after: dict) -> bool:
+    """The page after a send shows the form that was sent with new errors: the site did not take it."""
     labels = {field.get("label") for field in before.get("fields", []) if field.get("label")}
     still = {field.get("label") for field in after.get("fields", []) if field.get("label")}
-    return bool(labels) and len(labels & still) * 2 >= len(labels)
+    new_errors = set(after.get("errors") or []) - set(before.get("errors") or [])
+    return bool(new_errors) and bool(labels) and len(labels & still) * 2 >= len(labels)
 
 
 def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, dry_run: bool,
@@ -262,6 +270,7 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
     """
     emails, phones = contact_values(facts["contacts"])
     history: list[str] = []
+    resends = 0
     for step in range(1, MAX_STEPS + 1):
         page = forms.snapshot(session)
         if page["challenge"]:
@@ -329,8 +338,9 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
         verdict = ask(api_key, facts, vacancy, history, after)
         if verdict.get("status") == "submitted":
             return "submitted"
-        if after.get("errors") and _same_form(page, after):
-            # The site showed the same form with its errors: it did not take it, so it may be fixed.
+        if resends < RESENDS and _rejected(page, after):
+            # The site showed the same form with new errors: it did not take it, so it may be fixed once.
+            resends += 1
             undo_submit()
             history.append(f"step {step}: the site rejected the form: {'; '.join(after['errors'])[:300]}")
             log(f"  the site rejected the form: {after['errors'][:3]}")

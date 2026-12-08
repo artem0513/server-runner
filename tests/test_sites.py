@@ -59,7 +59,8 @@ PAGE = {"url": "https://jobs.example.invalid/apply", "host": "jobs.example.inval
                    {"id": "e5", "kind": "password", "label": "Create a password", "required": True},
                    {"id": "g1", "kind": "radio_group", "label": "Do you need sponsorship?", "required": True,
                     "options": [{"id": "e7", "option": "Yes"}, {"id": "e8", "option": "No"}]}],
-        "buttons": [{"id": "e9", "text": "Submit application"}, {"id": "e10", "text": "Next"},
+        "buttons": [{"id": "e9", "text": "Submit application", "submit": True},
+                    {"id": "e10", "text": "Next", "submit": True}, {"id": "e14", "text": "Submit and continue", "submit": True},
                     {"id": "e11", "text": "Sign in with Google"},
                     {"id": "e12", "text": "Apply on LinkedIn", "href": "https://www.linkedin.com/jobs/view/1"},
                     {"id": "e13", "text": "Apply", "href": "https://jobs.example.invalid/apply/form"}]}
@@ -115,12 +116,21 @@ class CheckActionTest(unittest.TestCase):
             with self.subTest(action=action), self.assertRaisesRegex(filler.FillStopped, message):
                 self.check(action)
 
-    def test_a_send_button_on_a_form_is_final_whatever_the_model_says(self):
+    def test_a_real_submit_button_with_send_words_on_a_form_is_final_whatever_the_model_says(self):
         self.assertTrue(self.check({"id": "e9", "do": "click", "final": False})["final"])
-        self.assertTrue(self.check({"id": "e13", "do": "click"})["final"])
+        # A link never is, nor a button that only moves on, nor any button on a page that asks nothing.
+        self.assertFalse(self.check({"id": "e13", "do": "click"})["final"])
         self.assertFalse(self.check({"id": "e10", "do": "click"})["final"])
-        # On a job description the Apply link only opens the form.
-        self.assertFalse(self.check({"id": "e13", "do": "click"}, DESCRIPTION)["final"])
+        self.assertFalse(self.check({"id": "e14", "do": "click"})["final"])
+        self.assertFalse(self.check({"id": "e9", "do": "click"}, DESCRIPTION)["final"])
+        # The model's own mark still counts.
+        self.assertTrue(self.check({"id": "e13", "do": "click", "final": True})["final"])
+
+    def test_ordinary_buttons_and_fields_are_not_taken_for_an_account(self):
+        page = {**PAGE, "fields": PAGE["fields"] + [{"id": "e30", "kind": "text", "label": "Адреса реєстрації"}],
+                "buttons": PAGE["buttons"] + [{"id": "e31", "text": "Continue with application"}]}
+        self.assertEqual(self.check({"id": "e30", "do": "fill", "value": "Kyiv"}, page)["do"], "fill")
+        self.assertEqual(self.check({"id": "e31", "do": "click"}, page)["do"], "click")
 
     def test_excluded_hosts(self):
         for host in ("www.linkedin.com", "linkedin.com.", "lnkd.in", "t.me", "telegram.dog", "djinni.co",
@@ -262,6 +272,19 @@ class RunTest(unittest.TestCase):
         self.assertEqual(events, ["logged", "undone", "logged"])
         self.assertEqual(done.count(("click", "e9")), 1)
 
+    def test_errors_that_were_there_before_the_send_do_not_undo_it(self):
+        old = {**PAGE, "errors": ["Cookie settings error"]}
+        result, _, events = self.run_filler([old, old], [self.FILL, {"status": "act", "actions": []}])
+        self.assertEqual((result, events), ("unconfirmed", ["logged"]))
+
+    def test_a_rejected_form_is_sent_again_at_most_once(self):
+        rejected = {**PAGE, "errors": ["Phone is required"]}
+        again = {**PAGE, "errors": ["Phone is required", "Salary is required"]}
+        act = {"status": "act", "actions": []}
+        result, _, events = self.run_filler([PAGE, rejected, rejected, again], [self.FILL, act, self.FILL, act])
+        self.assertEqual(result, "unconfirmed")
+        self.assertEqual(events, ["logged", "undone", "logged"])
+
     def test_a_form_the_site_shows_again_with_its_errors_is_undone_and_fixed(self):
         rejected = {**PAGE, "errors": ["Phone is required"]}
         result, done, events = self.run_filler([PAGE, rejected, rejected, PAGE],
@@ -342,6 +365,7 @@ class FormScriptTest(unittest.TestCase):
             forms.select(page, "e2", "English")
             forms.click(page, "e3")
             forms.upload(page, "e5", "/cv.pdf")
+            forms.set_checked(page, "e6", True)
         scripts = page.scripts + [forms.SNAPSHOT_JS % {
             "attr": json.dumps(forms.ID_ATTRIBUTE), "max_fields": 60, "max_buttons": 25, "text_limit": 2500,
             "frames": json.dumps(forms.CHALLENGE_FRAME), "checkbox": json.dumps(forms.CHECKBOX_FRAME)}]

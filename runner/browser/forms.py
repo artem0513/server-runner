@@ -30,6 +30,9 @@ CHALLENGE_TEXT = re.compile(r"verify you are human|checking your browser|additio
 # invisible variant (the badge in the corner) does not ask anything and does not count.
 CHECKBOX_FRAME = "iframe[src*='recaptcha'][src*='anchor']:not([src*='size=invisible'])"
 ELEMENT_ID = re.compile(r"e\d{1,5}")
+# A typed phone number counts as kept when these last digits match: masks add spaces, brackets and
+# the country code.
+PHONE_DIGITS_COMPARED = 9
 GROUP_ID = re.compile(r"g\d{1,4}")
 
 
@@ -85,7 +88,14 @@ SNAPSHOT_JS = r"""(() => {
   const questionOf = (el) => {
     const group = el.closest('fieldset, [role=group], [role=radiogroup]');
     const legend = group && group.querySelector('legend, [id*=label], h2, h3, h4');
-    return clean(legend ? legend.innerText : (group ? group.innerText : ''), 300);
+    if (legend || group) return clean(legend ? legend.innerText : group.innerText, 300);
+    // No container names the question: the smallest block holding every radio of the group does.
+    const all = document.querySelectorAll('input[type=radio][name="' + CSS.escape(el.name) + '"]').length;
+    let node = el.parentElement;
+    while (node && node.querySelectorAll('input[type=radio][name="' + CSS.escape(el.name) + '"]').length < all) {
+      node = node.parentElement;
+    }
+    return clean(node ? node.innerText : '', 300);
   };
   const fields = [];
   const radioGroups = {};
@@ -126,7 +136,10 @@ SNAPSHOT_JS = r"""(() => {
     const text = clean(el.innerText || el.value || el.getAttribute('aria-label') || '', 80);
     if (!text) continue;
     const href = el.tagName === 'A' ? (el.href || '') : '';
-    buttons.push({id: idOf(el), text, href: href.slice(0, 200),
+    // A real submit button of a form: a <button> without another type, or an input of type submit.
+    const submit = !!el.form && ((el.tagName === 'BUTTON' && (el.getAttribute('type') || 'submit') === 'submit')
+                                 || (el.tagName === 'INPUT' && el.type === 'submit'));
+    buttons.push({id: idOf(el), text, href: href.slice(0, 200), submit,
                   disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'});
   }
   document.body.setAttribute(ATTR + '-next', String(counter));
@@ -140,6 +153,20 @@ SNAPSHOT_JS = r"""(() => {
 
 
 def snapshot(session) -> dict:
+    """The page as a list of fields and buttons; a page caught mid-navigation is read again."""
+    for attempt in range(3):
+        try:
+            return _snapshot(session)
+        except FormError:
+            raise
+        except BrowserError as error:
+            if attempt == 2:
+                raise FormError(f"the page could not be read: {error}") from error
+            _wait_loaded(session)
+    raise AssertionError("unreachable")
+
+
+def _snapshot(session) -> dict:
     page = session.evaluate(SNAPSHOT_JS % {
         "attr": json.dumps(ID_ATTRIBUTE), "max_fields": MAX_FIELDS, "max_buttons": MAX_BUTTONS,
         "text_limit": TEXT_LIMIT, "frames": json.dumps(CHALLENGE_FRAME), "checkbox": json.dumps(CHECKBOX_FRAME)}) or {}
@@ -168,8 +195,9 @@ def _evaluate(session, expression: str):
 
 
 def _wait_loaded(session) -> None:
-    session.wait_for("document.readyState === 'complete'", timeout=LOAD_WAIT_SECONDS)
+    # The old page still says "complete" until the new one commits: wait a moment first, then for the load.
     time.sleep(SETTLE_SECONDS)
+    session.wait_for("document.readyState === 'complete'", timeout=LOAD_WAIT_SECONDS)
 
 
 def fill(session, element_id: str, value: str, digits_only: bool = False) -> None:
@@ -195,7 +223,8 @@ def fill(session, element_id: str, value: str, digits_only: bool = False) -> Non
     typed = str(_evaluate(session, f"(() => {{ const el = {target}; if (!el) return ''; "
                                    "return el.value !== undefined ? el.value : el.innerText; })()") or "")
     if digits_only:
-        took = re.sub(r"\D", "", typed).endswith(re.sub(r"\D", "", value)[-7:])
+        wanted = re.sub(r"\D", "", value)[-PHONE_DIGITS_COMPARED:]
+        took = bool(wanted) and re.sub(r"\D", "", typed).endswith(wanted)
     else:
         took = typed.strip() == value.strip()
     if not took:
