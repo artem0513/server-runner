@@ -23,7 +23,6 @@ USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) server-runner job search"
 TIMEOUT = 30
 # New vacancies the model judges per run.
 MAX_JUDGE = 4
-ANSWERS_FILE = jobs.CONFIG_DIR / "apply" / "answers.md"
 # The owner's contact details, read from LinkedIn's Contact info ({"text": [...lines], "mail": [...]}).
 CONTACTS_FILE = jobs.DATA_DIR / "contacts.json"
 
@@ -35,10 +34,7 @@ def load_facts() -> dict | None:
         profile = jobs.PROFILE_FILE.read_text(encoding="utf-8")
     except OSError:
         profile = ""
-    try:
-        answers = ANSWERS_FILE.read_text(encoding="utf-8")
-    except OSError:
-        answers = ""
+    answers = jobs.read_answers()
     try:
         saved = json.loads(CONTACTS_FILE.read_text(encoding="utf-8"))
         contacts = "\n".join([str(line) for line in saved.get("text", [])] + list(saved.get("mail", [])))

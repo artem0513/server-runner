@@ -13,7 +13,7 @@ from importlib import import_module
 COMMANDS = {
     "scout": ("runner.scout.cli", "Find recruiters and send LinkedIn invitations"),
     "post": ("runner.poster.poster", "Write, publish and measure LinkedIn posts"),
-    "apply": ("runner.apply.jobs", "Apply to remote vacancies on DOU"),
+    "apply": ("runner.apply.jobs", "Apply to vacancies on DOU and on employers' sites"),
     "tidy-tabs": ("runner.browser.tidy_tabs", "Keep one LinkedIn tab in the shared browser"),
 }
 USAGE_EXIT = 2

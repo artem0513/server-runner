@@ -236,8 +236,7 @@ class JudgeTest(unittest.TestCase):
                        '{"fit": "high", "remote": true, "letter": "%s"}' % GOOD_LETTER):
             self.assertFalse(match.is_fit(self.verdict(answer)), answer)
 
-    def test_an_office_or_hybrid_role_can_fit_when_the_answers_accept_it(self):
-        # The model reads the owner's answers for location and format; the code no longer demands remote.
+    def test_the_code_no_longer_demands_a_remote_role(self):
         result = self.verdict('{"fit": 8, "remote": false, "reason": "office in Lviv", "letter": "%s"}' % GOOD_LETTER)
         self.assertTrue(match.is_fit(result))
 
@@ -294,6 +293,7 @@ class RunTest(unittest.TestCase):
             patch.object(jobs, "RESUME_FILE", root / "resume.pdf"),
             patch.object(jobs, "PROFILE_FILE", root / "profile.md"),
             patch.object(jobs, "SEARCHES_FILE", root / "none.txt"),
+            patch.object(jobs, "ANSWERS_FILE", root / "answers.md"),
             patch.object(jobs, "DOU_SEARCHES", ("search",)),
             patch.dict(os.environ, {"SERVER_RUNNER_SCOUT_EXCLUSIONS": str(root / "exclusions.txt")}),
             patch.object(jobs, "pause", lambda: None),
@@ -330,6 +330,7 @@ class RunTest(unittest.TestCase):
 
     def judge(self, key, profile, resume, page, answers=""):
         self.events.append("judge")
+        self.answers_seen = answers
         return self.verdicts.get(page["url"], {"fit": 3, "remote": True, "reason": "stack", "letter": ""})
 
     def read(self, session, url):
@@ -381,6 +382,12 @@ class RunTest(unittest.TestCase):
         self.apply_once()
         self.assertNotIn(f"fill {url}", self.events)
         self.assertTrue(self.store.company_on_cooldown("Acme", 60))
+
+    def test_the_owners_answers_reach_the_judgment_of_dou_vacancies(self):
+        (jobs.ANSWERS_FILE).write_text("Lives in Bucharest; any location fits.", encoding="utf-8")
+        self.vacancy(1)
+        self.apply_once()
+        self.assertEqual(self.answers_seen, "Lives in Bucharest; any location fits.")
 
     def test_a_dry_run_sends_nothing_and_keeps_the_vacancy_ready(self):
         url = self.vacancy(1)

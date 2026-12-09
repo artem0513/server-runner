@@ -53,7 +53,7 @@ _READ_LIST = r"""(() => [...document.querySelectorAll('li.l-vacancy')].map(li =>
 _COUNT_ITEMS = "document.querySelectorAll('li.l-vacancy').length"
 _MORE_BUTTON = "document.querySelector('.more-btn a')"
 _MORE_VISIBLE = "!!document.querySelector('.more-btn a')?.offsetParent"
-# One press loads the rest of a list today (57 remote .NET jobs on 2026-12-08); the cap guards
+# One press loads the rest of a list today (70 .NET jobs on 2026-12-09); the cap guards
 # against a list that keeps offering more.
 MORE_PRESSES = 5
 MORE_WAIT_SECONDS = 15

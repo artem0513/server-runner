@@ -31,6 +31,8 @@ RESUME_FILE = DATA_DIR / "resume.pdf"
 DB_FILE = DATA_DIR / "applications.sqlite3"
 # DOU list pages to read, one address per line; the built-ins follow the owner's profile.
 SEARCHES_FILE = CONFIG_DIR / "apply" / "dou-searches.txt"
+# The owner's answers for application forms (where he may work, formats, salary, notice).
+ANSWERS_FILE = CONFIG_DIR / "apply" / "answers.md"
 # Every location and format: which ones fit is the owner's call in /etc/server-runner/apply/answers.md.
 DOU_SEARCHES = (
     "https://jobs.dou.ua/vacancies/?category=.NET",
@@ -180,10 +182,18 @@ def discover(store: Store, session) -> list[dict]:
     return open_forms
 
 
-def judge_all(store: Store, api_key: str, profile: str, resume: str, pages: list[dict]) -> None:
+def read_answers() -> str:
+    """The owner's answers for application forms: they decide location, format, salary and notice."""
+    try:
+        return ANSWERS_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def judge_all(store: Store, api_key: str, profile: str, resume: str, pages: list[dict], answers: str = "") -> None:
     for page in pages:
         try:
-            verdict = match.judge(api_key, profile, resume, page)
+            verdict = match.judge(api_key, profile, resume, page, answers)
         except (content.LLMError, OSError) as error:
             # requests' errors are OSErrors; the vacancy stays unknown and is read again next run.
             log(f"could not judge {page['url']}: {error}")
@@ -229,7 +239,7 @@ def run_dou(args) -> int:
         if candidate is None:
             with browser_lock(), Tab() as session:
                 pages = discover(store, session)
-            judge_all(store, api_key, profile, resume, pages)
+            judge_all(store, api_key, profile, resume, pages, read_answers())
             candidate = next_ready(store)
         if candidate is None:
             # Nothing with DOU's own form: a vacancy that applies on the company's site goes instead.
