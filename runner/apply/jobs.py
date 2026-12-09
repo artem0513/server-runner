@@ -132,6 +132,9 @@ class Tab:
             try:
                 if self.target is not None:
                     self.base.call("Target.closeTarget", {"targetId": self.target})
+            except (cdp.BrowserError, OSError) as error:
+                # The tab is already gone (closed by the browser or a tidy-up): the work in it is saved.
+                log(f"the job's tab could not be closed: {error}")
             finally:
                 self.base.close()
         return False

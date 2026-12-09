@@ -573,6 +573,30 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.events, [])
 
 
+class TabTest(unittest.TestCase):
+    def test_a_tab_that_is_already_gone_does_not_fail_the_job(self):
+        class Base:
+            def call(self, method, params=None):
+                if method == "Target.createTarget":
+                    return {"targetId": "t1"}
+                raise jobs.cdp.BrowserError("Target.closeTarget: No target with given id found")
+
+            def close(self):
+                self.closed = True
+
+        class Page:
+            def call(self, method, params=None):
+                return {}
+
+            def close(self):
+                pass
+        base = Base()
+        with patch.object(jobs.cdp, "attach", return_value=base),                 patch.object(jobs.cdp, "page_targets", return_value=[{"id": "t1", "webSocketDebuggerUrl": "ws://x/1"}]),                 patch.object(jobs.cdp, "Session", return_value=Page()),                 patch.object(sys, "stderr", io.StringIO()):
+            with jobs.Tab():
+                pass
+        self.assertTrue(base.closed)
+
+
 class DayTest(unittest.TestCase):
     def test_the_day_starts_at_kyiv_midnight(self):
         try:
