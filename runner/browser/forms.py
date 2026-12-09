@@ -209,7 +209,7 @@ def fill(session, element_id: str, value: str, digits_only: bool = False) -> Non
     # A click focuses the field like a person would; when something covers it (a toast, an opened
     # list), focusing it directly is enough to type.
     if not session.click(target):
-        _evaluate(session, f"(() => {{ const el = {target}; if (el) el.scrollIntoView({{block: 'center'}}); }})()")
+        _evaluate(session, f"(() => {{ const el = {target}; if (el) el.scrollIntoView({{block: 'center', behavior: 'instant'}}); }})()")
     focused = _evaluate(session, f"(() => {{ const el = {target}; if (!el) return false; el.focus(); "
                                  "if (el.select) el.select(); else document.execCommand('selectAll'); "
                                  "return document.activeElement === el; })()")

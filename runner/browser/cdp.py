@@ -285,7 +285,8 @@ class Session:
             (() => {
               const target = (%s);
               if (!target) return null;
-              target.scrollIntoView({block: 'center', inline: 'center'});
+              // Instant: a page with smooth scrolling would still be moving when the point is measured.
+              target.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
               const rect = target.getBoundingClientRect();
               if (!rect.width || !rect.height) return null;
               const x = rect.x + rect.width / 2;

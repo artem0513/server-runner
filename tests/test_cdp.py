@@ -239,6 +239,11 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(hidden.click("document.body"))
         self.assertEqual(len(hidden.ws.sent), 1)
 
+    def test_click_scrolls_instantly_so_a_smooth_scrolling_page_is_measured_where_it_ends(self):
+        session = session_with([answer({"result": {"value": None}})])
+        session.click("document.body")
+        self.assertIn("behavior: 'instant'", session.ws.sent[0]["params"]["expression"])
+
 
 DOCUMENT = {"root": {"nodeId": 1, "nodeName": "#document", "children": [
     {"nodeId": 2, "nodeName": "DIV", "children": [

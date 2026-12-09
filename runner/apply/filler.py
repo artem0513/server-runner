@@ -82,7 +82,8 @@ Rules:
 - For a group of radio buttons use "choose" with the group's id and the option's text as the value.
 - When a required question has no answer in the facts, stop with reason "unknown question: <the question>".
 - Never type a password, never create an account and never sign in: stop with reason "account required".
-- If the page shows a captcha or a human check, stop with reason "human check".
+- If the page shows a captcha puzzle, an "I'm not a robot" box or a human-check page, stop with reason
+  "human check". A note that the site is protected by reCAPTCHA is not a check: go on.
 - Attach the CV with action "upload_cv" on the file field meant for a resume or CV.
 - Use only ids from the page. Give the actions for this page and end with exactly one click that
   moves on (Apply, Next, Continue, Review) or sends the application.
