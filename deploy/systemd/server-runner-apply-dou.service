@@ -2,8 +2,8 @@
 Description=Apply to at most one DOU vacancy that fits the owner's profile
 After=network-online.target scout-browser.service
 Wants=network-online.target scout-browser.service
-# The hourly timer is the next try anyway: two quick retries, then the next hour.
-StartLimitIntervalSec=50min
+# The half-hourly timer is the next try anyway: two quick retries, then the next half hour.
+StartLimitIntervalSec=28min
 StartLimitBurst=3
 ConditionPathExists=/etc/server-runner/deepseek-api-key
 ConditionPathExists=/var/lib/server-runner/apply/resume.pdf
@@ -30,4 +30,4 @@ TimeoutStartSec=5400
 UMask=0077
 # A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
 Restart=on-failure
-RestartSec=10min
+RestartSec=8min

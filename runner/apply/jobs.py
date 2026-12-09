@@ -40,8 +40,8 @@ DOU_SEARCHES = (
     "https://jobs.dou.ua/vacancies/?search=RAG",
     "https://jobs.dou.ua/vacancies/?search=Azure+.NET",
 )
-# Applications per site and Kyiv calendar day; the timer runs hourly, so they spread over the day.
-DAILY_LIMIT = 5
+# Applications per site and Kyiv calendar day; the timer runs every half hour, so they spread over the day.
+DAILY_LIMIT = 12
 # A company that got an application is not written to again for this many days.
 COOLDOWN_DAYS = 60
 # New vacancies opened per run, so a run reads a handful of pages like a person would.

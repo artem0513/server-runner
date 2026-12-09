@@ -541,7 +541,8 @@ class UnitTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
         timer = (root / "server-runner-apply-dou.timer").read_text(encoding="utf-8")
         service = (root / "server-runner-apply-dou.service").read_text(encoding="utf-8")
-        self.assertIn("OnCalendar=Mon..Fri *-*-* 09..17:00:00 Europe/Kyiv", timer)
+        self.assertIn("OnCalendar=Mon..Fri *-*-* 09..17:00,30:00 Europe/Kyiv", timer)
+        self.assertEqual(jobs.DAILY_LIMIT, 12)
         self.assertIn("ConditionPathExists=/var/lib/server-runner/apply/resume.pdf", service)
         self.assertIn("server_runner.py apply dou", service)
         self.assertIn("ExecStartPre=+/usr/bin/systemctl start scout-browser.service", service)

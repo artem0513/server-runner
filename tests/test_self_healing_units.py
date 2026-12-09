@@ -37,8 +37,8 @@ class SelfHealingUnitTest(unittest.TestCase):
 
     def test_the_hourly_job_finishes_its_retries_before_the_next_hour(self):
         text = lines("apply-dou")
-        self.assertIn("RestartSec=10min", text)
-        self.assertIn("StartLimitIntervalSec=50min", text)
+        self.assertIn("RestartSec=8min", text)
+        self.assertIn("StartLimitIntervalSec=28min", text)
         self.assertIn("StartLimitBurst=3", text)
 
     def test_long_jobs_count_their_tries_over_a_long_window(self):
