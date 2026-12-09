@@ -337,6 +337,9 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
         if after["challenge"]:
             raise HumanCheck("human check after sending")
         verdict = ask(api_key, facts, vacancy, history, after)
+        log(f"after sending on {after.get('host', '')}: {verdict.get('status')} "
+            f"{str(verdict.get('reason') or '')[:160]} | page: {after.get('title', '')[:60]} | "
+            f"errors: {after.get('errors', [])[:3]} | text: {after.get('text', '')[:200]}")
         if verdict.get("status") == "submitted":
             return "submitted"
         if resends < RESENDS and _rejected(page, after):
