@@ -376,6 +376,8 @@ class DryRunFailureTest(unittest.TestCase):
                     (poster.content, "generate", lambda *a, **k: dict(generated)),
                     (poster.images, "find_image", lambda *a, **k: dict(picked)),
                     (poster.cdp, "attach", lambda: session),
+                    # Never the server's real browser lock: a running job would hold this test (and a deploy).
+                    (poster, "browser_lock", lambda timeout=None: contextlib.nullcontext()),
                 ):
                     stack.enter_context(patch.object(target, name, value))
                 stack.enter_context(patch.object(poster.linkedin_ui, "prepare", side_effect=error))

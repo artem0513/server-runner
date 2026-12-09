@@ -1,7 +1,8 @@
 """Apply to vacancies, one application per run.
 
-  server_runner.py apply dou [--dry-run]      DOU through the owner's logged-in account; when no vacancy
-                                              with DOU's own form waits, one that applies on the company's site
+  server_runner.py apply dou [--dry-run]      watch DOU through the owner's logged-in account: judge new
+                                              vacancies every run, send the one judged first, on DOU's own
+                                              form or on the company's site
   server_runner.py apply status               show the latest vacancies and what happened to them
 """
 
@@ -251,9 +252,15 @@ def run_dou(args) -> int:
             log("no vacancy fits this run")
             return 0
         # The vacancy judged first goes first, whether it applies on DOU or on the company's site.
-        candidate = min(waiting, key=lambda row: row["updated_ts"])
+        waiting.sort(key=lambda row: row["updated_ts"])
+        candidate = waiting[0]
         if candidate["status"] != READY:
-            return sites.send_external(store, api_key, facts, candidate, args)
+            if sites.send_external(store, api_key, facts, candidate, args) != sites.MODEL_UNAVAILABLE:
+                return 0
+            # The model is down: a vacancy with DOU's own form needs no model to be sent, so it goes instead.
+            candidate = next((row for row in waiting if row["status"] == READY), None)
+            if candidate is None:
+                return 0
         url = candidate["url"]
         with browser_lock(), Tab() as session:
             # Another run may have taken this vacancy or filled the day while this one waited for the lock.

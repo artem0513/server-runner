@@ -421,6 +421,32 @@ class RunTest(unittest.TestCase):
         self.assertEqual(send_external.call_args.args[3]["company"], "B")
         self.assertEqual(self.status_of(url), READY)
 
+    def test_an_older_dou_vacancy_goes_before_a_company_site_one(self):
+        dou_url = "https://jobs.dou.ua/companies/a/vacancies/1/"
+        self.store.record(dou_url, "dou", "A", "Dev 1", READY, "fit 8", GOOD_LETTER, ts=1)
+        self.store.record("https://jobs.dou.ua/companies/b/vacancies/9/", "dou", "B", "Dev 9",
+                          sites.READY_EXTERNAL, "https://b.example/apply", GOOD_LETTER, ts=2)
+        with patch.object(sites, "send_external") as send_external:
+            self.apply_once()
+        send_external.assert_not_called()
+        self.assertIn(f"fill {dou_url}", self.events)
+        self.assertEqual(self.status_of(dou_url), "sent")
+
+    def test_a_model_outage_on_a_company_site_lets_a_dou_vacancy_go_in_the_same_run(self):
+        url = self.vacancy(1, "A")
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.store.record("https://jobs.dou.ua/companies/b/vacancies/9/", "dou", "B", "Dev 9",
+                          sites.READY_EXTERNAL, "https://b.example/apply", GOOD_LETTER, ts=1)
+        with patch.object(sites, "send_external", return_value=sites.MODEL_UNAVAILABLE):
+            self.apply_once()
+        self.assertEqual(self.status_of(url), "sent")
+
+    def test_waiting_company_site_vacancies_are_judged_even_at_the_daily_limit(self):
+        self.store.record("u", "dou", "X", "Dev", "sent")
+        with patch.object(sites, "judge_waiting_external") as judge_external:
+            self.apply_once(limit=1)
+        judge_external.assert_called_once()
+
     def test_at_the_daily_limit_new_vacancies_are_still_judged_but_nothing_is_sent(self):
         self.store.record("u", "dou", "X", "Dev", "sent")
         url = self.vacancy(1)
@@ -441,7 +467,7 @@ class RunTest(unittest.TestCase):
         unfit = self.vacancy(6, "E")
         self.apply_once()
         self.assertEqual(self.status_of(already), "already")
-        # With nothing on DOU's own form the same run judges the vacancy that applies on the company's site.
+        # Every run also judges the vacancies that apply on the company's site.
         self.assertEqual(self.status_of(external), "unfit")
         self.assertEqual(self.status_of(none), "no_form")
         self.assertEqual(self.status_of(excluded), "excluded")

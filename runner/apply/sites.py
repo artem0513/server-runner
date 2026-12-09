@@ -23,6 +23,8 @@ USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) server-runner job search"
 TIMEOUT = 30
 # New vacancies the model judges per run.
 MAX_JUDGE = 4
+# What apply_with_form returns when DeepSeek did not answer: the vacancy waits for the next run.
+MODEL_UNAVAILABLE = "model unavailable"
 # The owner's contact details, read from LinkedIn's Contact info ({"text": [...lines], "mail": [...]}).
 CONTACTS_FILE = jobs.DATA_DIR / "contacts.json"
 
@@ -119,7 +121,7 @@ def apply_with_form(store: Store, session, api_key: str, facts: dict, row: dict,
     except content.APIError as error:
         # DeepSeek is down or unreachable: that says nothing about the form, so the vacancy waits.
         jobs.log(f"the model did not answer while filling {url}: {error}")
-        return "model unavailable"
+        return MODEL_UNAVAILABLE
     except content.LLMError as error:
         give_up(f"the model gave no usable step: {error}")
         return f"stopped: {error}"
@@ -195,22 +197,22 @@ def judge_waiting_external(store: Store, api_key: str, facts: dict) -> None:
         judge_and_record(store, api_key, facts, page, link)
 
 
-def send_external(store: Store, api_key: str, facts: dict, candidate: dict, args) -> int:
-    """Apply on the company's site for one judged vacancy, under the browser lock."""
+def send_external(store: Store, api_key: str, facts: dict, candidate: dict, args) -> str:
+    """Apply on the company's site for one judged vacancy, under the browser lock; what came of it."""
     url = candidate["url"]
     with browser_lock(), jobs.Tab() as session:
         if store.status(url) != READY_EXTERNAL:
             jobs.log("the vacancy was taken by another run; nothing sent")
-            return 0
+            return "taken"
         reason = jobs.skip_reason(store, candidate["company"], candidate["title"])
         if reason:
             store.move(url, READY_EXTERNAL, reason)
             jobs.log(f"the company is now {reason}; nothing sent")
-            return 0
+            return reason
         if store.sent_since(dou.SITE, jobs.day_start()) >= args.daily_limit:
             jobs.log("daily limit reached while waiting for the browser; nothing sent")
-            return 0
+            return "daily limit"
         result = apply_with_form(store, session, api_key, facts, candidate, candidate["reason"],
                                  ready_status=READY_EXTERNAL, dry_run=args.dry_run)
     jobs.log(f"{result}: {candidate['company']} | {candidate['title']}")
-    return 0
+    return result
