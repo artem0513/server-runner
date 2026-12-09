@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply to at most one remote DOU vacancy that fits the owner's profile
+Description=Apply to at most one DOU vacancy that fits the owner's profile
 After=network-online.target scout-browser.service
 Wants=network-online.target scout-browser.service
 # The hourly timer is the next try anyway: two quick retries, then the next hour.

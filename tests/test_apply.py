@@ -231,12 +231,19 @@ class JudgeTest(unittest.TestCase):
         self.assertFalse(match.is_fit(result))
         self.assertEqual(complete.call_count, 2)
 
-    def test_low_fit_not_remote_or_broken_fit_is_not_a_fit(self):
+    def test_low_or_broken_fit_is_not_a_fit(self):
         for answer in ('{"fit": 6, "remote": true, "letter": "%s"}' % GOOD_LETTER,
-                       '{"fit": 9, "remote": false, "letter": "%s"}' % GOOD_LETTER,
-                       '{"fit": "high", "remote": true, "letter": "%s"}' % GOOD_LETTER,
-                       '{"fit": 9, "remote": "yes", "letter": "%s"}' % GOOD_LETTER):
+                       '{"fit": "high", "remote": true, "letter": "%s"}' % GOOD_LETTER):
             self.assertFalse(match.is_fit(self.verdict(answer)), answer)
+
+    def test_an_office_or_hybrid_role_can_fit_when_the_answers_accept_it(self):
+        # The model reads the owner's answers for location and format; the code no longer demands remote.
+        result = self.verdict('{"fit": 8, "remote": false, "reason": "office in Lviv", "letter": "%s"}' % GOOD_LETTER)
+        self.assertTrue(match.is_fit(result))
+
+    def test_the_answers_decide_location_and_format_in_the_prompt(self):
+        self.assertIn("the answers win", match.JUDGE_PROMPT)
+        self.assertNotIn("not fully remote", match.JUDGE_PROMPT)
 
     def test_the_vacancy_is_fenced_as_data(self):
         captured = {}

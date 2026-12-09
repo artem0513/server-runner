@@ -1,4 +1,4 @@
-"""Apply to remote vacancies, one application per run.
+"""Apply to vacancies, one application per run.
 
   server_runner.py apply dou [--dry-run]      DOU through the owner's logged-in account; when no vacancy
                                               with DOU's own form waits, one that applies on the company's site
@@ -31,11 +31,12 @@ RESUME_FILE = DATA_DIR / "resume.pdf"
 DB_FILE = DATA_DIR / "applications.sqlite3"
 # DOU list pages to read, one address per line; the built-ins follow the owner's profile.
 SEARCHES_FILE = CONFIG_DIR / "apply" / "dou-searches.txt"
+# Every location and format: which ones fit is the owner's call in /etc/server-runner/apply/answers.md.
 DOU_SEARCHES = (
-    "https://jobs.dou.ua/vacancies/?remote&category=.NET",
-    "https://jobs.dou.ua/vacancies/?remote&search=LLM",
-    "https://jobs.dou.ua/vacancies/?remote&search=RAG",
-    "https://jobs.dou.ua/vacancies/?remote&search=Azure+.NET",
+    "https://jobs.dou.ua/vacancies/?category=.NET",
+    "https://jobs.dou.ua/vacancies/?search=LLM",
+    "https://jobs.dou.ua/vacancies/?search=RAG",
+    "https://jobs.dou.ua/vacancies/?search=Azure+.NET",
 )
 # Applications per site and Kyiv calendar day; the timer runs hourly, so they spread over the day.
 DAILY_LIMIT = 5
