@@ -214,13 +214,12 @@ def next_ready(store: Store) -> dict | None:
 
 
 def run_dou(args) -> int:
+    """Watch DOU every run: read and judge new vacancies, even once the day's applications are out;
+    then, within the daily limit, send the one judged vacancy that has waited longest."""
+    from runner.apply import sites
     store = Store(DB_FILE)
     if paused_by_challenge(dou.SITE):
         log("DOU asked for a human check less than a day ago; skipping this run")
-        return 0
-    sent_today = store.sent_since(dou.SITE, day_start())
-    if sent_today >= args.daily_limit:
-        log(f"daily limit reached: {sent_today} of {args.daily_limit} applications today")
         return 0
     if not os.access(RESUME_FILE, os.R_OK):
         log(f"the CV is missing: put it at {RESUME_FILE} (see README)")
@@ -235,16 +234,26 @@ def run_dou(args) -> int:
         return 1
     api_key = content.read_api_key(key_file())
     try:
-        candidate = next_ready(store)
-        if candidate is None:
-            with browser_lock(), Tab() as session:
-                pages = discover(store, session)
-            judge_all(store, api_key, profile, resume, pages, read_answers())
-            candidate = next_ready(store)
-        if candidate is None:
-            # Nothing with DOU's own form: a vacancy that applies on the company's site goes instead.
-            from runner.apply import sites
-            return sites.run_dou_external(store, api_key, args)
+        with browser_lock(), Tab() as session:
+            pages = discover(store, session)
+        judge_all(store, api_key, profile, resume, pages, read_answers())
+        facts = sites.load_facts()
+        if facts is None:
+            log(f"the owner's e-mail in {sites.CONTACTS_FILE} is missing: no application on a company's site")
+        else:
+            sites.judge_waiting_external(store, api_key, facts)
+        sent_today = store.sent_since(dou.SITE, day_start())
+        if sent_today >= args.daily_limit:
+            log(f"daily limit reached: {sent_today} of {args.daily_limit} applications today; vacancies were judged")
+            return 0
+        waiting = [row for row in (next_ready(store), sites.next_ready(store) if facts else None) if row]
+        if not waiting:
+            log("no vacancy fits this run")
+            return 0
+        # The vacancy judged first goes first, whether it applies on DOU or on the company's site.
+        candidate = min(waiting, key=lambda row: row["updated_ts"])
+        if candidate["status"] != READY:
+            return sites.send_external(store, api_key, facts, candidate, args)
         url = candidate["url"]
         with browser_lock(), Tab() as session:
             # Another run may have taken this vacancy or filled the day while this one waited for the lock.

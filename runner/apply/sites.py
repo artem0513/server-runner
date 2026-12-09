@@ -172,37 +172,31 @@ def waiting_external(store: Store) -> list[dict]:
     return chosen
 
 
-def run_dou_external(store: Store, api_key: str, args) -> int:
-    """Called by the DOU job when no vacancy with DOU's own form is waiting: one outgoing link at most."""
-    facts = load_facts()
-    if facts is None:
-        jobs.log(f"the CV, the profile or the owner's e-mail in {CONTACTS_FILE} is missing; "
-                 "no application on a company's site")
-        return 0
-    candidate = next_ready(store)
-    if candidate is None:
-        rows = waiting_external(store)
-        pages = []
-        if rows:
-            with browser_lock(), jobs.Tab() as session:
-                for row in rows:
-                    pages.append((row, dou.read_vacancy(session, row["url"])))
-                    jobs.pause()
-        for row, page in pages:
-            if page.get("state") == "applied":
-                store.move(row["url"], EXTERNAL, "already")
-                continue
-            link = resolve(page.get("external") or row["reason"])
-            why = not_a_form(link) if link else "no apply link"
-            if why:
-                store.move(row["url"], EXTERNAL, "no_form", why)
-                continue
-            page = {**page, "company": page.get("company") or row["company"], "title": page.get("title") or row["title"]}
-            judge_and_record(store, api_key, facts, page, link)
-        candidate = next_ready(store)
-    if candidate is None:
-        jobs.log("no vacancy fits this run")
-        return 0
+def judge_waiting_external(store: Store, api_key: str, facts: dict) -> None:
+    """Read and judge up to MAX_JUDGE DOU vacancies whose Apply links out; each leaves the "external" queue."""
+    rows = waiting_external(store)
+    if not rows:
+        return
+    pages = []
+    with browser_lock(), jobs.Tab() as session:
+        for row in rows:
+            pages.append((row, dou.read_vacancy(session, row["url"])))
+            jobs.pause()
+    for row, page in pages:
+        if page.get("state") == "applied":
+            store.move(row["url"], EXTERNAL, "already")
+            continue
+        link = resolve(page.get("external") or row["reason"])
+        why = not_a_form(link) if link else "no apply link"
+        if why:
+            store.move(row["url"], EXTERNAL, "no_form", why)
+            continue
+        page = {**page, "company": page.get("company") or row["company"], "title": page.get("title") or row["title"]}
+        judge_and_record(store, api_key, facts, page, link)
+
+
+def send_external(store: Store, api_key: str, facts: dict, candidate: dict, args) -> int:
+    """Apply on the company's site for one judged vacancy, under the browser lock."""
     url = candidate["url"]
     with browser_lock(), jobs.Tab() as session:
         if store.status(url) != READY_EXTERNAL:

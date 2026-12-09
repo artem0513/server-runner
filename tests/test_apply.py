@@ -406,13 +406,30 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.status_of(second), READY)
         self.events.clear()
         self.apply_once()
-        self.assertEqual(self.events, ["lock", "tab", f"fill {second}", "submit", "close tab", "unlock"])
+        # Every run looks at DOU first (nothing new here), then sends the one that waited.
+        self.assertEqual(self.events, ["lock", "tab", "close tab", "unlock",
+                                       "lock", "tab", f"fill {second}", "submit", "close tab", "unlock"])
 
-    def test_the_daily_limit_stops_a_run_before_the_browser(self):
+    def test_the_vacancy_judged_first_goes_first_whatever_its_kind(self):
+        url = self.vacancy(1, "A")
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.store.record("https://jobs.dou.ua/companies/b/vacancies/9/", "dou", "B", "Dev 9",
+                          sites.READY_EXTERNAL, "https://b.example/apply", GOOD_LETTER, ts=1)
+        with patch.object(sites, "send_external", return_value=0) as send_external:
+            self.apply_once()
+        send_external.assert_called_once()
+        self.assertEqual(send_external.call_args.args[3]["company"], "B")
+        self.assertEqual(self.status_of(url), READY)
+
+    def test_at_the_daily_limit_new_vacancies_are_still_judged_but_nothing_is_sent(self):
         self.store.record("u", "dou", "X", "Dev", "sent")
-        self.vacancy(1)
+        url = self.vacancy(1)
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
         self.assertEqual(self.apply_once(limit=1), 0)
-        self.assertEqual(self.events, [])
+        self.assertIn(f"read {url}", self.events)
+        self.assertIn("judge", self.events)
+        self.assertNotIn("submit", self.events)
+        self.assertEqual(self.status_of(url), READY)
 
     def test_states_excluded_and_cooldown_companies_are_logged_not_applied(self):
         already = self.vacancy(1, "A", state="applied")
