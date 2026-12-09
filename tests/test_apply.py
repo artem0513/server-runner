@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import io
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from runner.apply.store import READY, Store  # noqa: E402
+from runner.apply.store import READY, Store, queue_order  # noqa: E402
 from runner.browser import dou  # noqa: E402
 
 # The job imports the poster's model client, which needs requests; tests stub it where it is missing.
@@ -68,6 +69,34 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(self.store.known("u1"))
         self.store.record("u1", "dou", "Acme", "Dev", "unfit", "fit 3")
         self.assertTrue(self.store.known("u1"))
+
+    def test_the_queue_goes_by_the_owners_priority_then_by_the_time_judged(self):
+        self.store.record("old", "dou", "A", "Dev", READY, ts=1)
+        self.store.record("second", "dou", "B", "Dev", READY, ts=3, priority=2)
+        self.store.record("first", "dou", "C", "Dev", READY, ts=4, priority=1)
+        self.store.record("newer", "dou", "D", "Dev", READY, ts=2)
+        self.assertEqual([row["url"] for row in self.store.ready("dou")], ["first", "second", "old", "newer"])
+        rows = sorted(self.store.ready("dou"), key=lambda row: -row["updated_ts"])
+        self.assertEqual([row["url"] for row in sorted(rows, key=queue_order)], ["first", "second", "old", "newer"])
+
+    def test_a_judgment_again_replaces_the_priority(self):
+        self.store.record("u1", "dou", "A", "Dev", "external", "https://a.example/apply")
+        self.store.record("u1", "dou", "A", "Dev", "ready_external", "https://a.example/apply", "letter", priority=3)
+        self.assertEqual(self.store.ready("dou", "ready_external")[0]["priority"], 3)
+
+    def test_a_log_from_before_the_priority_list_gets_the_column(self):
+        path = Path(self.folder.name) / "old.sqlite3"
+        with contextlib.closing(sqlite3.connect(path)) as database, database:
+            database.execute("""CREATE TABLE vacancies (url TEXT PRIMARY KEY, site TEXT NOT NULL,
+                company TEXT NOT NULL DEFAULT '', company_key TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+                letter TEXT NOT NULL DEFAULT '', created_ts REAL NOT NULL, updated_ts REAL NOT NULL)""")
+            database.execute("INSERT INTO vacancies VALUES ('u1', 'dou', 'A', 'a', 'Dev', 'ready', '', 'l', 1, 1)")
+        store = Store(path)
+        self.assertEqual(store.ready("dou")[0]["priority"], 0)
+        store.record("u2", "dou", "B", "Dev", READY, ts=2, priority=1)
+        self.assertEqual([row["url"] for row in store.ready("dou")], ["u2", "u1"])
+        self.assertEqual(Store(path).ready("dou")[0]["url"], "u2")
 
     def test_a_company_waits_sixty_days_after_a_sent_or_already_application(self):
         now = time.time()
@@ -157,6 +186,24 @@ class VacancyUrlTest(unittest.TestCase):
             self.assertEqual(dou.vacancy_url(bad), "", bad)
 
 
+class SearchesTest(unittest.TestCase):
+    def test_keywords_become_dou_searches_and_addresses_stay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "dou-searches.txt"
+            path.write_text("# comment\nC#\nAzure .NET\n\nhttps://jobs.dou.ua/vacancies/?category=.NET\n"
+                            "jobs.dou.ua/vacancies/?category=Python\nHTTPS://jobs.dou.ua/vacancies/?search=QA\n",
+                            encoding="utf-8")
+            with patch.object(jobs, "SEARCHES_FILE", path):
+                self.assertEqual(jobs.searches(), ["https://jobs.dou.ua/vacancies/?search=C%23",
+                                                   "https://jobs.dou.ua/vacancies/?search=Azure+.NET",
+                                                   "https://jobs.dou.ua/vacancies/?category=.NET",
+                                                   "https://jobs.dou.ua/vacancies/?category=Python",
+                                                   "HTTPS://jobs.dou.ua/vacancies/?search=QA"])
+            path.write_text("# only a comment\n", encoding="utf-8")
+            with patch.object(jobs, "SEARCHES_FILE", path):
+                self.assertEqual(jobs.searches(), list(jobs.DOU_SEARCHES))
+
+
 class LetterTest(unittest.TestCase):
     def test_a_plain_letter_passes(self):
         self.assertEqual(match.letter_problem(GOOD_LETTER), "")
@@ -196,13 +243,32 @@ class LetterTest(unittest.TestCase):
 
 
 class JudgeTest(unittest.TestCase):
-    def verdict(self, answer):
+    def verdict(self, answer, answers=""):
         with patch.object(match.content, "complete", return_value=answer):
-            return match.judge("key", "profile", "resume", {"title": "Dev", "company": "Acme", "text": "x"})
+            return match.judge("key", "profile", "resume", {"title": "Dev", "company": "Acme", "text": "x"}, answers)
 
     def test_a_remote_fit_with_a_clean_letter_is_a_fit(self):
         result = self.verdict('{"fit": 8, "remote": true, "reason": "stack matches", "letter": "%s"}' % GOOD_LETTER)
         self.assertTrue(match.is_fit(result))
+
+    def test_the_priority_is_the_number_of_an_entry_in_the_owners_list(self):
+        answers = "## Level\n- Senior.\n\n## Priority (most wanted first)\n1. remote worldwide\n2. remote EU\n" \
+                  "3. office in Lisbon\n\n## Salary expectations\n1. 6000\n"
+        base = '{"fit": 8, "remote": true, "reason": "ok", "letter": "%s"' % GOOD_LETTER
+        for given, expected in (('2', 2), ('"1"', 1), ('3', 3), ('4', 0), ('-3', 0), ('"first"', 0), ('null', 0),
+                                ('true', 0)):
+            self.assertEqual(self.verdict(base + ', "priority": %s}' % given, answers)["priority"], expected, given)
+        self.assertEqual(self.verdict(base + "}", answers)["priority"], 0)
+        self.assertEqual(self.verdict('{"fit": 2, "remote": true, "priority": 1}', answers)["priority"], 1)
+        self.assertIn('"priority" is the number of the first one', match.JUDGE_PROMPT)
+
+    def test_without_a_priority_list_every_vacancy_has_priority_zero(self):
+        # Answers written by hand without a "## Priority" section keep the order the vacancies were judged in.
+        base = '{"fit": 8, "remote": true, "reason": "ok", "letter": "%s", "priority": 1}' % GOOD_LETTER
+        for answers in ("", "## Availability\n- Prefer remote EU, then hybrid.\n1. remote\n", "## Priority\n\n"):
+            self.assertEqual(self.verdict(base, answers)["priority"], 0, answers)
+        self.assertEqual(match.priority_count("## Priority\n1. a\n2) b\n- c\n# Other\n3. d\n"), 2)
+        self.assertEqual(match.priority_count("## Priorities\n1. a\n### note\n2. b\n## Salary\n3. c\n"), 2)
 
     def test_a_letter_with_contacts_is_not_sent(self):
         result = self.verdict('{"fit": 9, "remote": true, "reason": "", "letter": "%s Mail me: a@b.co"}' % GOOD_LETTER)
@@ -336,7 +402,9 @@ class RunTest(unittest.TestCase):
     def judge(self, key, profile, resume, page, answers=""):
         self.events.append("judge")
         self.answers_seen = answers
-        return self.verdicts.get(page["url"], {"fit": 3, "remote": True, "reason": "stack", "letter": ""})
+        # Like match.judge, every verdict carries a priority: 0 unless the test gives one.
+        return {"priority": 0, **self.verdicts.get(page["url"], {"fit": 3, "remote": True, "reason": "stack",
+                                                                 "letter": ""})}
 
     def read(self, session, url):
         self.events.append(f"read {url}")
@@ -414,6 +482,30 @@ class RunTest(unittest.TestCase):
         # Every run looks at DOU first (nothing new here), then sends the one that waited.
         self.assertEqual(self.events, ["lock", "tab", "close tab", "unlock",
                                        "lock", "tab", f"fill {second}", "submit", "close tab", "unlock"])
+
+    def test_a_vacancy_higher_in_the_owners_priority_goes_before_one_judged_earlier(self):
+        early, wanted = self.vacancy(1, "A"), self.vacancy(2, "B")
+        self.verdicts[early] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.verdicts[wanted] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER, "priority": 1}
+        self.store.record("https://jobs.dou.ua/companies/c/vacancies/9/", "dou", "C", "Dev 9",
+                          sites.READY_EXTERNAL, "https://c.example/apply", GOOD_LETTER, ts=1, priority=2)
+        self.apply_once()
+        self.assertIn(f"fill {wanted}", self.events)
+        self.assertEqual(self.status_of(early), READY)
+        with patch.object(sites, "send_external", return_value=0) as send_external:
+            self.apply_once()
+        self.assertEqual(send_external.call_args.args[3]["company"], "C")
+
+    def test_a_company_site_vacancy_is_queued_with_the_priority_it_was_judged_with(self):
+        self.store.record("https://jobs.dou.ua/companies/a/vacancies/8/", "dou", "A", "Dev 8", READY,
+                          letter=GOOD_LETTER, ts=1)
+        external = self.vacancy(2, "B", state="external", external="https://b.example/apply")
+        self.verdicts[external] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER, "priority": 1}
+        with patch.object(sites, "send_external", return_value=0) as send_external:
+            self.apply_once()
+        chosen = send_external.call_args.args[3]
+        self.assertEqual((chosen["url"], chosen["status"], chosen["priority"]), (external, sites.READY_EXTERNAL, 1))
+        self.assertNotIn("submit", self.events)
 
     def test_the_vacancy_judged_first_goes_first_whatever_its_kind(self):
         url = self.vacancy(1, "A")

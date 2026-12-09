@@ -7,6 +7,7 @@ import shutil
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -23,6 +24,73 @@ def tools_missing():
         return "the setup script runs on the Linux host"
     missing = [tool for tool in ("bash", "flock", "sha256sum", "install") if shutil.which(tool) is None]
     return f"missing {', '.join(missing)}" if missing else ""
+
+
+# The job-search questions in the order the script asks them, with what the tests type.
+JOB_SEARCH_REPLIES = [
+    (b"Where do you live?", "  Lisbon, Portugal  "),
+    (b"right to work", "Portugal"),
+    (b"Work formats", ""),
+    (b"Where to apply", "any EU country, remote worldwide"),
+    (b"never fit", "US-only roles"),
+    (b"Levels that fit", "Middle, Senior"),
+    (b"Priority", "remote worldwide;  remote in the EU ; ;office in Portugal"),
+    (b"DOU searches", "Python, C#, https://jobs.dou.ua/vacancies/?category=Python"),
+]
+EXPECTED_ANSWERS = """# Answers for application forms (the model uses only these facts plus the CV)
+
+## Work authorization
+- Lives in Lisbon, Portugal.
+- Has the right to work in: Portugal. Never claim a right to work anywhere else.
+
+## Locations and formats
+- Work formats that fit: remote, hybrid and office.
+- Apply to roles in or open to: any EU country, remote worldwide. Apply also when such a role asks to live or work there.
+- Not a fit: US-only roles.
+- These answers override the location and format lines of the profile, which are for the recruiter search.
+
+## Level
+- Levels that fit: Middle, Senior. Other levels do not.
+
+## Priority (most wanted first)
+1. remote worldwide
+2. remote in the EU
+3. office in Portugal
+"""
+
+
+def run_in_terminal(argv, environment, replies, timeout=120):
+    """Runs argv with a pseudo-terminal as its controlling terminal and types each reply once its prompt
+    shows up, in order. Returns (exit code, everything the terminal showed)."""
+    import pty  # POSIX only; the tests using it are skipped elsewhere
+    import select
+    pid, terminal = pty.fork()
+    if pid == 0:  # child: the script with the pty as its controlling terminal; never back into the tests
+        try:
+            os.execve(shutil.which("bash"), ["bash", *argv], environment)
+        finally:
+            os._exit(127)
+    output, waiting, deadline = b"", list(replies), time.monotonic() + timeout
+    answered = 0  # where the output stood when the last reply was typed: the next prompt comes after it
+    while True:
+        if time.monotonic() > deadline:
+            os.kill(pid, 9)
+            break
+        ready, _, _ = select.select([terminal], [], [], 1)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        output += chunk
+        if waiting and waiting[0][0] in output[answered:]:
+            os.write(terminal, waiting.pop(0)[1].encode() + b"\n")
+            answered = len(output)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), output.decode(errors="replace")
 
 
 STUB = """#!/usr/bin/env bash
@@ -86,12 +154,19 @@ class SetupScriptTest(unittest.TestCase):
         path.write_text(body.format(log=self.log, base=self.base), encoding="utf-8")
         path.chmod(0o755)
 
+    def environment(self, **env):
+        return {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                "SERVER_RUNNER_PREFIX": str(self.prefix), "SERVER_RUNNER_SYSTEMCTL": str(self.bin / "systemctl"),
+                "SERVER_RUNNER_SKIP_TESTS": "1", "SERVER_RUNNER_OS_RELEASE": str(self.os_release), **env}
+
     def setup(self, *args, **env):
-        environment = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-                       "SERVER_RUNNER_PREFIX": str(self.prefix), "SERVER_RUNNER_SYSTEMCTL": str(self.bin / "systemctl"),
-                       "SERVER_RUNNER_SKIP_TESTS": "1", "SERVER_RUNNER_OS_RELEASE": str(self.os_release), **env}
-        return subprocess.run(["bash", str(self.source / "deploy/setup-new-server.sh"), *args], env=environment,
-                              capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        # A session of its own has no terminal, like an unattended install, even when the suite runs in one.
+        return subprocess.run(["bash", str(self.source / "deploy/setup-new-server.sh"), *args],
+                              env=self.environment(**env), capture_output=True, text=True, timeout=300,
+                              stdin=subprocess.DEVNULL, start_new_session=True)
+
+    def answers_dir(self):
+        return self.prefix / "etc/server-runner/apply"
 
     def calls(self):
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -124,6 +199,10 @@ class SetupScriptTest(unittest.TestCase):
         self.assertIn("ssh -L 6080:/run/scout-browser/view.sock", result.stdout)
         self.assertIn("systemctl enable --now server-runner-scout.timer", result.stdout)
         self.assertIn("DeepSeek accepted the key", result.stdout)
+        # Without a terminal the job-search questions are skipped and the way to ask them later is shown.
+        self.assertIn("No terminal: the job-search questions are skipped", result.stdout)
+        self.assertIn("deploy/job-search-questions.sh", result.stdout)
+        self.assertFalse((self.answers_dir() / "answers.md").exists())
 
     def test_chrome_is_downloaded_and_installed_where_it_is_missing(self):
         result = self.setup("--deepseek-key-file", str(self.key_file),
@@ -160,32 +239,114 @@ done
         self.assertFalse(any("pythonhosted" in call for call in self.calls()[before:]))
 
     def test_the_key_typed_at_the_hidden_prompt_is_stored_and_not_echoed(self):
-        environment = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-                       "SERVER_RUNNER_PREFIX": str(self.prefix), "SERVER_RUNNER_SYSTEMCTL": str(self.bin / "systemctl"),
-                       "SERVER_RUNNER_SKIP_TESTS": "1", "SERVER_RUNNER_OS_RELEASE": str(self.os_release)}
-        import pty  # POSIX only; this class is skipped elsewhere
-        pid, terminal = pty.fork()
-        if pid == 0:  # child: the script with the pty as its controlling terminal
-            os.execve(shutil.which("bash"), ["bash", str(self.source / "deploy/setup-new-server.sh")], environment)
-        output = b""
-        typed = False
-        while True:
-            try:
-                chunk = os.read(terminal, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            output += chunk
-            if not typed and b"DeepSeek API key" in output:
-                os.write(terminal, KEY.encode() + b"\n")
-                typed = True
-        _, status = os.waitpid(pid, 0)
-        text = output.decode(errors="replace")
-        self.assertTrue(typed, text[-2000:])
-        self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
+        # Answers already there are kept and not asked again, so the key is the only question.
+        self.answers_dir().mkdir(parents=True)
+        (self.answers_dir() / "answers.md").write_text("my own answers\n", encoding="utf-8")
+        code, text = run_in_terminal([str(self.source / "deploy/setup-new-server.sh")], self.environment(),
+                                     [(b"DeepSeek API key", KEY)])
+        self.assertEqual(code, 0, text[-2000:])
         self.assertNotIn(KEY, text)
         self.assertEqual(self.stored_key().read_text(encoding="utf-8"), KEY + "\n")
+        self.assertIn("Keeping your job-search answers", text)
+        self.assertEqual((self.answers_dir() / "answers.md").read_text(encoding="utf-8"), "my own answers\n")
+        self.assertFalse((self.answers_dir() / "dou-searches.txt").exists())
+
+    def test_a_new_server_on_a_terminal_asks_where_and_how_to_look_for_jobs(self):
+        code, text = run_in_terminal([str(self.source / "deploy/setup-new-server.sh"),
+                                      "--deepseek-key-file", str(self.key_file)], self.environment(),
+                                     JOB_SEARCH_REPLIES)
+        self.assertEqual(code, 0, text[-3000:])
+        answers = self.answers_dir() / "answers.md"
+        self.assertEqual(answers.read_text(encoding="utf-8"), EXPECTED_ANSWERS)
+        self.assertEqual(answers.stat().st_mode & 0o777, 0o600)
+        searches = self.answers_dir() / "dou-searches.txt"
+        self.assertEqual(searches.read_text(encoding="utf-8").splitlines()[1:],
+                         ["Python", "C#", "https://jobs.dou.ua/vacancies/?category=Python"])
+        self.assertEqual(searches.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"chown server-runner:server-runner {answers}", self.calls())
+        self.assertIn(f"chown server-runner:server-runner {searches}", self.calls())
+        # The summary names the files where they are installed, never the setup's scratch folder.
+        self.assertIn(f"Your answers for {answers}", text)
+        self.assertNotIn("server-runner-setup.", text)
+        self.assertIn("add your salary expectations and notice period", text)
+
+    def test_a_terminal_install_can_leave_the_questions_for_later(self):
+        code, text = run_in_terminal([str(self.source / "deploy/setup-new-server.sh"), "--skip-job-search",
+                                      "--deepseek-key-file", str(self.key_file)], self.environment(), [])
+        self.assertEqual(code, 0, text[-3000:])
+        self.assertIn("The job-search questions are skipped (--skip-job-search)", text)
+        self.assertFalse((self.answers_dir() / "answers.md").exists())
+
+    def test_the_questions_alone_keep_the_previous_answers_and_ask_again_for_a_required_one(self):
+        self.stub("id", STUB)  # the server-runner user exists
+        self.answers_dir().mkdir(parents=True)
+        old = ("# Answers for application forms (the model uses only these facts plus the CV)\n\n"
+               "## WORK AUTHORIZATION\n- Lives in Porto.\n\n## Salary expectations\n- EU market: 5000.\n\n"
+               "## Level\n- Senior.\n\n## Level of English\n- C1.\n\n## Priority (most wanted first)\n1. office\n")
+        (self.answers_dir() / "answers.md").write_text(old, encoding="utf-8")
+        (self.answers_dir() / "dou-searches.txt").write_text("Java\n", encoding="utf-8")
+        replies = [(b"Where do you live?", "   "), (b"An answer is needed", "Lisbon, Portugal"),
+                   *JOB_SEARCH_REPLIES[1:]]
+        code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh")], self.environment(),
+                                     replies)
+        self.assertEqual(code, 0, text[-3000:])
+        # Sections the questions do not cover stay; the ones they cover are replaced.
+        self.assertEqual((self.answers_dir() / "answers.md").read_text(encoding="utf-8"),
+                         EXPECTED_ANSWERS + "\n## Salary expectations\n- EU market: 5000.\n\n## Level of English\n- C1.\n")
+        self.assertIn("Carried over from your earlier answers: Salary expectations, Level of English", text)
+        self.assertIn("keep the priority they were given", text)
+        backups = list(self.answers_dir().glob("answers.md.bak-*"))
+        self.assertEqual([path.read_text(encoding="utf-8") for path in backups], [old])
+        self.assertEqual([path.read_text(encoding="utf-8") for path in self.answers_dir().glob("dou-searches.txt.bak-*")],
+                         ["Java\n"])
+        self.assertEqual(sorted(path.name for path in self.answers_dir().iterdir() if path.name.startswith(".")), [])
+
+    def test_hand_written_answers_are_kept_as_the_backup_and_not_merged(self):
+        # Their own location or work-permit lines could contradict the new answers.
+        self.stub("id", STUB)
+        self.answers_dir().mkdir(parents=True)
+        old = "# My answers\n\n## Location\n- Right to work in Romania and the EU.\n\n## Salary\n- 6000.\n"
+        (self.answers_dir() / "answers.md").write_text(old, encoding="utf-8")
+        code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh")], self.environment(),
+                                     JOB_SEARCH_REPLIES)
+        self.assertEqual(code, 0, text[-3000:])
+        self.assertEqual((self.answers_dir() / "answers.md").read_text(encoding="utf-8"), EXPECTED_ANSWERS)
+        self.assertEqual([path.read_text(encoding="utf-8") for path in self.answers_dir().glob("answers.md.bak-*")],
+                         [old])
+        self.assertIn("Add your salary expectations and notice period", text)
+
+    def test_the_questions_alone_need_the_server_runner_user(self):
+        code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh")], self.environment(), [])
+        self.assertEqual(code, 1, text[-3000:])
+        self.assertIn("run deploy/setup-new-server.sh", text)
+        self.assertFalse(self.answers_dir().exists())
+
+    def test_empty_optional_answers_leave_their_lines_out_and_text_is_written_as_typed(self):
+        typed = {b"Where do you live?": 'Sao Paulo, "Brazil" 100% \\n -e $(id) `id`',
+                 b"right to work": "Brazil", b"Priority": " ; ;", b"DOU searches": " , ,"}
+        # A searches answer of separators only is asked again.
+        replies = [(prompt, typed.get(prompt, "")) for prompt, _ in JOB_SEARCH_REPLIES] + \
+                  [(b"An answer is needed", "-n, %s")]
+        code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh"),
+                                      "--into", str(self.base / "answers")], self.environment(), replies)
+        self.assertEqual(code, 0, text[-3000:])
+        written = (self.base / "answers/answers.md").read_text(encoding="utf-8")
+        self.assertIn('- Lives in Sao Paulo, "Brazil" 100% \\n -e $(id) `id`.\n', written)
+        self.assertIn("- Work formats that fit: remote, hybrid and office.", written)
+        self.assertIn("- Apply only where the facts above allow work", written)
+        for left_out in ("Not a fit", "## Level", "## Priority"):
+            self.assertNotIn(left_out, written)
+        self.assertEqual((self.base / "answers/dou-searches.txt").read_text(encoding="utf-8").splitlines()[1:],
+                         ["-n", "%s"])
+        self.assertNotIn("keep the priority they were given", text)
+
+    def test_the_questions_need_a_terminal(self):
+        result = subprocess.run(["bash", str(self.source / "deploy/job-search-questions.sh")],
+                                env=self.environment(), capture_output=True, text=True, timeout=60,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no terminal", result.stderr)
+        self.assertFalse(self.answers_dir().exists())
 
     def test_the_printed_dry_run_command_is_accepted_by_the_cli(self):
         result = self.setup("--deepseek-key-file", str(self.key_file))

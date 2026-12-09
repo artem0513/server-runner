@@ -143,12 +143,12 @@ def judge_and_record(store: Store, api_key: str, facts: dict, page: dict, apply_
         return
     if match.is_fit(verdict):
         store.record(page["url"], dou.SITE, page["company"], page["title"], READY_EXTERNAL, apply_link,
-                     verdict["letter"])
+                     verdict["letter"], priority=verdict["priority"])
     else:
         store.record(page["url"], dou.SITE, page["company"], page["title"], "unfit",
                      f"fit {verdict['fit']}, remote {verdict['remote']}: {verdict['reason']}")
     jobs.log(f"{'ready' if match.is_fit(verdict) else 'unfit'}: {page['company']} | {page['title']} "
-             f"({verdict['fit']}, {verdict['reason'][:120]})")
+             f"({verdict['fit']}, {verdict['reason'][:120]}; priority {verdict['priority']})")
 
 
 def next_ready(store: Store) -> dict | None:

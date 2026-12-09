@@ -21,6 +21,17 @@ NUMBER_RUN = re.compile(r"\+?\d[\d ()-]{8,}\d")
 YEARS_ONLY = re.compile(r"(?:(?:19|20)\d\d)+")
 # A phone has ten or more digits; a run of four-digit years such as "2019 - 2023" is not one.
 PHONE_DIGITS = 10
+# The owner's priority list in the answers, as deploy/job-search-questions.sh writes it: a "## Priority"
+# section of numbered lines, most wanted first. Without it every vacancy has priority 0.
+PRIORITY_SECTION = re.compile(r"^##[ \t]*Priorit(?:y|ies)\b[^\n]*\n(.*?)(?=^#{1,2}[ \t]|\Z)",
+                              re.IGNORECASE | re.MULTILINE | re.DOTALL)
+PRIORITY_ITEM = re.compile(r"^[ \t]*\d+[.)][ \t]+\S", re.MULTILINE)
+
+
+def priority_count(answers: str) -> int:
+    """How many entries the owner's priority list has; 0 when the answers have none."""
+    section = PRIORITY_SECTION.search(answers)
+    return len(PRIORITY_ITEM.findall(section.group(1))) if section else 0
 
 
 def _phones(text: str) -> list[str]:
@@ -82,8 +93,11 @@ When the score is 7 or more, write the cover letter:
 
 {plain_rules}
 
+When the engineer's answers list priorities (most wanted first), "priority" is the number of the first one
+the vacancy matches; it is 0 when it matches none of them or the answers list none.
+
 Return JSON: {{"fit": 1-10, "remote": true or false, "reason": "one short sentence",
-"letter": "the letter, empty when fit is 6 or less"}}"""
+"letter": "the letter, empty when fit is 6 or less", "priority": 0 or the number of the matching priority}}"""
 
 
 def resume_text(path: Path) -> str:
@@ -123,27 +137,38 @@ def _ask(api_key: str, messages: list[dict]) -> dict:
     }))
 
 
-def _verdict(answer: dict) -> dict:
+def _verdict(answer: dict, priorities: int) -> dict:
+    """The model's answer as a verdict; a priority counts only as the number of an entry in the list."""
     try:
         fit = int(answer.get("fit") or 0)
     except (TypeError, ValueError):
         fit = 0
-    return {"fit": fit, "remote": answer.get("remote") is True,
+    raw = answer.get("priority")
+    try:
+        priority = 0 if isinstance(raw, bool) else int(raw or 0)
+    except (TypeError, ValueError):
+        priority = 0
+    if not 1 <= priority <= priorities:
+        priority = 0
+    return {"fit": fit, "remote": answer.get("remote") is True, "priority": priority,
             "reason": str(answer.get("reason") or "").strip()[:300],
             "letter": str(answer.get("letter") or "").strip()}
 
 
 def judge(api_key: str, profile: str, resume: str, vacancy: dict, answers: str = "") -> dict:
-    """{"fit": int, "remote": bool, "reason": str, "letter": str}; a fit only with a letter that passes.
+    """{"fit": int, "remote": bool, "reason": str, "letter": str, "priority": int}; a fit only with a
+    letter that passes.
 
     A letter that fails the local check goes back to the model once with the reason.
     """
     body = f"Title: {vacancy.get('title', '')}\nCompany: {vacancy.get('company', '')}\n\n{vacancy.get('text', '')}"
+    shown = answers[:PROFILE_LIMIT]
+    priorities = priority_count(shown)
     messages = [{"role": "user", "content": JUDGE_PROMPT.format(
-        profile=profile[:PROFILE_LIMIT], resume=resume[:RESUME_LIMIT], answers=answers[:PROFILE_LIMIT] or "none",
+        profile=profile[:PROFILE_LIMIT], resume=resume[:RESUME_LIMIT], answers=shown or "none",
         vacancy=content.untrusted(body, VACANCY_LIMIT), letter_max=LETTER_LIMITS[1], plain_rules=content.plain.RULES)}]
     answer = _ask(api_key, messages)
-    verdict = _verdict(answer)
+    verdict = _verdict(answer, priorities)
     if verdict["fit"] < MIN_FIT:
         return {**verdict, "reason": verdict["reason"] or "not a fit", "letter": ""}
     problem = letter_problem(verdict["letter"])
@@ -151,7 +176,7 @@ def judge(api_key: str, profile: str, resume: str, vacancy: dict, answers: str =
         messages += [{"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
                      {"role": "user", "content": f"The letter was rejected: {problem}. Return the same JSON "
                                                  "with the letter corrected; keep every other rule."}]
-        retry = _verdict(_ask(api_key, messages))
+        retry = _verdict(_ask(api_key, messages), priorities)
         problem = letter_problem(retry["letter"])
         if not problem and retry["fit"] >= MIN_FIT:
             return retry

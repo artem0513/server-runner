@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS vacancies (
     status TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     letter TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 0,
     created_ts REAL NOT NULL,
     updated_ts REAL NOT NULL
 );
@@ -36,6 +37,15 @@ EXTERNAL = "external"
 READY_EXTERNAL = "ready_external"
 # Every other status ("no_form", "unfit", "excluded", "cooldown", "failed") only marks the vacancy as seen.
 
+# A judged vacancy's place in the owner's priority list (1 = most wanted); 0 when it matches no entry or
+# the owner gave none. Ranked vacancies go first, by rank, then the one judged first.
+QUEUE_ORDER_SQL = "priority = 0, priority, updated_ts"
+
+
+def queue_order(row: dict) -> tuple:
+    """The same order as QUEUE_ORDER_SQL, for rows of two queues sorted together."""
+    return (row["priority"] == 0, row["priority"], row["updated_ts"])
+
 
 def company_key(name: str) -> str:
     return " ".join(name.casefold().split())
@@ -47,6 +57,15 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as database, database:
             database.executescript(SCHEMA)
+            columns = {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}
+            if "priority" not in columns:  # a log from before the priority list
+                try:
+                    database.execute("ALTER TABLE vacancies ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError:
+                    # Another process opening the log at the same moment may have added it first.
+                    columns = {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}
+                    if "priority" not in columns:
+                        raise
         # The data folder is traversable for the browser user, who reads the resume there.
         os.chmod(self.path, 0o600)
 
@@ -60,17 +79,17 @@ class Store:
             return database.execute("SELECT 1 FROM vacancies WHERE url = ?", (url,)).fetchone() is not None
 
     def record(self, url: str, site: str, company: str, title: str, status: str,
-               reason: str = "", letter: str = "", ts: float | None = None) -> None:
+               reason: str = "", letter: str = "", ts: float | None = None, priority: int = 0) -> None:
         stamp = time.time() if ts is None else ts
         with closing(self.connect()) as database, database:
             database.execute(
                 """INSERT INTO vacancies (url, site, company, company_key, title, status, reason, letter,
-                                          created_ts, updated_ts)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                          priority, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(url) DO UPDATE SET status = excluded.status, reason = excluded.reason,
                        letter = CASE WHEN excluded.letter != '' THEN excluded.letter ELSE vacancies.letter END,
-                       updated_ts = excluded.updated_ts""",
-                (url, site, company, company_key(company), title, status, reason, letter, stamp, stamp))
+                       priority = excluded.priority, updated_ts = excluded.updated_ts""",
+                (url, site, company, company_key(company), title, status, reason, letter, priority, stamp, stamp))
 
     def status(self, url: str) -> str:
         with closing(self.connect()) as database:
@@ -101,7 +120,12 @@ class Store:
                 (site, *SENT, since)).fetchone()[0]
 
     def ready(self, site: str, status: str = READY) -> list[dict]:
-        return self.rows(site, status)
+        """The judged vacancies waiting to be sent, in the order they go out."""
+        with closing(self.connect()) as database:
+            rows = database.execute(
+                f"SELECT * FROM vacancies WHERE site = ? AND status = ? ORDER BY {QUEUE_ORDER_SQL}",
+                (site, status)).fetchall()
+        return [dict(row) for row in rows]
 
     def rows(self, site: str, status: str, limit: int = 1000) -> list[dict]:
         with closing(self.connect()) as database:

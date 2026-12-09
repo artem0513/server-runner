@@ -31,6 +31,21 @@ class DouChallenge(DouError):
     """The site asked to prove a human is there: the job stops for the day."""
 
 
+def search_url(keyword: str) -> str:
+    """The DOU vacancy list for a keyword search."""
+    return f"https://{HOST}/vacancies/?search={urllib.parse.quote_plus(keyword)}"
+
+
+def list_url(search: str) -> str:
+    """A vacancy list to read from one line of the owner's searches: an address as given (https:// added
+    when it was left out), otherwise a keyword search."""
+    if "://" in search:
+        return search
+    if search.casefold().startswith(f"{HOST}/"):
+        return f"https://{search}"
+    return search_url(search)
+
+
 def vacancy_url(url: str) -> str:
     """The canonical vacancy address, or "" when the link is not a DOU vacancy."""
     try:

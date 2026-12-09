@@ -3,9 +3,11 @@
 # unpacked archive. Running it again with a newer archive updates the code and keeps key and config.
 #
 #   sudo bash deploy/setup-new-server.sh [--deepseek-key-file PATH] [--replace-key] [--skip-key-check]
+#                                        [--skip-job-search]
 #
-# It asks for your DeepSeek API key (input is not shown), checks it against the DeepSeek API,
-# installs the system packages, Google Chrome and websockify, creates the system users
+# It asks for your DeepSeek API key (input is not shown), checks it against the DeepSeek API, asks
+# where and how to look for jobs (deploy/job-search-questions.sh) on a terminal where no answers exist
+# yet (--skip-job-search leaves that for later), installs the system packages, Google Chrome and websockify, creates the system users
 # server-runner (jobs) and scout-browser (the desktop with Chrome), installs the code and units,
 # copies example config files that do not exist yet and starts the browser desktop. The job timers
 # stay off until you have signed in to LinkedIn and edited your files; the script prints those steps.
@@ -45,12 +47,14 @@ fail() { printf 'SETUP FAIL: %s\n' "$*" >&2; exit 1; }
 key_source=""
 replace_key=0
 check_key=1
+ask_job_search=1
 while (( $# )); do
     case $1 in
         --deepseek-key-file) key_source=${2:?--deepseek-key-file needs a path}; shift 2 ;;
         --replace-key) replace_key=1; shift ;;
         --skip-key-check) check_key=0; shift ;;
-        -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --skip-job-search) ask_job_search=0; shift ;;
+        -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) fail "unknown option $1 (see --help)" ;;
     esac
 done
@@ -95,6 +99,22 @@ else
     fi
     [[ -n $key ]] || fail "the DeepSeek key is empty"
     [[ $key =~ ^[[:graph:]]+$ ]] || fail "the DeepSeek key must be one word without spaces"
+fi
+
+# Where and how to look for jobs, asked now too; the answers are installed with the other config below.
+ANSWERS_DIR=$CONFIG_DIR/apply
+ANSWERS_FILE=$ANSWERS_DIR/answers.md
+QUESTIONS="bash $SOURCE/deploy/job-search-questions.sh"
+asked=""
+if [[ -e $ANSWERS_FILE ]]; then
+    printf 'Keeping your job-search answers in %s (to change them: %s).\n' "$ANSWERS_FILE" "$QUESTIONS"
+elif (( ! ask_job_search )); then
+    printf 'The job-search questions are skipped (--skip-job-search); ask them later with %s\n' "$QUESTIONS"
+elif { : < /dev/tty; } 2> /dev/null; then
+    bash "$SOURCE/deploy/job-search-questions.sh" --into "$WORK/apply" --shown-as "$ANSWERS_DIR"
+    asked=$WORK/apply
+else
+    printf 'No terminal: the job-search questions are skipped; ask them later with %s\n' "$QUESTIONS"
 fi
 
 # --- 3. System packages, Chrome and websockify ------------------------------------------------
@@ -180,6 +200,18 @@ install -d -m 0755 "$CONFIG_DIR" "$CONFIG_DIR/scout"
 copy_example "$SOURCE/profile.example.md" "$DATA_DIR/scout/profile.local.md" 0600
 copy_example "$SOURCE/deploy/examples/topics.example.txt" "$CONFIG_DIR/topics.txt" 0600
 copy_example "$SOURCE/deploy/examples/style.example.md" "$CONFIG_DIR/style.md" 0644
+install -d -m 0755 "$ANSWERS_DIR"
+if [[ -n $asked ]]; then
+    for name in answers.md dou-searches.txt; do
+        target=$ANSWERS_DIR/$name
+        if [[ -e $target ]]; then
+            cp -p "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+        fi
+        install -m 0600 "$asked/$name" "$target"
+        chown server-runner:server-runner "$target"
+        printf 'Installed your job-search answers as %s\n' "$target"
+    done
+fi
 
 # --- 7. Code and units, through the same installer as every later update ----------------------
 say "Installing server-runner ${REVISION:0:12} (runs the test suite first)"
@@ -218,6 +250,9 @@ Next steps:
    stack.txt, pitches.txt and notes.txt in $CONFIG_DIR/scout/ override the derived settings.
    With your own queries.txt nothing is derived: then also write pitches.txt or notes.txt, since the
    built-in invitation notes describe the original author's profile.
+   Job applications: add your salary expectations and notice period to $ANSWERS_FILE
+   (where and how to look for jobs: $QUESTIONS) and put your CV at $DATA_DIR/apply/resume.pdf
+   (mode 0644, see README "apply").
 
 3. Try it without sending anything (the browser is up for the hour started above; later run
    systemctl start scout-browser-login.service first):

@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from runner.apply import match
-from runner.apply.store import READY, Store
+from runner.apply.store import READY, Store, queue_order
 from runner.browser import cdp, dou
 from runner.browser.lock import browser_lock
 from runner.poster import content
@@ -30,7 +30,8 @@ KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 # inside a folder others may only traverse (see README).
 RESUME_FILE = DATA_DIR / "resume.pdf"
 DB_FILE = DATA_DIR / "applications.sqlite3"
-# DOU list pages to read, one address per line; the built-ins follow the owner's profile.
+# DOU searches, one keyword or list address per line (deploy/job-search-questions.sh writes it); the
+# built-ins follow the original owner's profile.
 SEARCHES_FILE = CONFIG_DIR / "apply" / "dou-searches.txt"
 # The owner's answers for application forms (where he may work, formats, salary, notice).
 ANSWERS_FILE = CONFIG_DIR / "apply" / "answers.md"
@@ -86,7 +87,7 @@ def searches() -> list[str]:
     except OSError:
         return list(DOU_SEARCHES)
     chosen = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
-    return chosen or list(DOU_SEARCHES)
+    return [dou.list_url(line) for line in chosen] or list(DOU_SEARCHES)
 
 
 def challenge_stamp(site: str) -> Path:
@@ -204,8 +205,9 @@ def judge_all(store: Store, api_key: str, profile: str, resume: str, pages: list
             continue
         status = READY if match.is_fit(verdict) else "unfit"
         reason = f"fit {verdict['fit']}, remote {verdict['remote']}: {verdict['reason']}"
-        store.record(page["url"], dou.SITE, page["company"], page["title"], status, reason, verdict["letter"])
-        log(f"{status}: {page['company']} | {page['title']} ({reason})")
+        store.record(page["url"], dou.SITE, page["company"], page["title"], status, reason, verdict["letter"],
+                     priority=verdict["priority"])
+        log(f"{status}: {page['company']} | {page['title']} ({reason}; priority {verdict['priority']})")
 
 
 def next_ready(store: Store) -> dict | None:
@@ -254,8 +256,8 @@ def run_dou(args) -> int:
         if not waiting:
             log("no vacancy fits this run")
             return 0
-        # The vacancy judged first goes first, whether it applies on DOU or on the company's site.
-        waiting.sort(key=lambda row: row["updated_ts"])
+        # The owner's priority first, then the vacancy judged first, on DOU or on the company's site.
+        waiting.sort(key=queue_order)
         candidate = waiting[0]
         if candidate["status"] != READY:
             if sites.send_external(store, api_key, facts, candidate, args) != sites.MODEL_UNAVAILABLE:
