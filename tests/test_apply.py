@@ -244,6 +244,10 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("the answers win", match.JUDGE_PROMPT)
         self.assertNotIn("not fully remote", match.JUDGE_PROMPT)
 
+    def test_the_answers_decide_the_level_before_the_profile(self):
+        self.assertIn("the level is one the engineer's answers do not accept", match.JUDGE_PROMPT)
+        self.assertIn("far below the salary expectations", match.JUDGE_PROMPT)
+
     def test_the_vacancy_is_fenced_as_data(self):
         captured = {}
 

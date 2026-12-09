@@ -59,8 +59,10 @@ Score the fit from 1 to 10. Score 6 or less when any of these holds:
 - its location or work format (remote, hybrid, office, where) is one the engineer's answers do not accept;
   where the answers and the profile disagree on location or format, the answers win;
 - it needs work authorization, citizenship or a security clearance the facts (CV and answers) do not give;
-- the level is below the levels the target profile names (for example junior, trainee, intern,
-  middle or regular when the profile asks for senior or lead), or the salary named is far below them;
+- the level is one the engineer's answers do not accept, or, when the answers say nothing about the
+  level, it is below the levels the target profile names (for example junior, trainee, intern, middle
+  or regular when the profile asks for senior or lead);
+- the salary named is far below the salary expectations in the engineer's answers;
 - the main stack is not one the CV shows in commercial work;
 - it is not a software engineering role (sales, recruiting, teaching, mentoring programmes).
 
