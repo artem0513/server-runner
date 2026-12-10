@@ -449,6 +449,14 @@ class BrowserOnDemandTest(unittest.TestCase):
         for flag in ("--mute-audio", "--disable-extensions", "--disable-sync", "--disable-component-update"):
             self.assertIn(flag, text)
 
+    def test_the_screen_listens_on_no_network_port(self):
+        # x11vnc has no password here: it must serve only its Unix socket, on IPv4 and IPv6 alike.
+        text = DESKTOP.read_text(encoding="utf-8")
+        start = text.index("\nx11vnc ")
+        command = text[start:text.index("&\n", start)]
+        for flag in ("-unixsock ", "-rfbport 0 ", "-noipv6 "):
+            self.assertIn(flag, command)
+
     def test_manual_runs_are_told_how_to_get_the_browser(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         manual = readme.index("post publish --dry-run")

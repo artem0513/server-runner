@@ -32,8 +32,10 @@ done
 openbox > "$HOME/logs/openbox.log" 2>&1 &
 pids+=("$!")
 
+# The screen is reached only through the Unix socket. "-rfbport 0" closes the IPv4 port alone:
+# without "-noipv6" x11vnc still listened on port 5900 of every IPv6 address, with no password.
 x11vnc -display "$display" -auth "$XAUTHORITY" -unixsock "$XDG_RUNTIME_DIR/rfb.sock" \
-    -rfbport 0 -forever -shared -noxdamage > "$HOME/logs/vnc.log" 2>&1 &
+    -rfbport 0 -noipv6 -forever -shared -noxdamage > "$HOME/logs/vnc.log" 2>&1 &
 pids+=("$!")
 PYTHONPATH=/opt/scout-browser/vendor python3 -c 'from websockify.websocketproxy import websockify_init; websockify_init()' --web=/usr/share/novnc --unix-listen="$XDG_RUNTIME_DIR/view.sock" \
     --unix-listen-mode=0600 --unix-target="$XDG_RUNTIME_DIR/rfb.sock" > "$HOME/logs/view.log" 2>&1 &
