@@ -454,7 +454,7 @@ class BrowserOnDemandTest(unittest.TestCase):
         text = DESKTOP.read_text(encoding="utf-8")
         start = text.index("\nx11vnc ")
         command = text[start:text.index("&\n", start)]
-        for flag in ("-unixsock ", "-rfbport 0 ", "-noipv6 "):
+        for flag in ("-unixsock ", "-rfbport 0 ", "-rfbportv6 -1 ", "-noipv6 "):
             self.assertIn(flag, command)
 
     def test_manual_runs_are_told_how_to_get_the_browser(self):
