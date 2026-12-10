@@ -27,6 +27,16 @@ ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post engage
 # Up to 30 minutes waiting for the browser, then a few model calls and paused actions.
 TimeoutStartSec=7200
 UMask=0022
+# Isolation: the job writes only /var/lib/server-runner and /run/lock, gets its own /tmp and cannot
+# gain privileges. One memory cap for every job keeps a runaway one from starving the other
+# services on this server. Runs peak under 70 MB; the image jobs (post, collect) may need about
+# 1.8 GB for the largest image Pillow still decodes (about 179 MP).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/server-runner /run/lock
+PrivateTmp=yes
+MemoryMax=2G
 # Texts whose send button was pressed are recorded and never sent again (runner/poster/engage.py).
 # A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
 Restart=on-failure

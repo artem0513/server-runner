@@ -7,6 +7,8 @@ import importlib.util
 import io
 import json
 import random
+import re
+import shlex
 import sys
 import tempfile
 import types
@@ -25,6 +27,7 @@ from runner.scout.invite_store import InviteStore  # noqa: E402
 POSTER_MODULES = ("runner.poster.poster", "runner.poster.images", "runner.poster.content", "runner.poster.store")
 UNITS = ROOT / "deploy" / "systemd"
 DESKTOP = ROOT / "deploy" / "scout-browser" / "desktop-session.sh"
+JOBS = ("apply-dou", "collect", "engage", "invite", "metrics", "post", "scout")
 _modules_patch = None
 content = images = poster = None
 
@@ -457,6 +460,16 @@ class BrowserOnDemandTest(unittest.TestCase):
         for flag in ("-unixsock ", "-rfbport 0 ", "-rfbportv6 -1 ", "-noipv6 "):
             self.assertIn(flag, command)
 
+    def test_chrome_refuses_devtools_connections_opened_by_web_pages(self):
+        # A page from another site sends its own Origin header; Chrome refuses those without this flag.
+        text = DESKTOP.read_text(encoding="utf-8")
+        start = text.index("\ngoogle-chrome-stable ")
+        flags = shlex.split(text[start:text.index(" >", start)].replace("\\\n", " "))[1:]
+        self.assertFalse([flag for flag in flags if flag.startswith("--remote-allow-origins")])
+        self.assertIn("--remote-debugging-port=9222", flags)
+        # Two flags without a space between them would make one flag Chrome does not know.
+        self.assertFalse([flag for flag in flags if flag.count("--") > 1 and not flag.startswith("--js-flags=")])
+
     def test_manual_runs_are_told_how_to_get_the_browser(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         manual = readme.index("post publish --dry-run")
@@ -479,6 +492,36 @@ class BrowserOnDemandTest(unittest.TestCase):
         disable = text.index('"$SYSTEMCTL" disable scout-browser.service')
         self.assertLess(text.index('install -m 0644 "$SOURCE"/deploy/systemd/'), disable)
         self.assertLess(disable, text.index('"$SYSTEMCTL" daemon-reload\n'))
+
+
+class JobIsolationTest(unittest.TestCase):
+    def test_every_job_is_isolated_and_capped_in_memory(self):
+        for job in JOBS:
+            with self.subTest(job=job):
+                values = unit(f"server-runner-{job}.service")
+                for key, value in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"),
+                                   ("PrivateTmp", "yes"), ("MemoryMax", "2G")):
+                    self.assertEqual(values.get(key), [value], key)
+
+    def test_the_job_data_and_the_browser_lock_stay_writable(self):
+        # Where the code writes: its default data folders, the databases the units name and the lock.
+        data = set()
+        for source in (ROOT / "runner").rglob("*.py"):
+            data.update(re.findall(r'os\.environ\.get\("\w+_DATA", "([^"]+)"\)', source.read_text(encoding="utf-8")))
+        self.assertIn("/var/lib/server-runner", data)
+        lock_source = (ROOT / "runner" / "browser" / "lock.py").read_text(encoding="utf-8")
+        self.assertIn('Path("/run/lock/linkedin-browser.lock")', lock_source)
+        for job in JOBS:
+            with self.subTest(job=job):
+                values = unit(f"server-runner-{job}.service")
+                writable = values["ReadWritePaths"][0].split()
+                written = set(data)
+                for line in values.get("ExecStart", []):
+                    written.update(str(Path(path).parent.as_posix()) for path in re.findall(r"--db (\S+)", line))
+                if "scout-browser.service" in " ".join(values.get("Wants", [])):
+                    written.add("/run/lock/linkedin-browser.lock")
+                for path in written:
+                    self.assertTrue(any(path == top or path.startswith(top + "/") for top in writable), path)
 
 
 class RecordingBrowser:

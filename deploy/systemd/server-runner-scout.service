@@ -15,6 +15,16 @@ Environment=TZ=Europe/Bucharest
 LoadCredential=deepseek-api-key:/etc/server-runner/deepseek-api-key
 ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py scout --db /var/lib/server-runner/scout/scout.sqlite3 run --profile /var/lib/server-runner/scout/profile.local.md --deepseek-key-file %d/deepseek-api-key --mode profiles
 UMask=0077
+# Isolation: the job writes only /var/lib/server-runner, gets its own /tmp and cannot
+# gain privileges. One memory cap for every job keeps a runaway one from starving the other
+# services on this server. Runs peak under 70 MB; the image jobs (post, collect) may need about
+# 1.8 GB for the largest image Pillow still decodes (about 179 MP).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/server-runner
+PrivateTmp=yes
+MemoryMax=2G
 # A failed model search is tried again.
 Restart=on-failure
 RestartSec=15min

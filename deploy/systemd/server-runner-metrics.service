@@ -23,6 +23,16 @@ ExecStart=/usr/bin/flock -w 900 /run/lock/linkedin-browser.lock /usr/bin/python3
 ExecStart=/usr/bin/flock -w 900 /run/lock/linkedin-browser.lock /usr/bin/python3 -B /opt/server-runner/server_runner.py post insights
 TimeoutStartSec=1800
 UMask=0022
+# Isolation: the job writes only /var/lib/server-runner and /run/lock, gets its own /tmp and cannot
+# gain privileges. One memory cap for every job keeps a runaway one from starving the other
+# services on this server. Runs peak under 70 MB; the image jobs (post, collect) may need about
+# 1.8 GB for the largest image Pillow still decodes (about 179 MP).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/server-runner /run/lock
+PrivateTmp=yes
+MemoryMax=2G
 # A failed run is tried again; every attempt gets a fresh browser through ExecStartPre.
 Restart=on-failure
 RestartSec=15min

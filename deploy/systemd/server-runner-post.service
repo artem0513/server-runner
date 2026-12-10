@@ -30,6 +30,16 @@ ExecStart=/usr/bin/python3 -B /opt/server-runner/server_runner.py post publish
 # (PUBLISH_LOCK_WAIT_SECONDS), and the publishing itself.
 TimeoutStartSec=32400
 UMask=0022
+# Isolation: the job writes only /var/lib/server-runner and /run/lock, gets its own /tmp and cannot
+# gain privileges. One memory cap for every job keeps a runaway one from starving the other
+# services on this server. Runs peak under 70 MB; the image jobs (post, collect) may need about
+# 1.8 GB for the largest image Pillow still decodes (about 179 MP).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/server-runner /run/lock
+PrivateTmp=yes
+MemoryMax=2G
 # A retry first looks up a post whose Post press was not confirmed, and never adds a second post
 # on a day one went out (runner/poster/poster.py).
 # A failed run is tried again; every attempt gets a fresh browser through ExecStartPre. Twenty

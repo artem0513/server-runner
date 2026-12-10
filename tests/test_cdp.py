@@ -135,6 +135,8 @@ class WireTest(unittest.TestCase):
         self.assertIsNone(browser.error)
         self.assertIn("GET /devtools/page/TEST HTTP/1.1", browser.request)
         self.assertIn("Sec-WebSocket-Version: 13", browser.request)
+        # Chrome runs without --remote-allow-origins: a handshake with an Origin header would be refused.
+        self.assertNotIn("origin:", browser.request.lower())
         self.assertEqual(value, "x" * 70000)
         opcode, request = browser.received[0]
         self.assertEqual(opcode, TEXT)
