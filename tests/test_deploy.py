@@ -229,6 +229,15 @@ class InstallRevisionTest(unittest.TestCase):
         self.assertFalse((self.app().parent / "server-runner.new").exists())
         self.assertNotIn("daemon-reload", self.systemctl_calls())
 
+    def test_a_running_application_refuses_the_deploy(self):
+        # A oneshot job reports "activating" for as long as it runs.
+        self.previous_install()
+        (self.states / "server-runner-apply-dou.service").write_text("activating\n", encoding="utf-8")
+        result = self.install()
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("server-runner-apply-dou(activating)", result.stderr)
+        self.assertEqual((self.app() / "server_runner.py").read_text(encoding="utf-8"), "old code\n")
+
     def test_a_held_browser_lock_refuses_the_deploy(self):
         self.previous_install()
         lock = self.prefix / "run/lock/linkedin-browser.lock"
@@ -397,6 +406,12 @@ class DeployDocsTest(unittest.TestCase):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("tools/deploy.py", text)
         self.assertNotIn("cp -a server_runner.py runner README.md profile.example.md /opt/server-runner/", text)
+
+    def test_the_busy_check_covers_every_job_unit(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        listed = text[text.index("\nJOBS=(") + len("\nJOBS=("):text.index(")", text.index("\nJOBS=("))].split()
+        units = sorted(path.stem for path in (ROOT / "deploy" / "systemd").glob("server-runner-*.service"))
+        self.assertEqual(sorted(listed), units)
 
 
 def real_systemd_missing():
