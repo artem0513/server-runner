@@ -60,6 +60,11 @@ ALT_TEXT_AREA = 'textarea[placeholder*="describe" i]'
 ALT_TEXT_CONFIRM_LABELS = ("Add", "Save")
 IMAGE_NEXT_LABEL = "Next"
 POST_LABEL = "Post"
+POLL_LABELS = ("Create a poll", "Poll", "Add a poll")
+MORE_POST_LABELS = ("Expand content types", "More", "More options", "Add more", "More post options", "Show more options")
+POLL_ADD_LABELS = ("Add option", "Add an option")
+POLL_DONE_LABELS = ("Done",)
+POLL_FIELDS = 'textarea, input:not([type]), input[type="text"]'
 POST_DONE_TEXTS = ("Post successful", "View post")
 # The success toast's link text; only this link is trusted as the new post's address.
 POST_VIEW_LABEL = "View post"

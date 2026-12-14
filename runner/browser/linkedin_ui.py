@@ -168,10 +168,71 @@ def attach_image(session: cdp.Session, image_path: str | Path, alt_text: str = "
         raise PublishError("composer did not come back after the image step")
 
 
-def prepare(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "") -> None:
+def _poll_button(session, labels, timeout=0):
+    expression = f"""(() => {{
+        const dialog = Array.from(document.querySelectorAll({DIALOG_JS})).filter(d => d.getClientRects().length).at(-1);
+        if (!dialog) return false;
+        const names = {json.dumps(labels)}.map(s => s.toLowerCase());
+        const match = b => [b.ariaLabel, b.title, b.innerText, b.getAttribute('data-view-name')]
+            .some(s => s && names.includes(s.replace(/^\\s*\\+\\s*/, '').trim().toLowerCase()));
+        const button = Array.from(dialog.querySelectorAll('button,[role=button],a[aria-label]'))
+            .find(b => b.getClientRects().length && !b.disabled && match(b));
+        if (!button) return false;
+        button.click();
+        return true;
+    }})()"""
+    return session.wait_for(expression, timeout=timeout) if timeout else session.evaluate(expression)
+
+
+def attach_poll(session, poll):
+    if not _poll_button(session, page.POLL_LABELS):
+        if not _poll_button(session, page.MORE_POST_LABELS):
+            raise PublishError("poll controls not found")
+        if not _poll_button(session, page.POLL_LABELS, timeout=5):
+            raise PublishError("poll control is unavailable")
+    fields = f"""Array.from(document.querySelectorAll({DIALOG_JS})).filter(d => d.getClientRects().length)
+        .slice(-1).flatMap(d => Array.from(d.querySelectorAll({json.dumps(page.POLL_FIELDS)})))
+        .filter(e => e.getClientRects().length && !e.disabled)"""
+    values = [poll["question"], *poll["options"]]
+    if not session.wait_for(f"{fields}.length >= 3", timeout=10):
+        raise PublishError("poll fields not found")
+    for index, value in enumerate(values):
+        if session.evaluate(f"{fields}.length") <= index:
+            if not _poll_button(session, page.POLL_ADD_LABELS) or not session.wait_for(
+                    f"{fields}.length > {index}", timeout=5):
+                raise PublishError("could not add a poll option")
+        if not session.evaluate(f"""(() => {{
+            const field = {fields}[{index}];
+            if (!field || field.value) return false;
+            field.focus();
+            return document.activeElement === field;
+        }})()"""):
+            raise PublishError("unexpected poll field")
+        session.insert_text(value)
+    if not session.evaluate(f"JSON.stringify({fields}.map(e => e.value)) === JSON.stringify({json.dumps(values)})"):
+        raise PublishError("poll fields differ from the approved choices")
+    if not _poll_button(session, page.POLL_DONE_LABELS):
+        raise PublishError("could not confirm poll")
+    if not session.wait_for(f"""(() => {{
+        const editor = document.querySelector({EDITOR_JS});
+        const dialog = editor?.closest({DIALOG_JS});
+        if (!dialog || {fields}.length) return false;
+        const preview = dialog.innerText.split('\\n').map(s => s.trim());
+        return {json.dumps(values)}.every(s => preview.includes(s));
+    }})()""", timeout=8):
+        raise PublishError("poll preview incomplete")
+
+
+def prepare(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "", *, poll=None) -> None:
+    if poll is not None and image_path:
+        raise PublishError("a poll cannot have an image")
     open_composer(session)
     write_text(session, text)
-    if image_path:
+    if poll is not None:
+        attach_poll(session, poll)
+        if session.evaluate(f"document.querySelector({EDITOR_JS})?.innerText.trim()") != text.strip():
+            raise PublishError("poll introduction changed in preview")
+    elif image_path:
         attach_image(session, image_path, alt_text)
 
 
@@ -192,9 +253,9 @@ def _toast_url(session: cdp.Session) -> str:
     return str(href or "")
 
 
-def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "") -> str:
+def publish(session: cdp.Session, text: str, image_path: str | Path | None, alt_text: str = "", *, poll=None) -> str:
     """Publish and return the new post's URL from the success toast, or "" when the toast has none."""
-    prepare(session, text, image_path, alt_text)
+    prepare(session, text, image_path, alt_text, poll=poll)
     if not _click_label(session, page.POST_LABEL):
         raise PublishError("Post button is not clickable")
     try:

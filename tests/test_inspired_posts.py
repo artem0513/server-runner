@@ -448,6 +448,15 @@ class WriteTest(unittest.TestCase):
                 inspire.write("key", "style", self.item(), [])
         self.assertEqual(call.call_count, inspire.DRAFTS)
 
+    def test_a_marked_image_needs_no_image_query(self):
+        item = self.item()
+        item.update(media="image", analysis={"media_allowed": True, "media_clean": False})
+        prompt = inspire._prompt(item, "", [])
+        self.assertIn("A new diagram", prompt)
+        text = "Ran this exact interview loop last spring. The whiteboard won, but only just."
+        with patch.object(inspire.content, "complete", return_value=json.dumps({"text": text})):
+            self.assertEqual(inspire._draft("key", prompt, item)["image_queries"], [])
+
     def test_with_its_own_image_a_short_text_needs_no_image_query(self):
         text = "Ran this exact interview loop last spring. The whiteboard won, but only just."
         result, call = self.run_write([{"title": "t", "text": text}] * 3, 9, reused=True)
@@ -532,11 +541,15 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
         self.assertEqual(self.events, ["lock", "unlock"])
 
-    def test_an_image_with_author_marks_gets_a_found_image_instead(self):
-        self.add("v", "image", clean=False)
-        own, _, search = self.run_publish()
-        search.assert_called_once()
+    def test_an_image_with_author_marks_gets_an_original_diagram(self):
+        image = self.add("v", "image", clean=False)
+        with patch.object(poster, "illustrate", return_value=self.picked) as draw:
+            own, _, search = self.run_publish()
+        search.assert_not_called()
+        self.assertIn("a meme about interviews", draw.call_args.args)
+        self.assertNotEqual(own.call_args.args[2], str(image))
         self.assertEqual(own.call_args.args[1:3], (OWN_TEXT, self.picked["path"]))
+        self.assertEqual(image.read_bytes(), b"jpeg")
 
     def test_a_post_with_its_own_image_goes_before_a_more_popular_text_post(self):
         self.add("t", "text", reactions=5000)
@@ -554,13 +567,18 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(own.call_args.args[2], str(image))
         self.assertTrue(self.store.inspirations("used")[0]["analysis"]["media_clean"])
 
-    def test_an_old_image_found_marked_on_its_check_gets_a_found_image(self):
+    def test_an_old_marked_image_becomes_a_poll_when_drawing_fails(self):
         self.add("v", "image", checked=False)
         with patch.object(poster.inspire, "check_media", return_value={
                 "media_allowed": True, "media_clean": False, "media_what": "a meme", "media_check": "a watermark"}):
-            own, _, search = self.run_publish()
-        search.assert_called_once()
-        self.assertEqual(own.call_args.args[2], self.picked["path"])
+            with patch.object(poster, "illustrate", side_effect=poster.images.ImageError("not suitable")), \
+                    patch.object(poster.content, "make_poll", return_value=POLL):
+                own, _, search = self.run_publish()
+        search.assert_not_called()
+        self.assertIsNone(own.call_args.args[2])
+        self.assertEqual(own.call_args.kwargs["poll"], POLL)
+        self.assertEqual(self.store.recent()[0]["format"], "poll")
+        self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
 
     def test_the_collect_job_starts_the_browser_itself(self):
         unit = (ROOT / "deploy/systemd/server-runner-collect.service").read_text(encoding="utf-8")
@@ -579,7 +597,9 @@ class PublishTest(unittest.TestCase):
             if args[0] == "Interview loops":
                 raise poster.images.ImageError("nothing")
             return dict(self.picked)
-        own, _, _ = self.run_publish(find_image=no_image)
+        with patch.object(poster, "illustrate", side_effect=poster.images.ImageError("bad chart")), \
+                patch.object(poster.content, "make_poll", side_effect=content.LLMError("invalid poll")):
+            own, _, _ = self.run_publish(find_image=no_image)
         self.assertEqual(own.call_args.args[1], "A topic post")
         self.assertEqual(self.store.inspirations("failed")[0]["key"], "t")
 
@@ -597,7 +617,11 @@ class PublishTest(unittest.TestCase):
             if args[0] == "Interview loops":
                 raise poster.images.ImageError("nothing")
             return dict(self.picked)
-        self.run_publish(dry_run=True, find_image=no_image)
+        with patch.object(poster, "illustrate", side_effect=poster.images.ImageError("bad chart")), \
+                patch.object(poster.content, "make_poll", return_value=POLL):
+            own, prepared, _ = self.run_publish(dry_run=True, find_image=no_image)
+        own.assert_not_called()
+        self.assertEqual(prepared.call_args.kwargs["poll"], POLL)
         self.assertEqual([row["key"] for row in self.store.inspirations("allowed")], ["t"])
 
     def test_a_forced_topic_or_the_flag_skips_the_collected_posts(self):
@@ -610,6 +634,10 @@ class PublishTest(unittest.TestCase):
             source = Path(module.__file__).read_text(encoding="utf-8").lower()
             self.assertNotIn("repost_with", source)
             self.assertNotIn("instantly", source)
+
+
+POLL = {"question": "Which interview format works best?", "options": ["Pairing", "Design", "Quiz", "Code review"],
+        "intro": "An interview can test recall or the ability to reason about a real problem."}
 
 
 class CollectCommandTest(PublishTest):

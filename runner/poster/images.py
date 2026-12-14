@@ -1,6 +1,6 @@
-"""Find a real, human-made image on the open web for a post.
+"""Find a real image or render a new diagram for a post.
 
-The image is never generated: candidates come from Wikimedia Commons and
+Search candidates come from Wikimedia Commons and
 Openverse (Creative Commons catalogs) and are downloaded as-is, then only
 re-encoded/resized. API answers are throttled and retried because both
 services return JSON errors under burst load.
@@ -253,6 +253,45 @@ def find_image(topic: str, queries: list[str], workdir: Path, vision_check, max_
         if checked >= max_checks:
             break
     raise ImageError(f"no relevant image found for {topic!r}; checked {checked} candidates")
+
+
+DIAGRAM_SIZE = (1200, 1000)
+DIAGRAM_FONTS = ("arial.ttf", "arialbd.ttf") if os.name == "nt" else ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
+
+
+def render_diagram(plan: dict, workdir: Path) -> Path:
+    from PIL import ImageDraw, ImageFont
+
+    def label(x, y, text, width, size, color, bold=False):
+        while size >= 23:
+            font = ImageFont.truetype(DIAGRAM_FONTS[int(bold)], size)
+            if draw.textlength(text, font=font) <= width:
+                draw.text((x, y), text, font=font, fill=color, anchor="lm")
+                return
+            size -= 1
+        raise ImageError("diagram text does not fit")
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    picture = Image.new("RGB", DIAGRAM_SIZE, "#102636")
+    draw = ImageDraw.Draw(picture)
+    mint = "#6CE3BB"
+    draw.rounded_rectangle((70, 61, 110, 75), 7, fill=mint)
+    label(130, 68, "ENGINEERING NOTES", 550, 25, mint, True)
+    label(68, 153, plan["title"], 1060, 62, "#FFFFFF", True)
+    for index, (heading, detail) in enumerate(plan["steps"]):
+        y = 245 + 238 * index
+        if index:
+            draw.line((149, y - 64, 149, y - 18), fill=mint, width=5)
+            draw.polygon([(136, y - 25), (162, y - 25), (149, y - 9)], fill=mint)
+        draw.rounded_rectangle((68, y, 1132, y + 174), 26, fill="#F4F8F9")
+        draw.ellipse((101, y + 39, 197, y + 135), fill=mint)
+        label(122, y + 87, f"{index + 1:02d}", 60, 36, "#102636", True)
+        label(237, y + 56, heading, 855, 42, "#102636", True)
+        label(237, y + 116, detail, 855, 32, "#284659")
+    path = workdir / f"diagram-{time.time_ns()}.jpg"
+    picture.save(path, "JPEG", quality=94, optimize=True)
+    path.chmod(0o644)
+    return path
 
 
 def describe(candidate: dict) -> str:

@@ -321,10 +321,76 @@ class PublishFailureTest(TemporaryStore):
         self.assertEqual(self.store.recent(), [])
         self.assertEqual(self.events, ["lock", "tidy", "unlock"])
 
-    def test_no_image_for_any_topic_publishes_nothing(self):
+    diagram = {"title": "A queue under load", "steps": [
+        {"label": "Enqueue", "detail": "Traffic rises."},
+        {"label": "Wait", "detail": "Workers are busy."},
+        {"label": "Drain", "detail": "More workers take jobs."}]}
+    poll = {"intro": "Our queue is growing during a traffic spike.",
+            "question": "What would you check first?",
+            "options": ["Queue depth", "Message age", "Retry count", "Throughput"]}
+
+    def test_original_diagram_is_rendered_and_checked(self):
+        if not hasattr(poster.images.Image, "open"):
+            self.skipTest("Pillow unavailable")
+        with patch.object(poster.content, "_visual_data", return_value=self.diagram) as model, \
+                patch.object(poster.content, "vision_check", return_value=(True, "ok")) as vision:
+            post, picked, alt = poster.original_or_poll("key", {"text": "Queues"}, "traffic spike")
+        self.assertIn("traffic spike", model.call_args.args[1])
+        path = Path(picked["path"])
+        vision.assert_called_once_with("key", path, "Queues")
+        with poster.images.Image.open(path) as image:
+            self.assertEqual(image.size, (1200, 1000))
+            self.assertEqual(image.format, "JPEG")
+        self.assertIn("Workers are busy.", alt)
+        self.assertEqual(post["image_license"], "original")
+
+    def test_rejected_diagram_becomes_one_reviewed_poll_even_on_retry(self):
+        args = argparse.Namespace(topic=None, format=None, dry_run=False)
+        rejected = self.root / "rejected.jpg"
+        rejected.touch()
+        with patch.object(poster.images, "find_image", side_effect=poster.images.ImageError("no image")), \
+                patch.object(poster.content, "_visual_data", side_effect=[self.diagram, self.poll]), \
+                patch.object(poster.images, "render_diagram", return_value=rejected), \
+                patch.object(poster.content, "vision_check", return_value=(False, "unrelated")), \
+                patch.object(poster.policy, "judge", return_value={"allow": True}) as policy, \
+                patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/3") as send, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            poster.publish(args)
+            poster.publish(args)
+        self.assertFalse(rejected.exists())
+        self.assertEqual(policy.call_args.args[2].splitlines(),
+                         [self.poll["intro"], self.poll["question"], *self.poll["options"]])
+        send.assert_called_once_with(self.session, self.poll["intro"], None, "", poll=self.poll)
+        self.assertEqual(self.store.recent()[0]["format"], "poll")
+
+    def test_policy_can_stop_a_poll_before_the_browser(self):
+        with patch.object(poster.images, "find_image", side_effect=poster.images.ImageError("no image")), \
+                patch.object(poster.content, "_visual_data", side_effect=[{}, self.poll]), \
+                patch.object(poster.policy, "judge", return_value={"allow": False, "category": "blocked",
+                                                                 "reason": "bad option"}), \
+                patch.object(poster.cdp, "attach") as attach, contextlib.redirect_stderr(io.StringIO()):
+            poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
+        attach.assert_not_called()
+        self.assertEqual(self.store.recent(), [])
+
+    def test_invalid_polls_and_provider_outage(self):
+        for bad in ({"question": "Not a question"}, {"question": "q" * 140 + "?"},
+                    {"options": ["A", "B", "C", " a "]}, {"options": ["A", "B", "C"]},
+                    {"options": ["A", "B", "C", "z" * 31]}, {"intro": "https://example.invalid"}):
+            with self.subTest(bad=bad), patch.object(poster.content, "_visual_data", return_value=self.poll | bad), \
+                    self.assertRaises(poster.content.LLMError):
+                poster.content.make_poll("key", "text")
+        with patch.object(poster.content, "_visual_data", side_effect=poster.content.APIError("offline")), \
+                patch.object(poster.content, "make_poll") as poll, self.assertRaises(poster.content.APIError):
+            poster.original_or_poll("key", {"text": "Queues"})
+        poll.assert_not_called()
+
+    def test_no_image_and_no_valid_poll_publish_nothing(self):
         def no_image(*args, **kwargs):
             raise poster.images.ImageError("no relevant image")
         with patch.object(poster.images, "find_image", side_effect=no_image) as finder, \
+                patch.object(poster, "illustrate", side_effect=images.ImageError("bad chart")), \
+                patch.object(content, "make_poll", side_effect=content.LLMError("bad poll")), \
                 patch.object(poster.linkedin_ui, "publish") as publish, \
                 patch.object(poster.cdp, "attach") as attach, \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -529,6 +595,8 @@ class PublishFailureTest(TemporaryStore):
                 raise poster.images.ImageError("no relevant image")
             return dict(found)
         with patch.object(poster.images, "find_image", side_effect=find_image), \
+                patch.object(poster, "illustrate", side_effect=images.ImageError("bad chart")), \
+                patch.object(content, "make_poll", side_effect=content.LLMError("bad poll")), \
                 patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/p/9"), \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))

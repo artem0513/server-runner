@@ -52,10 +52,32 @@ COMPOSER = """<!doctype html><html><head><meta charset="utf-8"></head><body>
 <dialog open data-testid="dialog" style="position:static">
   <div class="ProseMirror" contenteditable="true" style="min-height:40px"></div>
   <button aria-label="Media"><span>Media</span></button>
+  <button aria-label="Expand content types" onclick="document.getElementById('poll').hidden=false">+</button>
+  <a hidden id="poll" aria-label="Poll" onclick="showPoll()">Poll</a>
   <button id="post">Post</button>
 </dialog>
 <script>
 window.__result = {};
+function showPoll() {
+  const form = document.createElement('dialog');
+  form.dataset.testid = 'dialog';
+  form.innerHTML = '<textarea maxlength="140"></textarea><input maxlength="30"><input maxlength="30">' +
+    '<button id="add">+ Add option</button><button id="done">Done</button>';
+  document.body.appendChild(form);
+  form.showModal();
+  form.querySelector('#add').onclick = () => form.querySelector('#add').before(document.createElement('input'));
+  form.querySelector('#done').onclick = () => {
+    const values = Array.from(form.querySelectorAll('textarea,input'), e => e.value);
+    window.__result.poll = values;
+    form.remove();
+    if (location.search.includes('missing')) values.pop();
+    for (const value of values) {
+      const line = document.createElement('p');
+      line.textContent = value;
+      dialog.appendChild(line);
+    }
+  };
+}
 const stuck = location.search.includes('stuck');
 const dialog = document.querySelector('dialog');
 const step = document.getElementById('image-step');
@@ -388,6 +410,20 @@ class PageScriptTest(unittest.TestCase):
         with self.assertRaisesRegex(linkedin_ui.PublishError, "not confirmed"):
             linkedin_ui.publish(self.session, "A short post about caches.", None)
         self.assertEqual(self.result()["text"].strip(), "A short post about caches.")
+
+    def test_native_poll_and_no_post_when_attachment_is_incomplete(self):
+        question = "Which part is saturated?"
+        options = ["Queue", "Connection pool", "Worker", "Disk"]
+        poll = {"question": question, "options": options}
+        self.use(COMPOSE_URL=self.url("composer.html"))
+        url = linkedin_ui.publish(self.session, "Diagnose this slowdown.", None, poll=poll)
+        self.assertIn("999", url)
+        self.assertEqual(self.result()["poll"], [question, *options])
+        self.assertNotIn("file", self.result())
+        self.use(COMPOSE_URL=self.url("composer.html", "?missing"))
+        with self.assertRaises(linkedin_ui.PublishError):
+            linkedin_ui.publish(self.session, "Diagnose this slowdown.", None, poll=poll)
+        self.assertNotIn("text", self.result())
 
     def test_a_missing_composer_is_a_publish_error(self):
         self.use(COMPOSE_URL=self.url("metrics.html"))

@@ -234,6 +234,42 @@ def save_post_image(item: dict) -> str:
         raw.unlink(missing_ok=True)
 
 
+def illustrate(api_key, post, idea):
+    plan = content.diagram_plan(api_key, post["text"], idea)
+    labels = [plan["title"], *(" / ".join(step) for step in plan["steps"])]
+    description = ". ".join(label.rstrip(".") for label in labels)
+    path = images.render_diagram(plan, IMAGE_DIR)
+    try:
+        relevant, _ = content.vision_check(api_key, path, post["text"])
+        if not relevant:
+            raise images.ImageError("diagram rejected by vision check")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return {"title": plan["title"], "path": str(path), "relevance": description, "source": "Original diagram",
+            "license": "original"}
+
+
+def original_or_poll(api_key, post, idea=""):
+    try:
+        picked = illustrate(api_key, post, idea)
+    except content.APIError:
+        raise
+    except (content.LLMError, images.ImageError, OSError) as error:
+        log(f"no suitable diagram: {error}; preparing a poll")
+        try:
+            poll = content.make_poll(api_key, post["text"])
+        except content.APIError:
+            raise
+        except content.LLMError as error:
+            log(f"no suitable poll: {error}")
+            return None
+        post.update(format="poll", text=poll["intro"], poll=poll)
+        return post, {"title": "LinkedIn poll", "path": None}, ""
+    post.update(image_path=picked["path"], image_title=picked["title"], image_license=picked["license"])
+    return post, picked, image_alt_text(picked)
+
+
 def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
                       dry_run: bool = False):
     """A popular post reworked as the owner's own: (post, picked, alt), or None when none worked.
@@ -256,8 +292,11 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
         if time.monotonic() >= deadline:
             return None
         reused = inspire.image_reusable(item)
+        analysis = item["analysis"]
+        marked = inspire.needs_diagram(item)
+        mode = "its image" if reused else "original diagram" if marked else "image search"
         log(f"adapting the post by {item['author']} ({item['reactions']}/{item['comments']}, {item['media']}, "
-            f"{'its image' if reused else 'image search'}): {item['analysis'].get('idea', '')}")
+            f"{mode}): {analysis.get('idea', '')}")
         try:
             draft = inspire.write(api_key, style, item, recent)
         except content.APIError:
@@ -276,6 +315,13 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
                         image_credit="", image_license="")
             return post, picked, image_alt_text(picked)
 
+        if marked:
+            result = original_or_poll(api_key, post, analysis.get("media_what", ""))
+            if result:
+                return result
+            failed(item["key"], "no suitable diagram or poll")
+            continue
+
         def vision(path, subject, _title=draft["topic"]):
             return content.vision_check(api_key, path, f"{_title}. {subject}")
 
@@ -283,6 +329,9 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             found = images.find_image(draft["topic"], draft["image_queries"], IMAGE_DIR, vision)
         except images.ImageError as error:
             log(f"no usable image: {error}")
+            result = original_or_poll(api_key, post)
+            if result:
+                return result
             failed(item["key"], f"no image: {error}")
             continue
         post.update(image_path=found["path"], image_title=found["title"], image_page=found.get("page_url", ""),
@@ -357,7 +406,12 @@ def publish(args) -> None:
     if chosen is None:
         chosen = from_topics(args, api_key, style, store, recent, deadline)
     post, picked, alt = chosen
-    verdict = policy.judge(api_key, "post", post["text"], post["topic"])
+    review_text = post["text"]
+    if "poll" in post:
+        review_text = "\n".join([review_text, post["poll"]["question"], *post["poll"]["options"]])
+    elif picked.get("license") == "original":
+        review_text += "\n" + alt
+    verdict = policy.judge(api_key, "post", review_text, post["topic"])
     if not verdict["allow"]:
         log(f"post skipped by policy: {verdict['category']} ({verdict['reason']})")
         return
@@ -406,12 +460,16 @@ def from_topics(args, api_key: str, style: str, store: Store, recent: list[dict]
             found = images.find_image(candidate.get("topic_title") or topic, queries, IMAGE_DIR, vision)
         except images.ImageError as error:
             log(f"no usable image: {error}")
+            result = original_or_poll(api_key, {"topic": topic, "format": candidate["format"],
+                                                "text": candidate["text"].strip()})
+            if result:
+                return result
             store.record_topic_failure(topic)
             continue
         draft, picked = candidate, found
         break
     if not draft or not picked:
-        raise SystemExit("could not pair any topic with a real image")
+        raise SystemExit("no suitable illustrated post or poll")
 
     log(f"image: {picked['title']} ({picked['source']}, {picked['license']}) match={picked.get('relevance')}")
 
@@ -444,12 +502,13 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             # Marked before the press: if the job dies around it, the next try looks the post up first.
             store.mark_unconfirmed(post_id)
         text = post["text"]
+        attachment = {"poll": post["poll"]} if "poll" in post else {}
         try:
             if args.dry_run:
-                linkedin_ui.prepare(session, text, picked["path"], alt)
+                linkedin_ui.prepare(session, text, picked["path"], alt, **attachment)
                 url = ""
             else:
-                url = linkedin_ui.publish(session, text, picked["path"], alt)
+                url = linkedin_ui.publish(session, text, picked["path"], alt, **attachment)
         except linkedin_ui.PublishUnconfirmed:
             Recorder("publish", DIAGNOSTICS_DIR).capture(session, "publish-unconfirmed")
             store.mark_unconfirmed(post_id)
@@ -469,7 +528,7 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             session.screenshot(str(shot))
             session.navigate(page.FEED_URL)
             print(json.dumps({"status": "dry_run", "post_id": post_id, "screenshot": str(shot),
-                              "text": text, "image": picked["title"], "alt": alt,
+                              "text": text, "image": picked["title"], "alt": alt, **attachment,
                               "image_page": picked.get("page_url", "")}, ensure_ascii=False, indent=2))
             return
         # From here the post is on LinkedIn: it stays published even if its URL is not found yet.
@@ -483,7 +542,7 @@ def publish_in_browser(args, store: Store, post: dict, picked: dict, alt: str) -
             except Exception as error:  # noqa: BLE001 - metrics will look for it again
                 log(f"published, URL not found yet: {error}")
         print(json.dumps({"status": "published", "post_id": post_id, "url": url,
-                          "text": text, "image": picked["title"]}, ensure_ascii=False, indent=2))
+                          "text": text, "image": picked["title"], **attachment}, ensure_ascii=False, indent=2))
     finally:
         session.close()
 

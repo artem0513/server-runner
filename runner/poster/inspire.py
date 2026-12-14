@@ -153,6 +153,12 @@ def image_reusable(item: dict) -> bool:
             and Path(item["media_path"]).is_file())
 
 
+def needs_diagram(item: dict) -> bool:
+    analysis = item.get("analysis") or {}
+    return (item.get("media") in REUSABLE_MEDIA and analysis.get("media_allowed") is True
+            and analysis.get("media_clean") is False)
+
+
 def check_media(api_key: str, image_path: Path) -> dict:
     """The image against the topic rules and for author marks; anything unclear counts against it."""
     payload = base64.b64encode(Path(image_path).read_bytes()).decode()
@@ -270,8 +276,12 @@ def _original(item: dict) -> str:
 def _prompt(item: dict, style: str, recent: list[dict]) -> str:
     analysis = item.get("analysis") or {}
     history = "\n".join(f"- {post['topic']}: {post['text'][:90]!r}" for post in recent[:8]) or "- none yet"
-    image = (f"The post will carry the original's image: {analysis.get('media_what', '')}"
-             if image_reusable(item) else "The post will get its own image from a search: give the image queries.")
+    if image_reusable(item):
+        image = f"The post will carry the original's image: {analysis.get('media_what', '')}"
+    elif needs_diagram(item):
+        image = "A new diagram will be drawn from your text. Make it self-contained. No image queries needed."
+    else:
+        image = "The post will get its own image from a search: give the image queries."
     return f"""Style notes from the owner (follow them over your own taste):
 {style}
 
@@ -302,7 +312,7 @@ def _draft(api_key: str, prompt: str, item: dict) -> dict:
         raise InspireError(problem)
     queries = [q for q in [data.get("image_query"), *(data.get("image_queries") or [])]
                if isinstance(q, str) and q.strip()]
-    if not image_reusable(item) and not queries:
+    if not image_reusable(item) and not needs_diagram(item) and not queries:
         raise InspireError("no image queries")
     return {"text": text, "title": str(data.get("title") or "")[:120], "image_queries": queries[:4]}
 
