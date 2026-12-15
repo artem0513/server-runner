@@ -44,8 +44,6 @@ DOU_SEARCHES = (
 )
 # Applications per site and Kyiv calendar day; the timer runs every half hour, so they spread over the day.
 DAILY_LIMIT = 12
-# A company that got an application is not written to again for this many days.
-COOLDOWN_DAYS = 60
 # New vacancies opened per run, so a run reads a handful of pages like a person would.
 MAX_OPEN = 4
 # Pause between two page loads, in seconds.
@@ -142,10 +140,10 @@ class Tab:
 
 
 def skip_reason(store: Store, company: str, title: str) -> str:
+    # A company that already got an application may get another one for a different vacancy (the
+    # owner's choice); each vacancy address is applied to once, as every known address is skipped.
     if is_excluded_company(f"{company} {title}"):
         return "excluded"
-    if store.company_on_cooldown(company, COOLDOWN_DAYS):
-        return "cooldown"
     return ""
 
 

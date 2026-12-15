@@ -24,18 +24,17 @@ CREATE INDEX IF NOT EXISTS vacancies_company_idx ON vacancies(company_key, statu
 CREATE INDEX IF NOT EXISTS vacancies_site_idx ON vacancies(site, status, updated_ts);
 """
 
-# The application reached the company: these start the company's cooldown and count toward the day.
+# The application reached the company: these count toward the day.
 # "unconfirmed" was sent but the page did not show the sent state; it is never sent again.
 SENT = ("sent", "unconfirmed")
-# The owner had already applied by hand; the company waits out the cooldown as after a sent one.
-CONTACTED = SENT + ("already",)
 # Judged a fit and given a letter, but not sent yet.
 READY = "ready"
 # A DOU vacancy whose application goes through the company's own site: "external" until judged, then
 # READY_EXTERNAL with its letter (the reason keeps the site's apply link).
 EXTERNAL = "external"
 READY_EXTERNAL = "ready_external"
-# Every other status ("no_form", "unfit", "excluded", "cooldown", "failed") only marks the vacancy as seen.
+# Every other status ("already", "no_form", "unfit", "excluded", "failed") only marks the vacancy as
+# seen; "cooldown" remains on vacancies skipped while a company waited 60 days after an application.
 
 # A judged vacancy's place in the owner's priority list (1 = most wanted); 0 when it matches no entry or
 # the owner gave none. Ranked vacancies go first, by rank, then the one judged first.
@@ -103,14 +102,6 @@ class Store:
                 "UPDATE vacancies SET status = ?, reason = ?, updated_ts = ? WHERE url = ? AND status = ?",
                 (status, reason, time.time(), url, expected)).rowcount
         return changed == 1
-
-    def company_on_cooldown(self, company: str, days: float, now: float | None = None) -> bool:
-        since = (time.time() if now is None else now) - days * 86400
-        marks = ",".join("?" * len(CONTACTED))
-        with closing(self.connect()) as database:
-            return database.execute(
-                f"SELECT 1 FROM vacancies WHERE company_key = ? AND status IN ({marks}) AND updated_ts >= ?",
-                (company_key(company), *CONTACTED, since)).fetchone() is not None
 
     def sent_since(self, site: str, since: float) -> int:
         marks = ",".join("?" * len(SENT))

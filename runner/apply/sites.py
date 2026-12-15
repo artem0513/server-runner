@@ -161,7 +161,7 @@ def next_ready(store: Store) -> dict | None:
 
 
 def waiting_external(store: Store) -> list[dict]:
-    """Up to MAX_JUDGE outgoing vacancies to judge; excluded ones and companies on cooldown leave the queue."""
+    """Up to MAX_JUDGE outgoing vacancies to judge; those of excluded companies leave the queue."""
     chosen = []
     for row in store.rows(dou.SITE, EXTERNAL):
         reason = jobs.skip_reason(store, row["company"], row["title"])

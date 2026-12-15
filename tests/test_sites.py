@@ -469,20 +469,32 @@ class SendFlowTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
-    def test_companies_on_cooldown_leave_the_external_queue_instead_of_blocking_it(self):
+    def test_excluded_companies_leave_the_external_queue_instead_of_blocking_it(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         store = sites.Store(Path(folder.name) / "a.sqlite3")
-        store.record("https://jobs.dou.ua/companies/big/vacancies/0/", "dou", "Big", "Old", "sent")
         for n in range(1, 15):
             store.record(f"https://jobs.dou.ua/companies/big/vacancies/{n}/", "dou", "Big", f"Dev {n}",
                          sites.EXTERNAL, "https://dou.ua/goto/1", ts=n)
         store.record("https://jobs.dou.ua/companies/new/vacancies/99/", "dou", "New", "Dev", sites.EXTERNAL,
                      "https://dou.ua/goto/2", ts=99)
-        with patch.dict(sites.jobs.os.environ, {"SERVER_RUNNER_SCOUT_EXCLUSIONS": str(Path(folder.name) / "none")}):
+        exclusions = Path(folder.name) / "exclusions.txt"
+        exclusions.write_text("big\n", encoding="utf-8")
+        with patch.dict(sites.jobs.os.environ, {"SERVER_RUNNER_SCOUT_EXCLUSIONS": str(exclusions)}):
             chosen = sites.waiting_external(store)
         self.assertEqual([row["company"] for row in chosen], ["New"])
-        self.assertEqual(store.rows("dou", "cooldown")[0]["company"], "Big")
+        self.assertEqual(len(store.rows("dou", "excluded")), 14)
+
+    def test_a_company_that_got_an_application_stays_in_the_external_queue(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = sites.Store(Path(folder.name) / "a.sqlite3")
+        store.record("https://jobs.dou.ua/companies/big/vacancies/0/", "dou", "Big", "Old", "sent")
+        store.record("https://jobs.dou.ua/companies/big/vacancies/1/", "dou", "Big", "Dev 1", sites.EXTERNAL,
+                     "https://dou.ua/goto/1", ts=1)
+        with patch.dict(sites.jobs.os.environ, {"SERVER_RUNNER_SCOUT_EXCLUSIONS": str(Path(folder.name) / "none")}):
+            chosen = sites.waiting_external(store)
+        self.assertEqual([row["title"] for row in chosen], ["Dev 1"])
 
 
 if __name__ == "__main__":

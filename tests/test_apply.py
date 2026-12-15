@@ -98,19 +98,6 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([row["url"] for row in store.ready("dou")], ["u2", "u1"])
         self.assertEqual(Store(path).ready("dou")[0]["url"], "u2")
 
-    def test_a_company_waits_sixty_days_after_a_sent_or_already_application(self):
-        now = time.time()
-        self.store.record("u1", "dou", "Acme  Labs", "Dev", "sent", ts=now - 59 * DAY)
-        self.assertTrue(self.store.company_on_cooldown("acme labs", 60, now))
-        self.assertFalse(self.store.company_on_cooldown("acme labs", 60, now + 2 * DAY))
-        self.store.record("u2", "dou", "Other", "Dev", "already", ts=now)
-        self.assertTrue(self.store.company_on_cooldown("Other", 60, now))
-
-    def test_a_seen_but_not_contacted_company_has_no_cooldown(self):
-        for status in ("unfit", "external", "no_form", "excluded", "failed", READY):
-            self.store.record(f"u-{status}", "dou", "Acme", "Dev", status)
-        self.assertFalse(self.store.company_on_cooldown("Acme", 60))
-
     def test_the_day_counts_sent_and_unconfirmed_only(self):
         now = time.time()
         self.store.record("u1", "dou", "A", "Dev", "sent", ts=now)
@@ -454,7 +441,6 @@ class RunTest(unittest.TestCase):
         self.events.clear()
         self.apply_once()
         self.assertNotIn(f"fill {url}", self.events)
-        self.assertTrue(self.store.company_on_cooldown("Acme", 60))
 
     def test_the_owners_answers_reach_the_judgment_of_dou_vacancies(self):
         (jobs.ANSWERS_FILE).write_text("Lives in Bucharest; any location fits.", encoding="utf-8")
@@ -554,24 +540,37 @@ class RunTest(unittest.TestCase):
         self.assertNotIn("submit", self.events)
         self.assertEqual(self.status_of(url), READY)
 
-    def test_states_excluded_and_cooldown_companies_are_logged_not_applied(self):
+    def test_states_and_excluded_companies_are_logged_not_applied(self):
         already = self.vacancy(1, "A", state="applied")
         external = self.vacancy(2, "B", state="external", external="https://dou.ua/goto/vacancy/?id=2")
         none = self.vacancy(3, "C", state="none")
         excluded = self.vacancy(4, "EPAM Systems")
-        self.store.record("old", "dou", "D", "Dev", "sent", ts=time.time() - 10 * DAY)
-        cooled = self.vacancy(5, "D")
-        unfit = self.vacancy(6, "E")
+        unfit = self.vacancy(5, "E")
         self.apply_once()
         self.assertEqual(self.status_of(already), "already")
         # Every run also judges the vacancies that apply on the company's site.
         self.assertEqual(self.status_of(external), "unfit")
         self.assertEqual(self.status_of(none), "no_form")
         self.assertEqual(self.status_of(excluded), "excluded")
-        self.assertFalse(self.store.known(cooled))
         self.assertEqual(self.status_of(unfit), "unfit")
         self.assertNotIn("submit", self.events)
         self.assertNotIn(f"read {excluded}", self.events)
+
+    def test_a_company_that_got_an_application_gets_one_for_another_vacancy(self):
+        self.store.record("https://jobs.dou.ua/companies/c/vacancies/0/", "dou", "Acme", "Dev 0", "sent",
+                          ts=time.time() - DAY)
+        self.store.record("https://jobs.dou.ua/companies/c/vacancies/9/", "dou", "Acme", "Dev 9", "already")
+        url = self.vacancy(1, "Acme")
+        self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
+        self.assertEqual(self.apply_once(), 0)
+        self.assertEqual(self.status_of(url), "sent")
+
+    def test_a_vacancy_already_applied_to_is_never_read_again(self):
+        url = self.vacancy(1, "Acme")
+        self.store.record(url, "dou", "Acme", "Dev 1", "sent")
+        self.apply_once()
+        self.assertNotIn(f"read {url}", self.events)
+        self.assertNotIn(f"fill {url}", self.events)
 
     def test_at_most_max_open_vacancies_are_read_per_run(self):
         for n in range(jobs.MAX_OPEN + 3):
@@ -637,9 +636,10 @@ class RunTest(unittest.TestCase):
     def test_a_company_excluded_while_waiting_is_not_sent(self):
         url = self.vacancy(1, "Acme")
         self.verdicts[url] = {"fit": 8, "remote": True, "reason": "ok", "letter": GOOD_LETTER}
-        self.on_lock = [lambda: None, lambda: self.store.record("o", "dou", "Acme", "Other", "sent")]
+        exclusions = Path(self.folder.name) / "exclusions.txt"
+        self.on_lock = [lambda: None, lambda: exclusions.write_text("epam\nacme\n", encoding="utf-8")]
         self.assertEqual(self.apply_once(), 0)
-        self.assertEqual(self.status_of(url), "cooldown")
+        self.assertEqual(self.status_of(url), "excluded")
         self.assertNotIn(f"fill {url}", self.events)
 
     def test_a_human_check_after_send_keeps_the_attempt_and_stops_the_site(self):
