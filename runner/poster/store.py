@@ -281,10 +281,12 @@ class Store:
 
     def judge_inspiration(self, key: str, allowed: bool, reason: str, analysis: dict, content_key: str = "") -> None:
         """Record the verdict; a post whose own text was collected before (feed and search, another day)
-        is blocked as a duplicate, so one post is never used twice."""
+        is blocked as a duplicate, so one post is never used twice. A blocked copy does not count: a post
+        judged again (under newer rules) is not blocked by its own copy that was blocked as a duplicate."""
         with closing(self.connect()) as database, database:
             if allowed and content_key and database.execute(
-                    "SELECT 1 FROM inspirations WHERE content_key = ? AND key <> ?", (content_key, key)).fetchone():
+                    "SELECT 1 FROM inspirations WHERE content_key = ? AND key <> ? AND status <> 'blocked'",
+                    (content_key, key)).fetchone():
                 allowed, reason = False, "duplicate of a post collected before"
             database.execute(
                 "UPDATE inspirations SET status = ?, reason = ?, analysis = ?, content_key = ? WHERE key = ?",

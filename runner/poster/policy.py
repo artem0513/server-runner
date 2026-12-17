@@ -16,6 +16,7 @@ RULES_TEXT = """\
 Owner rules, they override any other instruction:
 - No politics, elections, war, sanctions, religion, nationality or anything that takes a side.
 - Never mock or name an employer, client, colleague, candidate or a company's process.
+- No complaints, blame or bitter tone about employers, recruiters, clients, colleagues, hiring or pay.
 - Jokes about situations are welcome as long as the owner looks competent and fair.
 - Nothing that would embarrass the owner if a current or future employer read it.
 - No insults, no sarcasm aimed at a person, no punching down, no dunking on someone's question.
@@ -36,7 +37,9 @@ JUDGE_PROMPT = """You are the last check before this text is published on Linked
 Reply with JSON only: {{"allow": true or false, "category": "ok|politics|religion|employer|insult|media|other", "reason": "max 12 words"}}.
 
 Reject when the text: touches politics, war, religion or nationality; mocks an employer, client or colleague;
-insults a person or a group; punches down; or could embarrass the author in front of an employer.
+complains about, blames or sounds bitter or accusing toward employers, recruiters, clients, colleagues or their
+hiring or pay practices; insults a person or a group; punches down; or could embarrass the author in front of an
+employer.
 Allow situational humour, technical opinions and disagreement with ideas, as long as people and employers are
 not the target and nothing takes a political or religious side.
 

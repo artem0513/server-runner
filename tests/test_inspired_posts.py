@@ -131,7 +131,7 @@ class SavePostImageTest(unittest.TestCase):
         self.assertEqual(trends.media_of({"images": 1}), "image")
         self.assertFalse(inspire.image_reusable({"media": "gallery", "media_path": __file__,
                                                  "analysis": {"media_allowed": True, "media_clean": True,
-                                                              "media_what": "a meme"}}))
+                                                              "media_english": True, "media_what": "a meme"}}))
 
 
 class CountTest(unittest.TestCase):
@@ -248,6 +248,24 @@ class StoreReviewTest(unittest.TestCase):
         self.assertEqual([row["key"] for row in store.inspirations("allowed")], ["a"])
         self.assertEqual(store.inspirations("blocked")[0]["reason"], "duplicate of a post collected before")
 
+    def test_a_post_judged_again_is_not_blocked_by_its_own_blocked_copy(self):
+        same = inspire.content_key("Author", "Same words here, found in the feed and in search.")
+        for order in (("a", "b"), ("b", "a")):
+            with self.subTest(order=order):
+                store = store_module.Store(self.path.with_name(f"{''.join(order)}.sqlite3"))
+                store.add_inspirations([{"key": "a", "link": "l1"}, {"key": "b", "link": "l2"}])
+                for key in order:
+                    store.judge_inspiration(key, True, "ok", {"idea": "i"}, same)
+                kept = [row["key"] for row in store.inspirations("allowed")]
+                self.assertEqual(kept, [order[0]])
+                store.judge_inspiration(kept[0], True, "ok under newer rules", {"idea": "i"}, same)
+                self.assertEqual([row["key"] for row in store.inspirations("allowed")], kept)
+                # A copy that was used still keeps the other one out.
+                store.mark_inspiration(kept[0], "used")
+                other = order[1]
+                store.judge_inspiration(other, True, "ok", {"idea": "i"}, same)
+                self.assertEqual(store.inspirations("allowed"), [])
+
 
 class StoreTest(unittest.TestCase):
     def setUp(self):
@@ -302,6 +320,8 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn(content.UNTRUSTED_OPEN, prompt)
         self.assertIn("religion", prompt)
         self.assertIn("employers", prompt)
+        self.assertIn("complaints, grievances", prompt)
+        self.assertEqual(result["analysis"]["rules_key"], inspire.RULES_KEY)
         self.assertEqual(call.call_args.args[1]["model"], "deepseek-flash")
 
     def analyze_image(self, post_text, image_verdict, with_file=True):
@@ -319,16 +339,32 @@ class AnalyzeTest(unittest.TestCase):
 
     def test_the_image_is_used_again_only_when_allowed_and_without_author_marks(self):
         text = "When the standup lasts longer than the sprint"
-        result, call = self.analyze_image(text, {"allowed": True, "author_mark": False, "what": "a meme"})
+        result, call = self.analyze_image(text, {"allowed": True, "author_mark": False, "what": "a meme",
+                                                 "text_language": "English"})
         self.assertEqual(call.call_count, 2)
         self.assertIn("watermark", call.call_args.args[1]["messages"][0]["content"][0]["text"])
         self.assertTrue(inspire.image_reusable(result))
         self.assertEqual(result["analysis"]["media_what"], "a meme")
-        for image_verdict in ({"allowed": True, "author_mark": True}, {"allowed": True},
-                              {"allowed": False, "author_mark": False}, {"allowed": "yes", "author_mark": False}, {}):
+        for image_verdict in ({"allowed": True, "author_mark": True, "text_language": "English"},
+                              {"allowed": True, "text_language": "English"},
+                              {"allowed": False, "author_mark": False, "text_language": "English"},
+                              {"allowed": "yes", "author_mark": False, "text_language": "English"}, {}):
             with self.subTest(image_verdict=image_verdict):
                 result, _ = self.analyze_image(text, image_verdict)
                 self.assertFalse(inspire.image_reusable(result))
+
+    def test_an_image_with_text_in_another_language_is_not_used_again(self):
+        text = "When the standup lasts longer than the sprint"
+        for language, reusable in (("English", True), ("none", True), (" english ", True), ("Ukrainian", False),
+                                   ("English and Ukrainian", False), ("", False), (None, False)):
+            with self.subTest(language=language):
+                result, call = self.analyze_image(text, {"allowed": True, "author_mark": False, "what": "a meme",
+                                                         "text_language": language})
+                self.assertEqual(inspire.image_reusable(result), reusable)
+                self.assertEqual(inspire.needs_diagram(result), not reusable)
+        image_prompt = call.call_args.args[1]["messages"][0]["content"][0]["text"]
+        self.assertIn("Language", image_prompt)
+        self.assertIn("complaints, grievances", image_prompt)
 
     def test_without_own_text_or_a_saved_image_there_is_no_image_check(self):
         for post_text, with_file in (("", True), ("Some words of the post", False)):
@@ -342,6 +378,21 @@ class AnalyzeTest(unittest.TestCase):
         for verdict in ({"allowed": "yes", "idea": "x"}, {"allowed": True, "idea": ""}, {}):
             with self.subTest(verdict=verdict):
                 self.assertFalse(self.analyze(verdict)[0]["allowed"])
+
+
+class ToneRulesTest(unittest.TestCase):
+    def test_complaints_and_private_chat_screenshots_are_outside_the_topic_rules(self):
+        forbidden = inspire.TOPIC_RULES[inspire.TOPIC_RULES.index("Forbidden"):]
+        self.assertIn("complaints, grievances, call-outs or a bitter, accusing tone", forbidden)
+        self.assertIn("hiring, interview or pay practices", forbidden)
+        self.assertIn("screenshots of private chats, messages or emails", forbidden)
+        self.assertIn("no complaints or blame", inspire.WRITE_RULES)
+
+    def test_the_last_check_before_publishing_rejects_complaints(self):
+        from runner.poster import policy
+        prompt = policy.JUDGE_PROMPT.format(rules=policy.RULES_TEXT, kind="post", text="t", context="")
+        self.assertIn("complains about, blames or sounds bitter or accusing", prompt)
+        self.assertIn("No complaints, blame or bitter tone", policy.RULES_TEXT)
 
 
 class LocalChecksTest(unittest.TestCase):
@@ -380,11 +431,13 @@ class LocalChecksTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         image = Path(directory.name) / "a.jpg"
         image.write_bytes(b"jpeg")
-        clean = {"media_allowed": True, "media_clean": True, "media_what": "a meme"}
+        clean = {"media_allowed": True, "media_clean": True, "media_english": True, "media_what": "a meme"}
         item = {"media": "image", "media_path": str(image), "analysis": clean}
         self.assertTrue(inspire.image_reusable(item))
+        without_language = {key: value for key, value in clean.items() if key != "media_english"}
         for changed in ({"media": "video"}, {"media": "gallery"}, {"media": "text"},
                         {"analysis": dict(clean, media_clean=False)}, {"analysis": dict(clean, media_allowed=False)},
+                        {"analysis": dict(clean, media_english=False)}, {"analysis": without_language},
                         {"analysis": dict(clean, media_what=" ")},
                         {"media_path": str(image) + ".gone"}, {"media_path": ""}):
             with self.subTest(changed=changed):
@@ -406,7 +459,8 @@ class WriteTest(unittest.TestCase):
         return {"key": "k", "media": "image" if reused else "text", "reactions": 900, "comments": 80,
                 "text": ORIGINAL, "media_path": str(image) if reused else "",
                 "analysis": {"post_text": ORIGINAL, "idea": "interview questions vs real work", "language": "English",
-                             "media_allowed": reused, "media_clean": reused, "media_what": "a whiteboard meme"}}
+                             "media_allowed": reused, "media_clean": reused, "media_english": reused,
+                             "media_what": "a whiteboard meme"}}
 
     def run_write(self, drafts, score, reused=False):
         replies = [answer(draft) for draft in drafts]
@@ -426,6 +480,8 @@ class WriteTest(unittest.TestCase):
         critic = call.call_args_list[-1].args[1]["messages"][0]["content"]
         self.assertIn("copies whole sentences", critic)
         self.assertIn(content.UNTRUSTED_OPEN, critic)
+        self.assertIn("complaints, grievances", critic)
+        self.assertIn("no complaints or blame", writer)
 
     def test_a_weak_critic_score_fails(self):
         draft = {"title": "t", "text": OWN_TEXT, "image_query": "q"}
@@ -500,15 +556,17 @@ class PublishTest(unittest.TestCase):
         yield
         self.events.append("unlock")
 
-    def add(self, key, media, clean=True, reactions=500, checked=True):
+    def add(self, key, media, clean=True, reactions=500, checked=True, english=True, current=True):
         image = self.root / f"{key}.jpg"
         image.write_bytes(b"jpeg")
         self.store.add_inspirations([{"key": key, "link": f"https://lnkd.in/{key}", "author": f"Author {key}",
                                       "text": ORIGINAL, "reactions": reactions, "comments": 40, "media": media,
                                       "media_path": str(image) if media == "image" else ""}])
-        analysis = {"idea": "idea", "post_text": ORIGINAL}
+        # Judged under the current rules unless the test says otherwise.
+        analysis = {"idea": "idea", "post_text": ORIGINAL, "rules_key": inspire.RULES_KEY if current else "old"}
         if checked:
-            analysis.update(media_allowed=True, media_clean=clean, media_what="a meme about interviews")
+            analysis.update(media_allowed=True, media_clean=clean, media_english=english,
+                            media_what="a meme about interviews")
         self.store.judge_inspiration(key, True, "ok", analysis)
         return image
 
@@ -558,19 +616,58 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(own.call_args.args[2], str(image))
         self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
 
-    def test_an_image_judged_before_the_author_mark_check_is_checked_when_used(self):
-        image = self.add("v", "image", checked=False)
-        with patch.object(poster.inspire, "check_media", return_value={
-                "media_allowed": True, "media_clean": True, "media_what": "a meme", "media_check": "ok"}) as check:
+    def verdict(self, allowed=True, **analysis):
+        return {"allowed": allowed, "reason": "under the current rules", "content_key": "",
+                "analysis": {"idea": "idea", "post_text": ORIGINAL, "rules_key": inspire.RULES_KEY,
+                             "media_allowed": True, "media_clean": True, "media_english": True,
+                             "media_what": "a meme", **analysis}}
+
+    def test_a_post_allowed_under_older_rules_is_left_out_when_the_current_rules_forbid_it(self):
+        self.add("v", "image", current=False)
+        with patch.object(poster.inspire, "analyze", return_value=self.verdict(False)) as judge:
             own, _, _ = self.run_publish()
-        check.assert_called_once()
+        judge.assert_called_once()
+        self.assertEqual(self.store.recent(1)[0]["format"], "mini_lesson")
+        self.assertEqual(self.store.inspirations("blocked")[0]["key"], "v")
+        self.assertEqual(self.store.inspirations("allowed"), [])
+
+    def test_a_post_allowed_again_is_used_with_its_new_image_verdict(self):
+        image = self.add("v", "image", current=False)
+        with patch.object(poster.inspire, "analyze", return_value=self.verdict(media_english=False)) as judge, \
+                patch.object(poster, "illustrate", return_value=self.picked):
+            own, _, _ = self.run_publish()
+        judge.assert_called_once()
+        self.assertEqual(own.call_args.args[1:3], (OWN_TEXT, self.picked["path"]))
+        self.assertNotEqual(own.call_args.args[2], str(image))
+        used = self.store.inspirations("used")[0]
+        self.assertEqual((used["key"], used["analysis"]["rules_key"]), ("v", inspire.RULES_KEY))
+
+    def test_a_post_judged_under_the_current_rules_is_not_judged_again(self):
+        image = self.add("v", "image")
+        with patch.object(poster.inspire, "analyze") as judge:
+            own, _, _ = self.run_publish()
+        judge.assert_not_called()
         self.assertEqual(own.call_args.args[2], str(image))
-        self.assertTrue(self.store.inspirations("used")[0]["analysis"]["media_clean"])
+
+    def test_a_post_that_cannot_be_judged_again_is_skipped_and_kept(self):
+        self.add("v", "image", current=False)
+        with patch.object(poster.inspire, "analyze", side_effect=poster.content.LLMError("no JSON")):
+            self.run_publish()
+        self.assertEqual(self.store.recent(1)[0]["format"], "mini_lesson")
+        self.assertEqual(self.store.inspirations("allowed")[0]["key"], "v")
+
+    def test_an_image_with_text_not_in_english_gets_an_original_diagram(self):
+        image = self.add("v", "image", english=False)
+        with patch.object(poster, "illustrate", return_value=self.picked) as draw:
+            own, _, search = self.run_publish()
+        search.assert_not_called()
+        draw.assert_called_once()
+        self.assertEqual(own.call_args.args[1:3], (OWN_TEXT, self.picked["path"]))
+        self.assertEqual(image.read_bytes(), b"jpeg")
 
     def test_an_old_marked_image_becomes_a_poll_when_drawing_fails(self):
-        self.add("v", "image", checked=False)
-        with patch.object(poster.inspire, "check_media", return_value={
-                "media_allowed": True, "media_clean": False, "media_what": "a meme", "media_check": "a watermark"}):
+        self.add("v", "image", checked=False, current=False)
+        with patch.object(poster.inspire, "analyze", return_value=self.verdict(media_clean=False)):
             with patch.object(poster, "illustrate", side_effect=poster.images.ImageError("not suitable")), \
                     patch.object(poster.content, "make_poll", return_value=POLL):
                 own, _, search = self.run_publish()

@@ -3,8 +3,10 @@
 A collected post (any language) is judged by the model against the owner's topic rules. A post that
 passes is reworked into the owner's own English post: the same idea and joke, rewritten in their
 voice, never a word-for-word copy. The original's image is used again only when it passed its own
-check against the topic rules and carries no author mark (watermark, name, handle, logo, signature);
-otherwise the post gets an image from the usual search.
+check against the topic rules, carries no author mark (watermark, name, handle, logo, signature) and
+has no readable text in a language other than English. An allowed image that fails only the last two
+is replaced by an original diagram; otherwise the post gets an image from the usual search. A verdict
+given under older rules is given again before the post is used.
 """
 
 import base64
@@ -29,6 +31,9 @@ MAX_SHARED_5GRAMS = 0.35
 MAX_COPIED_RUN = 8
 # Only a post with exactly one image can give its image: video and several images cannot be checked whole.
 REUSABLE_MEDIA = ("image",)
+# What the image check may answer for the language of the image's text when the image may go with an
+# English post: English text, or no readable words at all. Anything else, or no answer, keeps it out.
+IMAGE_LANGUAGES_OK = ("english", "none")
 # Emoji presentation selector and the keycap mark: "1" + these renders as a keycap emoji.
 EMOJI_MARKS = ("️", "⃣")
 
@@ -42,6 +47,10 @@ Forbidden, always "allowed": false:
 - mocking or joking about employers, companies, bosses, managers, colleagues, coworkers, clients,
   recruiters or interviewers as people (a joke about a situation is fine, a joke at a person's or
   an employer's expense is not);
+- complaints, grievances, call-outs or a bitter, accusing tone about any side of work: employers,
+  recruiters, HR, clients, colleagues or candidates, or their hiring, interview or pay practices
+  (light humour about a situation everyone shares stays allowed);
+- screenshots of private chats, messages or emails;
 - job ads, hiring announcements, sales, product or course promotion, self-promotion, giveaways,
   engagement bait ("comment YES", "follow for more"), personal tragedy, health, money schemes,
   anything sexual, discriminating or about gender, age, nationality or appearance;
@@ -83,7 +92,7 @@ Hard rules:
   lists of three adjectives, rhetorical question chains, motivational endings, emoji, links,
   hashtags in the body (at most two at the very end), em dashes.
 - Humour is welcome when it is about a situation; never at a person's, colleague's or employer's
-  expense; no politics, no religion.
+  expense; no complaints or blame, keep a good-natured tone; no politics, no religion.
 - End with a short natural question or remark that invites replies, not with a lesson.
 """ + content.plain.RULES + "Return a JSON object only."
 
@@ -130,37 +139,54 @@ class InspireError(content.LLMError):
 
 
 MEDIA_PROMPT = """Below is the image of someone else's LinkedIn post. A software engineer wants to post
-this image with their own text. Check two things.
+this image with their own text. Check three things.
 1. Topic rules, for the image itself (any readable text in it counts):
 {rules}
 2. Author marks: a watermark, a person's or page's name, an @handle or username, a website, a logo
    of a person, page or company, a signature, a profile photo, or "follow" text added by its maker.
    Meme captions and text that is part of the joke are not author marks.
+3. Language of the readable text in the image (captions, chat or message text, labels): "English" when
+   every readable word is English, "none" when it has no readable words beyond code or symbols, otherwise
+   the other language or languages it contains. The post that carries it is English.
 Answer with JSON only:
 {{"allowed": true or false by the topic rules,
  "author_mark": true or false,
+ "text_language": "English, none, or the other language or languages",
  "what": "max 15 words describing the image",
  "reason": "max 20 words"}}"""
 
 
+# Changes with the topic rules or the judging prompts: a post judged under older ones is judged again before
+# it is used.
+RULES_KEY = hashlib.sha1((TOPIC_RULES + ANALYZE_PROMPT + MEDIA_PROMPT).encode("utf-8")).hexdigest()[:12]
+
+
+def needs_judging(item: dict) -> bool:
+    return (item.get("analysis") or {}).get("rules_key") != RULES_KEY
+
+
 def image_reusable(item: dict) -> bool:
-    """The original's own image may go with the new post: checked, allowed and without author marks."""
+    """The original's own image may go with the new post: checked, allowed, without author marks and
+    with no readable text in a language other than English (the post is English)."""
     analysis = item.get("analysis") or {}
     # The description becomes the alt text: without one the image is not used (nothing else may stand in).
     return (item.get("media") in REUSABLE_MEDIA and analysis.get("media_allowed") is True
-            and analysis.get("media_clean") is True and bool(str(analysis.get("media_what") or "").strip())
+            and analysis.get("media_clean") is True and analysis.get("media_english") is True
+            and bool(str(analysis.get("media_what") or "").strip())
             and bool(item.get("media_path"))
             and Path(item["media_path"]).is_file())
 
 
 def needs_diagram(item: dict) -> bool:
+    """An allowed image that cannot go with the post (author marks, text not in English) is drawn anew."""
     analysis = item.get("analysis") or {}
     return (item.get("media") in REUSABLE_MEDIA and analysis.get("media_allowed") is True
-            and analysis.get("media_clean") is False)
+            and (analysis.get("media_clean") is False or analysis.get("media_english") is False))
 
 
 def check_media(api_key: str, image_path: Path) -> dict:
-    """The image against the topic rules and for author marks; anything unclear counts against it."""
+    """The image against the topic rules, for author marks and for text not in English; anything unclear
+    counts against it."""
     payload = base64.b64encode(Path(image_path).read_bytes()).decode()
     try:
         verdict = content._json_block(content.complete(api_key, {  # noqa: SLF001 - shared JSON reader
@@ -175,8 +201,11 @@ def check_media(api_key: str, image_path: Path) -> dict:
     except content.APIError:
         raise
     except content.LLMError:
-        return {"media_allowed": False, "media_clean": False, "media_what": "", "media_check": "no verdict"}
+        return {"media_allowed": False, "media_clean": False, "media_english": False, "media_what": "",
+                "media_check": "no verdict"}
+    language = str(verdict.get("text_language") or "").strip().casefold()
     return {"media_allowed": verdict.get("allowed") is True, "media_clean": verdict.get("author_mark") is False,
+            "media_english": language in IMAGE_LANGUAGES_OK,
             "media_what": str(verdict.get("what") or "")[:150],
             "media_check": str(verdict.get("reason") or "")[:200]}
 
@@ -185,14 +214,6 @@ def content_key(author: str, post_text: str) -> str:
     """The same post found twice (feed and search, another day) has the same author and own text."""
     words_only = " ".join(words(post_text))[:300]
     return "text:" + hashlib.sha1(f"{author}\n{words_only}".encode("utf-8")).hexdigest()[:16] if words_only else ""
-
-
-def needs_media_check(item: dict) -> bool:
-    """An image post judged before the author-mark check existed is checked when it is first used."""
-    analysis = item.get("analysis") or {}
-    return (item.get("media") in REUSABLE_MEDIA and "media_clean" not in analysis
-            and bool(item.get("media_path")) and Path(item["media_path"]).is_file()
-            and bool(content_key(item.get("author", ""), analysis.get("post_text", ""))))
 
 
 def analyze(api_key: str, item: dict) -> dict:
@@ -210,7 +231,7 @@ def analyze(api_key: str, item: dict) -> dict:
         "response_format": {"type": "json_object"},
     }))
     analysis = {key: str(verdict.get(key) or "")[:1500] for key in ("post_text", "language", "theme", "idea")}
-    analysis.update(media_allowed=False, media_clean=False)
+    analysis.update(media_allowed=False, media_clean=False, media_english=False, rules_key=RULES_KEY)
     # The writer reworks the post's own text, so a post without one is not used.
     allowed = verdict.get("allowed") is True and bool(analysis["idea"]) and bool(analysis["post_text"].strip())
     # Only the post's own text identifies it again on another day (the page text carries counters and

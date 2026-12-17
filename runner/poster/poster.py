@@ -274,17 +274,31 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
                       dry_run: bool = False):
     """A popular post reworked as the owner's own: (post, picked, alt), or None when none worked.
 
-    A dry run marks nothing: the same posts stay available for the real run.
+    A dry run marks nothing used or failed: the same posts stay available for the real run. A post
+    judged again under newer rules keeps its new verdict either way.
     """
     def failed(key: str, reason: str) -> None:
         if not dry_run:
             store.mark_inspiration(key, "failed", reason)
 
-    allowed = store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL)
-    for item in allowed:
-        if inspire.needs_media_check(item):
-            item["analysis"].update(inspire.check_media(api_key, Path(item["media_path"])))
-            store.update_analysis(item["key"], item["analysis"])
+    allowed = []
+    for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL):
+        if inspire.needs_judging(item):
+            # Allowed under older rules: judged again, and left out when the current rules forbid it.
+            try:
+                verdict = inspire.analyze(api_key, item)
+            except content.APIError:
+                raise
+            except content.LLMError as error:
+                log(f"could not judge the post by {item['author']} again: {error}")
+                continue
+            store.judge_inspiration(item["key"], verdict["allowed"], verdict["reason"], verdict["analysis"],
+                                    verdict.get("content_key", ""))
+            if not verdict["allowed"]:
+                log(f"blocked under the current rules: {item['author']}: {verdict['reason']}")
+                continue
+            item["analysis"] = verdict["analysis"]
+        allowed.append(item)
     # A post whose own image can go with it needs no image search, the step most others fail at,
     # so those go first; within each kind the most popular post goes first.
     allowed.sort(key=lambda item: not inspire.image_reusable(item))
