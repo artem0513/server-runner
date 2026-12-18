@@ -52,6 +52,10 @@ PAUSE_RANGE = (8, 25)
 CHALLENGE_PAUSE_HOURS = 24
 # The calendar day of the daily limit; the server has the zone database, a bare test machine may not.
 LOCAL_ZONE_NAME = "Europe/Kyiv"
+# Pages shown while Cloudflare verifies the browser; a title like this means a human must press the box.
+CHALLENGE_TITLES = ("just a moment", "verifying you are human", "performing security verification")
+SOLVE_PAGE = "https://jobs.dou.ua/"
+SOLVE_WAIT_SECONDS = (0.5, 0.5)
 
 
 def local_zone():
@@ -217,13 +221,80 @@ def next_ready(store: Store) -> dict | None:
     return None
 
 
+def _page_titles() -> list[str]:
+    """Read the browser's page titles without attaching a debugger to the page."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=10) as response:
+            targets = json.load(response)
+    except OSError:
+        return []
+    return [str(target.get("title") or "") for target in targets if target.get("type") == "page"]
+
+
+def _challenge_shown(titles: list[str]) -> bool:
+    return any(any(marker in title.casefold() for marker in CHALLENGE_TITLES) for title in titles)
+
+
+def solve(args) -> int:
+    """Open DOU in the server browser and wait until a human passes Cloudflare's check in noVNC.
+
+    The browser is left alone while the check runs: the debugger is detached, so the page is the
+    same as one a person opened. With --minutes 0 the page is only opened and the command exits.
+    """
+    import time
+
+    try:
+        with browser_lock(), Tab() as session:
+            session.navigate(SOLVE_PAGE)
+    except cdp.BrowserError as error:
+        log(f"cannot open the browser: {error}")
+        log("run: systemctl start scout-browser-login.service  (keeps the desktop up for an hour)")
+        return 1
+
+    print("Open the server desktop in noVNC, press 'Verify you are human', then come back.")
+    print("  ssh -L 6080:127.0.0.1:6080 root@<server>  ->  http://localhost:6080/vnc.html")
+    print("  or the published URL: https://vnc.184.174.38.244.nip.io/vnc.html")
+    print("The page is left open without a debugger attached while the check runs.", flush=True)
+
+    minutes = float(getattr(args, "minutes", 15) or 0)
+    if minutes <= 0:
+        return 0
+
+    deadline = time.time() + minutes * 60
+    while time.time() < deadline:
+        titles = _page_titles()
+        if titles and not _challenge_shown(titles):
+            try:
+                with browser_lock(), Tab() as session:
+                    session.navigate("https://jobs.dou.ua/vacancies/?category=.NET")
+                    title = str(session.evaluate("document.title") or "")
+                if not any(marker in title.casefold() for marker in CHALLENGE_TITLES):
+                    try:
+                        challenge_stamp(dou.SITE).unlink()
+                    except OSError:
+                        pass
+                    print(f"passed: the site opened ({title[:60]}); the next run will continue normally")
+                    return 0
+            except cdp.BrowserError:
+                pass
+        time.sleep(2)
+
+    print("the check did not pass in time; the site was left as is and the job keeps its pause")
+    return 1
+
+
 def run_dou(args) -> int:
     """Watch DOU every run: read and judge new vacancies, even once the day's applications are out;
     then, within the daily limit, send the one judged vacancy that has waited longest."""
     from runner.apply import sites
     store = Store(DB_FILE)
     if paused_by_challenge(dou.SITE):
-        log("DOU asked for a human check less than a day ago; skipping this run")
+        log("DOU asked for a human check less than a day ago; skipping this run. "
+            "To pass it once: open the server desktop (noVNC), press the box, or run: "
+            "server_runner.py apply solve --minutes 15")
         return 0
     if not os.access(RESUME_FILE, os.R_OK):
         log(f"the CV is missing: put it at {RESUME_FILE} (see README)")
@@ -336,6 +407,10 @@ def main(argv=None) -> int:
                      help="fill the form, then cancel (DOU) or stop before the final button (company site)")
     run.add_argument("--daily-limit", type=int, default=DAILY_LIMIT)
     run.set_defaults(func=run_dou)
+    solve_cmd = commands.add_parser("solve", help="Open DOU for the human check and wait for it to pass")
+    solve_cmd.add_argument("--minutes", type=float, default=15,
+                           help="how long to wait for the check; 0 only opens the page")
+    solve_cmd.set_defaults(func=solve)
     show = commands.add_parser("status", help="Show the latest vacancies and their outcome")
     show.add_argument("--limit", type=int, default=30)
     show.add_argument("--status", help="only this status, e.g. external, sent, ready")
