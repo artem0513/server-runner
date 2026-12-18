@@ -24,6 +24,8 @@ from runner.scout.scout_linkedin import WEEKLY_LIMIT, run  # noqa: E402
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=timezone(timedelta(hours=1)))
 # Point the note config files at nothing, so the host's own notes.txt and derived pitches are not used.
 ISOLATED_NOTES = {"SERVER_RUNNER_SCOUT_NOTES": str(Path(tempfile.gettempdir()) / "server-runner-no-notes.txt"),
+                  "SERVER_RUNNER_SCOUT_NOTES_UK": str(Path(tempfile.gettempdir()) / "server-runner-no-notes.txt"),
+                  "SERVER_RUNNER_SCOUT_PITCHES": str(Path(tempfile.gettempdir()) / "server-runner-no-notes.txt"),
                   "SERVER_RUNNER_SCOUT_DERIVED": ""}
 
 
@@ -197,24 +199,34 @@ class WeeklyRunTest(unittest.TestCase):
                 os.environ["TZ"] = saved
             time.tzset()
 
-    def hiring(self, start, count):
-        return [dict(person(index), hiring=True, focus="dotnet") for index in range(start, start + count)]
+    def hiring(self, start, count, tier=1):
+        return [dict(person(index), hiring=True, focus="dotnet", tier=tier) for index in range(start, start + count)]
 
-    def test_a_run_avoids_recent_notes_and_does_not_repeat_its_own(self):
+    def run_avoiding_recent_notes(self, tier, language):
         from runner.scout.candidates import composed_notes, note_template_of
-        variants = composed_notes("dotnet")
+        with patch.dict(os.environ, ISOLATED_NOTES):
+            variants = composed_notes("dotnet", language)
         recent = variants[:50]
         for index, template in enumerate(recent):
-            entry = dict(person(500 + index), note=template.replace("{name}", "Person"))
+            entry = dict(person(500 + index), tier=tier, note=template.replace("{name}", "Person"))
             self.store.record(entry, "sent", entry["note"])
-        with patch.object(scout_linkedin, "collect", return_value=self.hiring(1, 10)), \
+        with patch.object(scout_linkedin, "collect", return_value=self.hiring(1, 10, tier)), \
                 patch.dict(os.environ, ISOLATED_NOTES):
             result, invite_call = self.run_with(now=datetime.now().astimezone(), weekly_limit=1000)
         notes = [call.args[2] for call in invite_call.call_args_list]
         templates = [note_template_of(note, "Person") for note in notes]
         self.assertEqual(len(notes), 10)
         self.assertEqual(len(set(templates)), 10)
+        self.assertTrue(set(templates) <= set(variants))
         self.assertFalse(set(templates) & set(recent))
+
+    def test_a_run_avoids_recent_notes_and_does_not_repeat_its_own(self):
+        from runner.scout.candidates import ENGLISH
+        self.run_avoiding_recent_notes(5, ENGLISH)
+
+    def test_recruiters_in_ukraine_also_get_notes_nobody_got_lately(self):
+        from runner.scout.candidates import UKRAINIAN
+        self.run_avoiding_recent_notes(1, UKRAINIAN)
 
     def test_failed_attempts_do_not_use_up_a_template(self):
         from runner.scout.candidates import composed_notes
@@ -226,7 +238,8 @@ class WeeklyRunTest(unittest.TestCase):
     def test_when_every_template_was_used_the_oldest_comes_back(self):
         from runner.scout.candidates import build_note, composed_notes, remember_note
         used = {}
-        variants = composed_notes("dotnet")
+        with patch.dict(os.environ, ISOLATED_NOTES):
+            variants = composed_notes("dotnet")
         for template in reversed(variants):
             remember_note(used, template)
         with patch.dict(os.environ, ISOLATED_NOTES):

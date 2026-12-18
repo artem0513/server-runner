@@ -280,6 +280,35 @@ class EngageJobTest(unittest.TestCase):
         self.run_job()
         self.assertIn(("owner-from", "https://example.invalid/post/1"), self.events)
 
+    def test_a_deleted_newest_post_does_not_hide_the_owners_name(self):
+        post_id = self.store.save_draft({"topic": "Gone", "format": "story", "text": "A post the owner deleted"})
+        self.store.mark_published(post_id, "https://example.invalid/post/2")
+
+        def owner(session, own_post_url=""):
+            self.events.append(("owner-from", own_post_url))
+            return "" if own_post_url.endswith("/2") else self.owner
+        with patch.object(engage.linkedin_engage, "owner_name", side_effect=owner):
+            self.run_job()
+        tried = [event[1] for event in self.events if event[0] == "owner-from"]
+        self.assertEqual(tried, ["https://example.invalid/post/2", "https://example.invalid/post/1"])
+        self.assertIn(("reply", comment(1)["urn"], False), self.actions())
+
+    def test_without_own_posts_the_name_comes_from_the_activity_page_once(self):
+        empty = store_module.Store(Path(self.store.path).with_name("empty.sqlite3"))
+        self.store = empty
+        self.run_job()
+        self.assertEqual([event for event in self.events if event[0] == "owner-from"], [("owner-from", "")])
+
+    def test_without_a_readable_own_post_the_run_stops_after_a_few(self):
+        for number in range(2, 7):
+            post_id = self.store.save_draft({"topic": f"P{number}", "format": "story", "text": f"Post {number}"})
+            self.store.mark_published(post_id, f"https://example.invalid/post/{number}")
+        self.owner = ""
+        with self.assertRaises(linkedin_engage.EngageError):
+            self.run_job()
+        self.assertEqual(len([event for event in self.events if event[0] == "owner-from"]), engage.OWNER_NAME_POSTS)
+        self.assertEqual(self.actions(), [])
+
     def test_a_browser_that_breaks_before_sending_lets_the_comment_be_tried_again(self):
         self.items = []
         with patch.object(engage.linkedin_engage, "reply", side_effect=engage.cdp.BrowserError("socket closed")):

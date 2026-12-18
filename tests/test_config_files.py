@@ -14,7 +14,8 @@ class ConfigFileTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
         self.saved = {}
-        for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_QUERIES", "SERVER_RUNNER_SCOUT_STACK"):
+        for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_QUERIES", "SERVER_RUNNER_SCOUT_STACK",
+                     "SERVER_RUNNER_SCOUT_NOTES_UK", "SERVER_RUNNER_SCOUT_PITCHES"):
             self.saved[name] = os.environ.get(name)
 
     def tearDown(self):
@@ -33,6 +34,44 @@ class ConfigFileTests(unittest.TestCase):
                                                               "Hi {name}, short note two."))
         self.assertIn(candidates.build_note({"name": "Denys"}),
                       ("Hi Denys, short note one.", "Hi Denys, short note two."))
+
+    def test_own_ukrainian_notes_go_to_recruiters_who_read_ukrainian(self):
+        os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(self.root / "missing.txt")
+        os.environ["SERVER_RUNNER_SCOUT_PITCHES"] = str(self.root / "missing.txt")
+        path = self.root / "notes-uk.txt"
+        path.write_text("Вітаю, пані {name}! Мій власний текст.\n", encoding="utf-8")
+        os.environ["SERVER_RUNNER_SCOUT_NOTES_UK"] = str(path)
+        self.assertEqual(candidates.build_note({"name": "Olena", "tier": 1}), "Вітаю, пані Olena! Мій власний текст.")
+        self.assertTrue(candidates.build_note({"name": "Anna", "tier": 5}).startswith(("Hi Anna,", "Hello Anna,", "Anna, hi.")))
+
+    def test_own_english_texts_are_not_replaced_by_the_authors_ukrainian_ones(self):
+        os.environ["SERVER_RUNNER_SCOUT_NOTES_UK"] = str(self.root / "missing.txt")
+        notes = self.root / "notes.txt"
+        notes.write_text("Hi {name}, my own note.\n", encoding="utf-8")
+        os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(notes)
+        os.environ["SERVER_RUNNER_SCOUT_PITCHES"] = str(self.root / "missing.txt")
+        self.assertEqual(candidates.build_note({"name": "Olena", "tier": 1}), "Hi Olena, my own note.")
+        os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(self.root / "missing.txt")
+        pitches = self.root / "pitches.txt"
+        pitches.write_text("I build my own kind of things.\n", encoding="utf-8")
+        os.environ["SERVER_RUNNER_SCOUT_PITCHES"] = str(pitches)
+        self.assertIn("I build my own kind of things.", candidates.build_note({"name": "Olena", "tier": 1}))
+
+    def test_pitches_derived_from_the_profile_also_keep_the_english_notes(self):
+        for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_NOTES_UK", "SERVER_RUNNER_SCOUT_PITCHES"):
+            os.environ[name] = str(self.root / "missing.txt")
+        derived = self.root / "derived"
+        derived.mkdir()
+        (derived / "pitches.txt").write_text("I run data platforms for logistics.\n", encoding="utf-8")
+        saved = os.environ.get("SERVER_RUNNER_SCOUT_DERIVED")
+        os.environ["SERVER_RUNNER_SCOUT_DERIVED"] = str(derived)
+        try:
+            self.assertIn("I run data platforms for logistics.", candidates.build_note({"name": "Olena", "tier": 1}))
+        finally:
+            if saved is None:
+                os.environ.pop("SERVER_RUNNER_SCOUT_DERIVED", None)
+            else:
+                os.environ["SERVER_RUNNER_SCOUT_DERIVED"] = saved
 
     def test_missing_notes_file_keeps_builtin_variants(self):
         os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(self.root / "missing.txt")

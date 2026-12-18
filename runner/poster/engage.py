@@ -31,6 +31,8 @@ MAX_LIKES_PER_DAY = 10
 STEP_ATTEMPTS = 2
 # Own posts younger than this get their new comments answered.
 OWN_POST_DAYS = 14
+# How many of the newest own posts are opened to read the owner's name before giving up.
+OWNER_NAME_POSTS = 3
 # Feed posts looked at per run; each costs a page visit and a model call.
 FEED_ITEMS = 12
 # Pause between actions, seconds, outside the browser lock: people do not act every few seconds.
@@ -70,7 +72,12 @@ def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[di
     comments, posts = [], []
     own_posts = [post for post in store.posts_to_measure(OWN_POST_DAYS) if post.get("linkedin_url")]
     with Browser() as session:
-        owner = linkedin_engage.owner_name(session, own_posts[0]["linkedin_url"] if own_posts else "")
+        # A post the owner deleted no longer shows its author: the next own post is tried.
+        owner = ""
+        for url in [post["linkedin_url"] for post in own_posts[:OWNER_NAME_POSTS]] or [""]:
+            owner = linkedin_engage.owner_name(session, url)
+            if owner:
+                break
         if not owner:
             # Without the owner's name their own posts and comments cannot be told apart: do nothing.
             raise linkedin_engage.EngageError("could not read the owner's name")

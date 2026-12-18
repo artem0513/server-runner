@@ -12,8 +12,8 @@ from runner.scout.candidates import (  # noqa: E402
 )
 
 
-def person(name="Olena Kovalenko", focus="dotnet"):
-    return {"name": name, "focus": focus}
+def person(name="Olena Kovalenko", focus="dotnet", tier=5):
+    return {"name": name, "focus": focus, "tier": tier}
 
 
 class IsolatedConfig(unittest.TestCase):
@@ -23,7 +23,7 @@ class IsolatedConfig(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.saved = {}
         for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_QUERIES",
-                     "SERVER_RUNNER_SCOUT_EXCLUSIONS"):
+                     "SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_NOTES_UK", "SERVER_RUNNER_SCOUT_PITCHES"):
             self.saved[name] = os.environ.get(name)
             os.environ[name] = str(Path(self.directory.name) / "missing.txt")
 
@@ -79,6 +79,31 @@ class NoteTests(IsolatedConfig):
         from runner.scout.candidates import composed_notes
         note = build_note(person("Olena Kovalenko"), avoid=set(composed_notes("dotnet")))
         self.assertIn("Olena", note)
+
+    def test_recruiters_in_ukraine_get_the_note_in_ukrainian(self):
+        from runner.scout.candidates import NOTE_GREETINGS_UK
+        # A Ukrainian abroad (tier 2) is recognised only by weak signs and reads English too.
+        for tier, ukrainian in ((1, True), (2, False), (3, False), (4, False), (5, False), (None, False)):
+            with self.subTest(tier=tier):
+                note = build_note(person("Олена Коваленко", tier=tier))
+                self.assertEqual(note.startswith(NOTE_GREETINGS_UK), ukrainian, note)
+                self.assertEqual(note.startswith(("Hi Олена,", "Hello Олена,", "Олена, hi.")), not ukrainian, note)
+                # Ukrainian would need the vocative (Олено), which no template can form: no name at all.
+                if ukrainian:
+                    self.assertNotIn("Олена", note)
+
+    def test_every_ukrainian_note_fits_is_varied_and_is_recognised_when_sent(self):
+        from runner.scout.candidates import UKRAINIAN, composed_notes, note_template_of
+        for focus in ("dotnet", "ai", "azure", "generic", "unknown"):
+            notes = composed_notes(focus, UKRAINIAN)
+            self.assertGreaterEqual(len(set(notes)), 60)
+            for note in notes:
+                self.assertLessEqual(len(note.replace("{name}", "Oleksandra")), NOTE_LIMIT, note)
+                self.assertNotRegex(note.replace("{name}", ""), r"\b(I am|Hi|Hello|connect)\b")
+        variants = composed_notes("dotnet", UKRAINIAN)
+        note = build_note(person("Olena Kovalenko", tier=1), avoid=set(variants[:-1]))
+        self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
+        self.assertEqual(note_template_of(note, "Вітаю Привіт"), variants[-1])
 
     def test_notes_vary_between_people(self):
         generator = random.Random(3)

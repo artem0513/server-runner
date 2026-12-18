@@ -53,16 +53,71 @@ NOTE_CLOSINGS = (
     "If you are hiring, I would be glad to connect.",
     "Glad to connect and hear about the roles you are filling.",
 )
+# The same notes in Ukrainian, for recruiters in Ukraine (see note_language). Like the English ones
+# they describe the author, so they are used only where the English notes are the built-in ones too.
+# Ukrainian addresses a person in the vocative case (Олено, not Олена), which a template cannot form
+# from any name, so the greeting goes without the name.
+NOTE_GREETINGS_UK = ("Вітаю!", "Добрий день!", "Привіт!")
+NOTE_PITCHES_UK = {
+    "dotnet": (
+        "Я Lead Full-Stack інженер на C#/.NET та Angular з досвідом в Azure, шукаю повністю віддалену роботу.",
+        "Бачу, що ви наймаєте .NET-інженерів; я розробляю .NET-мікросервіси в Azure з Angular на фронтенді.",
+        "Я Senior/Lead .NET-розробник з досвідом в Azure та мікросервісах, відкритий до віддаленої роботи.",
+        "Останні роки я працюю з .NET-сервісами в Azure та фронтендом на Angular і шукаю віддалену команду.",
+    ),
+    "ai": (
+        "Я розробляю RAG- та LLM-функції на Azure OpenAI та Azure AI Search із сервісами на .NET і Python.",
+        "Я Lead інженер, запускаю RAG-пайплайни, ембединги та Azure OpenAI у продакшені.",
+        "Останнім часом я інтегрую LLM і векторний пошук в Azure поверх .NET-бекендів.",
+        "Я роблю AI-функції від початку до кінця: пошук, промпти й оцінювання на Azure OpenAI, а також .NET-сервіси за ними.",
+    ),
+    "azure": (
+        "Я Lead .NET-інженер, працюю переважно з Azure: Functions, Service Bus, Kubernetes і CI/CD.",
+        "Щодня працюю з .NET, Azure та Terraform, а на фронтенді з Angular.",
+        "Бачу ваш пост про найм; я Senior .NET-інженер з досвідом в Azure та DevOps.",
+        "Я розробляю та підтримую .NET-сервіси в Azure, від Service Bus до розгортань в AKS і пайплайнів.",
+    ),
+    "generic": (
+        "Я Lead .NET-інженер з досвідом в Azure, Angular та AI, шукаю повністю віддалену роботу.",
+        "Розглядаю повністю віддалені інженерні ролі, пов'язані з .NET, Azure, Angular та RAG.",
+        "Я керую .NET-командами в Azure, роблю фічі на Angular та AI і відкритий до віддаленої роботи.",
+        "Я інженер-практик у .NET та Azure з досвідом в Angular та LLM, шукаю нову віддалену команду.",
+    ),
+}
+NOTE_CLOSINGS_UK = (
+    "Чи готові ви додати мене до контактів?",
+    "Додаймося до контактів, якщо це відповідає вашим вакансіям.",
+    "Будьмо на зв'язку.",
+    "Якщо наймаєте, додаймося до контактів.",
+    "Залюбки поспілкуюся про ролі, які ви закриваєте.",
+)
+ENGLISH = "en"
+UKRAINIAN = "uk"
+# Recruiters located in Ukraine (tier 1 of tier_of) get the note in Ukrainian. A Ukrainian abroad is told
+# apart only by weak signs (a first name common elsewhere too, the word Ukraine), and reads English anyway.
+UKRAINIAN_TIERS = (1,)
 # How far back sent notes count as used when choosing a new one.
 NOTE_REPEAT_DAYS = 30
 
 
-def composed_notes(focus: str) -> tuple[str, ...]:
-    # Own pitches (config or derived from the profile) replace the author's ones for every focus.
-    pitches = (setting_lines("SERVER_RUNNER_SCOUT_PITCHES", "pitches.txt")
-               or NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"])
+def own_pitches() -> list[str] | None:
+    """Pitches from config or derived from the profile; they replace the author's ones for every focus."""
+    return setting_lines("SERVER_RUNNER_SCOUT_PITCHES", "pitches.txt")
+
+
+def composed_notes(focus: str, language: str = ENGLISH) -> tuple[str, ...]:
+    if language == UKRAINIAN:
+        greetings, closings = NOTE_GREETINGS_UK, NOTE_CLOSINGS_UK
+        pitches = NOTE_PITCHES_UK.get(focus) or NOTE_PITCHES_UK["generic"]
+    else:
+        greetings, closings = NOTE_GREETINGS, NOTE_CLOSINGS
+        pitches = own_pitches() or NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"]
     return tuple(f"{greeting} {pitch} {closing}"
-                 for greeting in NOTE_GREETINGS for pitch in pitches for closing in NOTE_CLOSINGS)
+                 for greeting in greetings for pitch in pitches for closing in closings)
+
+
+def note_language(person: dict) -> str:
+    return UKRAINIAN if person.get("tier") in UKRAINIAN_TIERS else ENGLISH
 
 
 def note_template_of(note: str, name: str) -> str:
@@ -73,9 +128,10 @@ def note_template_of(note: str, name: str) -> str:
     """
     first = (name or "there").split()[0]
     for focus in NOTE_PITCHES:
-        for variant in note_variants(focus):
-            if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
-                return variant
+        for language in (ENGLISH, UKRAINIAN):
+            for variant in note_variants(focus, language):
+                if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
+                    return variant
     return note.replace(first, "{name}", 1)
 
 
@@ -325,8 +381,19 @@ def read_lines(path: Path) -> list[str] | None:
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def note_variants(focus: str) -> tuple[str, ...]:
+def note_variants(focus: str, language: str = ENGLISH) -> tuple[str, ...]:
+    """The note templates for this focus and language.
+
+    Ukrainian ones come from notes-uk.txt, else from the built-in parts; an install with its own
+    English notes or pitches but no notes-uk.txt keeps its own English texts for everyone.
+    """
     custom = config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
+    if language == UKRAINIAN:
+        custom_uk = config_lines("SERVER_RUNNER_SCOUT_NOTES_UK", CONFIG_DIR / "notes-uk.txt")
+        if custom_uk:
+            return tuple(custom_uk)
+        if not custom and not own_pitches():
+            return composed_notes(focus, UKRAINIAN)
     if custom:
         return tuple(custom)
     return composed_notes(focus)
@@ -342,7 +409,7 @@ def build_note(person: dict, template: str = "", rng: random.Random | None = Non
     name = (person.get("name") or "there").split()[0]
     if template:
         return template.replace("{name}", name)[:NOTE_LIMIT]
-    variants = note_variants(person.get("focus") or "generic")
+    variants = note_variants(person.get("focus") or "generic", note_language(person))
     fresh = [variant for variant in variants if variant not in avoid]
     if fresh:
         chosen = generator.choice(fresh)
