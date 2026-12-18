@@ -304,7 +304,9 @@ def solve(args) -> int:
                     title = str(session.evaluate("document.title") or "")
                     session.close()
                     base.close()
-                    if not any(marker in title.casefold() for marker in CHALLENGE_TITLES):
+                    # A real DOU page carries DOU in its title; a page mid-reload or a New Tab does not.
+                    if "dou" in title.casefold() and not any(
+                            marker in title.casefold() for marker in CHALLENGE_TITLES):
                         try:
                             challenge_stamp(dou.SITE).unlink()
                         except OSError:
