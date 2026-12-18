@@ -17,7 +17,7 @@ from pathlib import Path
 
 from runner.apply import match
 from runner.apply.store import READY, Store, queue_order
-from runner.browser import cdp, dou
+from runner.browser import cdp, dou, tidy_tabs
 from runner.browser.lock import browser_lock
 from runner.poster import content
 from runner.scout.candidates import is_excluded_company
@@ -239,17 +239,44 @@ def _challenge_shown(titles: list[str]) -> bool:
 
 
 def solve(args) -> int:
-    """Open DOU in the server browser and wait until a human passes Cloudflare's check in noVNC.
+    """Open DOU in a tab that stays open, and wait until a human passes Cloudflare's check in noVNC.
 
-    The browser is left alone while the check runs: the debugger is detached, so the page is the
-    same as one a person opened. With --minutes 0 the page is only opened and the command exits.
+    The tab is created for this check only and closed once the site opens. The browser is left
+    alone while the check runs: no debugger stays attached to the page.
     """
     import time
 
+    def close_dou_tab() -> None:
+        try:
+            base = cdp.attach()
+        except cdp.BrowserError:
+            return
+        try:
+            for item in cdp.page_targets():
+                if "dou.ua" in (item.get("url") or ""):
+                    base.call("Target.closeTarget", {"targetId": item["id"]})
+        except (cdp.BrowserError, OSError):
+            pass
+        finally:
+            base.close()
+
     try:
-        with browser_lock(), Tab() as session:
-            session.navigate(SOLVE_PAGE)
-    except cdp.BrowserError as error:
+        with browser_lock():
+            tidy_tabs.main([])
+            base = cdp.attach()
+            target = base.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+            page = next((item for item in cdp.page_targets() if item.get("id") == target), None)
+            if page is None:
+                raise cdp.BrowserError("the tab did not appear")
+            session = cdp.Session(page["webSocketDebuggerUrl"])
+            try:
+                session.call("Page.enable")
+                session.call("Page.bringToFront")
+                session.navigate(SOLVE_PAGE)
+            finally:
+                session.close()
+                base.close()
+    except (cdp.BrowserError, OSError) as error:
         log(f"cannot open the browser: {error}")
         log("run: systemctl start scout-browser-login.service  (keeps the desktop up for an hour)")
         return 1
@@ -257,7 +284,7 @@ def solve(args) -> int:
     print("Open the server desktop in noVNC, press 'Verify you are human', then come back.")
     print("  ssh -L 6080:127.0.0.1:6080 root@<server>  ->  http://localhost:6080/vnc.html")
     print("  or the published URL: https://vnc.184.174.38.244.nip.io/vnc.html")
-    print("The page is left open without a debugger attached while the check runs.", flush=True)
+    print("The tab stays open without a debugger attached while the check runs.", flush=True)
 
     minutes = float(getattr(args, "minutes", 15) or 0)
     if minutes <= 0:
@@ -268,23 +295,31 @@ def solve(args) -> int:
         titles = _page_titles()
         if titles and not _challenge_shown(titles):
             try:
-                with browser_lock(), Tab() as session:
-                    session.navigate("https://jobs.dou.ua/vacancies/?category=.NET")
+                base = cdp.attach()
+                dou_page = next((item for item in cdp.page_targets()
+                                 if "dou.ua" in (item.get("url") or "")), None)
+                if dou_page is not None:
+                    session = cdp.Session(dou_page["webSocketDebuggerUrl"])
+                    session.call("Runtime.enable")
                     title = str(session.evaluate("document.title") or "")
-                if not any(marker in title.casefold() for marker in CHALLENGE_TITLES):
-                    try:
-                        challenge_stamp(dou.SITE).unlink()
-                    except OSError:
-                        pass
-                    print(f"passed: the site opened ({title[:60]}); the next run will continue normally")
-                    return 0
-            except cdp.BrowserError:
+                    session.close()
+                    base.close()
+                    if not any(marker in title.casefold() for marker in CHALLENGE_TITLES):
+                        try:
+                            challenge_stamp(dou.SITE).unlink()
+                        except OSError:
+                            pass
+                        close_dou_tab()
+                        print(f"passed: the site opened ({title[:60]}); the next run will continue normally")
+                        return 0
+                else:
+                    base.close()
+            except (cdp.BrowserError, OSError):
                 pass
         time.sleep(2)
 
-    print("the check did not pass in time; the site was left as is and the job keeps its pause")
+    print("the check did not pass in time; the DOU tab stays open and the job keeps its pause")
     return 1
-
 
 def run_dou(args) -> int:
     """Watch DOU every run: read and judge new vacancies, even once the day's applications are out;
