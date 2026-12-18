@@ -1,0 +1,12 @@
+[Unit]
+Description=Local TCP bridge to the noVNC socket of the browser desktop
+After=scout-browser.service
+Wants=scout-browser.service
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:6080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/scout-browser/view.sock
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
