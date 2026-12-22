@@ -416,7 +416,8 @@ class PageScriptTest(unittest.TestCase):
         options = ["Queue", "Connection pool", "Worker", "Disk"]
         poll = {"question": question, "options": options}
         self.use(COMPOSE_URL=self.url("composer.html"))
-        url = linkedin_ui.publish(self.session, "Diagnose this slowdown.", None, poll=poll)
+        text = "Requests slow down at noon.\n\nThe pool is full and the queue is empty.\n\n#dotnet"
+        url = linkedin_ui.publish(self.session, text, None, poll=poll)
         self.assertIn("999", url)
         self.assertEqual(self.result()["poll"], [question, *options])
         self.assertNotIn("file", self.result())

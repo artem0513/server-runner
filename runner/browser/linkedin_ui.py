@@ -230,8 +230,10 @@ def prepare(session: cdp.Session, text: str, image_path: str | Path | None, alt_
     write_text(session, text)
     if poll is not None:
         attach_poll(session, poll)
-        if session.evaluate(f"document.querySelector({EDITOR_JS})?.innerText.trim()") != text.strip():
-            raise PublishError("poll introduction changed in preview")
+        # The editor shows paragraphs with its own blank lines, so the words are compared.
+        shown = session.evaluate(f"document.querySelector({EDITOR_JS})?.innerText") or ""
+        if shown.split() != text.split():
+            raise PublishError("the text changed in the poll preview")
     elif image_path:
         attach_image(session, image_path, alt_text)
 

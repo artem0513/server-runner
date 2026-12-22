@@ -325,8 +325,7 @@ class PublishFailureTest(TemporaryStore):
         {"label": "Enqueue", "detail": "Traffic rises."},
         {"label": "Wait", "detail": "Workers are busy."},
         {"label": "Drain", "detail": "More workers take jobs."}]}
-    poll = {"intro": "Our queue is growing during a traffic spike.",
-            "question": "What would you check first?",
+    poll = {"question": "What would you check first?",
             "options": ["Queue depth", "Message age", "Retry count", "Throughput"]}
 
     def test_original_diagram_is_rendered_and_checked(self):
@@ -334,8 +333,8 @@ class PublishFailureTest(TemporaryStore):
             self.skipTest("Pillow unavailable")
         with patch.object(poster.content, "_visual_data", return_value=self.diagram) as model, \
                 patch.object(poster.content, "vision_check", return_value=(True, "ok")) as vision:
-            post, picked, alt = poster.original_or_poll("key", {"text": "Queues"}, "traffic spike")
-        self.assertIn("traffic spike", model.call_args.args[1])
+            post, picked, alt = poster.original_or_poll("key", {"text": "Queues", "format": "diagram"})
+        self.assertEqual(model.call_args.args[1], "Queues")
         path = Path(picked["path"])
         vision.assert_called_once_with("key", path, "Queues")
         with poster.images.Image.open(path) as image:
@@ -358,9 +357,11 @@ class PublishFailureTest(TemporaryStore):
             poster.publish(args)
             poster.publish(args)
         self.assertFalse(rejected.exists())
+        # The poll goes under the text the critic approved; nothing unreviewed replaces it.
+        text = self.store.recent()[0]["text"]
         self.assertEqual(policy.call_args.args[2].splitlines(),
-                         [self.poll["intro"], self.poll["question"], *self.poll["options"]])
-        send.assert_called_once_with(self.session, self.poll["intro"], None, "", poll=self.poll)
+                         [*text.splitlines(), self.poll["question"], *self.poll["options"]])
+        send.assert_called_once_with(self.session, text, None, "", poll=self.poll)
         self.assertEqual(self.store.recent()[0]["format"], "poll")
 
     def test_policy_can_stop_a_poll_before_the_browser(self):
@@ -373,16 +374,47 @@ class PublishFailureTest(TemporaryStore):
         attach.assert_not_called()
         self.assertEqual(self.store.recent(), [])
 
+    def test_a_label_that_does_not_fit_goes_back_to_the_model_with_the_reason(self):
+        good = {"title": "Two Includes multiply rows",
+                "steps": [{"label": f"Step {n}", "detail": "What changes here"} for n in range(3)]}
+        long = dict(good, title="x" * (poster.content.DIAGRAM_TITLE_LIMIT + 1))
+        with patch.object(poster.content, "_visual_data", side_effect=[long, good]) as ask:
+            self.assertEqual(poster.content.diagram_plan("key", "text")["title"], good["title"])
+        self.assertNotIn("rejected", ask.call_args_list[0].args[2])
+        self.assertIn(f"at most {poster.content.DIAGRAM_TITLE_LIMIT} fit", ask.call_args_list[1].args[2])
+        with patch.object(poster.content, "_visual_data", return_value=long) as ask, \
+                self.assertRaisesRegex(poster.content.LLMError, "oversized"):
+            poster.content.diagram_plan("key", "text")
+        self.assertEqual(ask.call_count, poster.content.DIAGRAM_ATTEMPTS)
+
+    def test_a_choice_post_gets_no_second_set_of_options_from_a_poll(self):
+        with patch.object(poster, "illustrate", side_effect=poster.images.ImageError("bad chart")), \
+                patch.object(poster.content, "make_poll") as poll, contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(poster.original_or_poll("key", {"text": "A) One", "format": "choice"}))
+        poll.assert_not_called()
+
+    def test_a_diagram_the_model_calls_misleading_is_not_forced(self):
+        with patch.object(poster.content, "_visual_data", return_value={}) as ask, \
+                self.assertRaises(poster.content.NoDiagram):
+            poster.content.diagram_plan("key", "text")
+        ask.assert_called_once()
+
+    def test_old_reworked_jokes_are_no_example_for_the_writer(self):
+        for number, fmt in enumerate(("adapted", "mini_lesson", "trend")):
+            post_id = self.store.save_draft({"topic": fmt, "format": fmt, "text": f"text {number}"})
+            self.store.mark_published(post_id, f"https://example.invalid/{number}")
+        self.assertEqual({post["format"] for post in self.store.ranked()}, {"mini_lesson", "trend"})
+
     def test_invalid_polls_and_provider_outage(self):
         for bad in ({"question": "Not a question"}, {"question": "q" * 140 + "?"},
                     {"options": ["A", "B", "C", " a "]}, {"options": ["A", "B", "C"]},
-                    {"options": ["A", "B", "C", "z" * 31]}, {"intro": "https://example.invalid"}):
+                    {"options": ["A", "B", "C", "z" * 31]}):
             with self.subTest(bad=bad), patch.object(poster.content, "_visual_data", return_value=self.poll | bad), \
                     self.assertRaises(poster.content.LLMError):
                 poster.content.make_poll("key", "text")
         with patch.object(poster.content, "_visual_data", side_effect=poster.content.APIError("offline")), \
                 patch.object(poster.content, "make_poll") as poll, self.assertRaises(poster.content.APIError):
-            poster.original_or_poll("key", {"text": "Queues"})
+            poster.original_or_poll("key", {"text": "Queues", "format": "diagram"})
         poll.assert_not_called()
 
     def test_no_image_and_no_valid_poll_publish_nothing(self):

@@ -24,13 +24,30 @@ MIN_SCORE = 7
 
 FORMATS = (
     "diagram",     # explains how something works, with a diagram
-    "story",       # production incident / debugging tale
+    "story",       # one failure from symptom to cause, told about the system
     "hot_take",    # an opinion that invites disagreement
     "mini_lesson", # one concrete technique with a code-level detail
-    "riddle",      # interview puzzle, asks the audience for the answer
+    "riddle",      # puzzle about code or system behaviour, asks the audience for the answer
     "choice",      # a question with options A-D, answered in the comments
 )
 CHOICE_OPTIONS = ("A) ", "B) ", "C) ", "D) ")
+
+# What every post must be; the writers and the critics of both kinds of posts get the same text.
+QUALITY_BAR = """\
+What a post must be, or it is not published:
+- It makes one technical point that an engineer in the owner's field (see the style notes) can use or
+  argue with: how something works, why it fails, what a choice costs. Take away the joke, the mood and
+  the story: when no technical point is left, the post fails.
+- The detail is concrete and correct: a named type, setting, query, error or behaviour, and when it applies.
+- The style notes are the only facts about the owner. No scenes, habits, incidents, projects or rules of
+  their own told as the owner's, and no technology outside the style notes presented as their work.
+  Say how the technology behaves instead of claiming "I saw", "we had" or "my team".
+- It stands on its own: it never mentions a picture, cartoon, meme, infographic, another post or what is
+  "going around".
+- It is not a meme and not about developers' lives, tiredness, coffee, alcohol, interviews, hiring, pay,
+  careers, motivation, office or remote work, or how AI changes the industry in general.
+- A hiring manager who reads it learns that the owner knows the subject.
+"""
 
 RULES = """\
 You write short technical LinkedIn posts for the account owner. The voice notes in the
@@ -48,32 +65,31 @@ Hard rules:
   each on its own line starting with "A) ", "B) ", "C) ", "D) ". One option is clearly the best
   for an experienced engineer, the others are tempting mistakes. Do not reveal the answer;
   ask readers to reply with a letter and their reason in the comments.
-- If the format is riddle: describe a real interview puzzle, give exactly one hint,
+- If the format is riddle: describe one puzzling behaviour of code or a system, give exactly one hint,
   ask readers to answer in the comments.
+- If the format is story: follow one failure from symptom to cause, told about the system and never as
+  an incident the owner lived through.
 - No formulas, no notation chains, no pseudo-math lines. Nothing like
   "Q x K^T -> scale by sqrt(d) -> softmax". Nobody reads them on LinkedIn. Explain the
   mechanism in plain sentences instead; if an idea only survives as an equation, drop it.
 - Concrete questions about code are welcome ("what does this line actually do?"), but
   ask them in words, not as a code dump.
 - Every post ends with a genuine question to the audience.
-- Never invent benchmarks, clients, or personal metrics. Experience can be described
-  in general terms ("I have seen", "in my experience"), never with fake numbers.
-""" + plain.RULES + "\n\nContent policy for everything you write:\n" + policy.load_rules() + "Return a JSON object only."
+- Never invent benchmarks, clients, personal metrics or experience.
+""" + QUALITY_BAR + plain.RULES + "\n\nContent policy for everything you write:\n" + policy.load_rules() + "Return a JSON object only."
 
 POST_SCHEMA = """\
 {"topic_title": "short topic name",
  "format": "diagram|story|hot_take|mini_lesson|riddle",
  "text": "the post, with \\n\\n between paragraphs",
- "image_query": "3-6 English words for an image that EXPLAINS the post (a diagram, data structure, architecture schema, or the riddle's setup) or is an IT meme about it; never a generic photo of servers, racks, data centers, keyboards, code on a screen or people at laptops",
+ "image_query": "3-6 English words for an image that EXPLAINS the post (a diagram, data structure, architecture schema, or the riddle's setup); never a meme or a generic photo of servers, racks, data centers, keyboards, code on a screen or people at laptops",
  "image_queries": ["two or three alternative English search phrases of the same kind"]}"""
 
 VISION_PROMPT = """You are choosing the image for a technical LinkedIn post about: {topic}.
 
-An image earns its place only in one of two ways:
-- "explains": it helps the reader understand the post: a diagram, schema, data structure,
-  architecture or sequence, a chart of the mechanism, or the setup of the riddle.
-- "meme": IT humour that fits this post's point and would make an engineer smile.
-Everything else is "decorative" (a generic photo of servers, racks, cables, data centers,
+An image earns its place only as "explains": it helps the reader understand the post: a diagram,
+schema, data structure, architecture or sequence, a chart of the mechanism, or the setup of the riddle.
+Everything else is "decorative" (a meme, cartoon, generic photo of servers, racks, cables, data centers,
 keyboards, code on a screen, people at laptops, stock art, logos) or "unrelated" (another
 domain, even when it looks technical). Decorative images add nothing and are rejected.
 
@@ -83,11 +99,11 @@ Unreadable or tiny text counts against the score.
 
 Score 1-10 how much this image helps THIS post. 7 or more means you would put it under the post.
 
-Answer with JSON only: {{"kind": "explains|meme|decorative|unrelated", "score": 1-10,
+Answer with JSON only: {{"kind": "explains|decorative|unrelated", "score": 1-10,
 "what": "max 12 words describing the image", "why": "max 20 words explaining the verdict"}}"""
 
 # Image kinds that may go under a post, and the lowest score the vision check must give them.
-IMAGE_KINDS = ("explains", "meme")
+IMAGE_KINDS = ("explains",)
 MIN_IMAGE_SCORE = 7
 
 
@@ -246,6 +262,8 @@ def _draft(api_key: str, prompt: str, fmt: str) -> dict:
 
 
 CRITIC_PROMPT = """You are a strict editor of technical LinkedIn posts for one engineer.
+A draft that breaks one point of this list scores 3 or less:
+{bar}
 Score each draft from 1 to 10 against the author's style notes and these checks:
 - The first line is a sharp claim, number, mistake or question, not context.
 - One concrete idea with a real specific detail (type, flag, symptom, trade-off); no generic filler.
@@ -273,7 +291,8 @@ def critique(api_key: str, style: str, topic: str, fmt: str, drafts: list[dict])
     listing = "\n\n".join(f"Draft {index + 1}:\n{draft['text']}" for index, draft in enumerate(drafts))
     verdict = _json_block(complete(api_key, {
         "model": MODEL,
-        "messages": [{"role": "user", "content": CRITIC_PROMPT.format(style=style, topic=topic, fmt=fmt, drafts=listing)}],
+        "messages": [{"role": "user", "content": CRITIC_PROMPT.format(
+            bar=QUALITY_BAR, style=style, topic=topic, fmt=fmt, drafts=listing)}],
         "max_tokens": TEXT_MAX_TOKENS,
         "reasoning_effort": REASONING_EFFORT,
         "response_format": {"type": "json_object"},
@@ -309,9 +328,10 @@ def complete(api_key: str, payload: dict) -> str:
 
 POLL_QUESTION_LIMIT = 140
 POLL_OPTION_LIMIT = 30
-POLL_INTRO_LIMIT = 400
 DIAGRAM_TITLE_LIMIT = 44
 DIAGRAM_STEPS = 3
+# A label that is too long for the diagram goes back to the model with the reason before the diagram is given up.
+DIAGRAM_ATTEMPTS = 3
 STEP_LABEL_LIMIT = 20
 STEP_DETAIL_LIMIT = 58
 
@@ -337,21 +357,42 @@ Return JSON only. If this would be misleading or unsuitable, return {{}}."""},
 
 def _label(value, limit):
     if not isinstance(value, str) or not value.isprintable():
-        raise LLMError("missing or oversized attachment text")
+        raise LLMError("missing attachment text")
     value = " ".join(value.split())
-    if not value or len(value) > limit or any(ord(c) > 0xffff for c in value):
-        raise LLMError("missing or oversized attachment text")
+    if len(value) > limit:
+        raise LLMError(f"oversized attachment text: {value!r} has {len(value)} characters, at most {limit} fit")
+    if not value or any(ord(c) > 0xffff for c in value):
+        raise LLMError("missing attachment text")
     if re.search(r"@|https?://|www\.", value, re.I) or any(c.isalpha() and not c.isascii() for c in value):
         raise LLMError("unexpected link, handle or non-English label")
     return value
 
 
-def diagram_plan(api_key: str, text: str, idea: str) -> dict:
-    data = _visual_data(api_key, f"Draft:\n{text}\nVisual idea only:\n{idea}", f"""
+class NoDiagram(LLMError):
+    """The model says a diagram of this text would be misleading."""
+
+
+def diagram_plan(api_key: str, text: str) -> dict:
+    problem = ""
+    for attempt in range(DIAGRAM_ATTEMPTS):
+        try:
+            return _diagram_plan(api_key, text, problem)
+        except (APIError, NoDiagram):
+            raise
+        except LLMError as error:
+            if attempt == DIAGRAM_ATTEMPTS - 1:
+                raise
+            problem = f"\nYour last answer was rejected: {error}. Shorten or correct it."
+
+
+def _diagram_plan(api_key: str, text: str, problem: str) -> dict:
+    data = _visual_data(api_key, text, f"""
 Explain the mechanism or situation as a sequence of {DIAGRAM_STEPS} concrete steps.
-Use your own words. Do not copy the source layout. Do not give away a puzzle answer.
+Do not give away a puzzle answer.
 Use {{"title":"up to {DIAGRAM_TITLE_LIMIT} characters","steps":[{{"label":"up to {STEP_LABEL_LIMIT} characters",
-"detail":"up to {STEP_DETAIL_LIMIT} characters"}}]}}. Each detail should explain what changes at this step.""")
+"detail":"up to {STEP_DETAIL_LIMIT} characters"}}]}}. Each detail should explain what changes at this step.{problem}""")
+    if not data:
+        raise NoDiagram("no suitable diagram")
     steps = data.get("steps")
     if not isinstance(steps, list) or len(steps) != DIAGRAM_STEPS or not all(isinstance(s, dict) for s in steps):
         raise LLMError("incomplete diagram")
@@ -362,9 +403,8 @@ Use {{"title":"up to {DIAGRAM_TITLE_LIMIT} characters","steps":[{{"label":"up to
 
 def make_poll(api_key: str, text: str) -> dict:
     data = _visual_data(api_key, text, f"""
-Turn this draft into a native LinkedIn poll. Ask about a practical engineering decision.
-Use {{"intro":"one or two concrete sentences setting the scene, up to {POLL_INTRO_LIMIT} characters",
-"question":"standalone question ending in ? up to {POLL_QUESTION_LIMIT} characters",
+Write a native LinkedIn poll that goes under this draft. Ask about the practical engineering decision in it.
+Use {{"question":"standalone question ending in ? up to {POLL_QUESTION_LIMIT} characters",
 "options":["four distinct plausible answers, up to {POLL_OPTION_LIMIT} characters each"]}}.
 No A-D prefixes, instructions to comment, answer reveal or reference to an image.""")
     question = _label(data.get("question"), POLL_QUESTION_LIMIT)
@@ -374,7 +414,7 @@ No A-D prefixes, instructions to comment, answer reveal or reference to an image
     answers = [_label(option, POLL_OPTION_LIMIT) for option in options]
     if len({s.casefold() for s in answers}) != len(answers):
         raise LLMError("duplicate poll options")
-    return {"intro": _label(data.get("intro"), POLL_INTRO_LIMIT), "question": question, "options": answers}
+    return {"question": question, "options": answers}
 
 
 def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]:

@@ -155,14 +155,14 @@ class EmptyAnswerElsewhereTest(unittest.TestCase):
         self.assertEqual([payload["max_tokens"] for payload in api.payloads], [1200, 2400])
         self.assertEqual({payload["model"] for payload in api.payloads}, {"deepseek-flash"})
 
-    def test_only_explaining_images_and_memes_that_score_seven_pass(self):
+    def test_only_explaining_images_that_score_seven_pass_and_a_meme_never_does(self):
         cases = [
             ({"kind": "explains", "score": 7, "what": "B-tree node split"}, True),
-            ({"kind": "meme", "score": 9, "what": "It works on my machine meme"}, True),
+            ({"kind": "meme", "score": 9, "what": "It works on my machine meme"}, False),
             ({"kind": "explains", "score": 6, "what": "Vague flowchart"}, False),
             ({"kind": "decorative", "score": 9, "what": "Aerial view of data center roof"}, False),
             ({"kind": "unrelated", "score": 8, "what": "Arabic OSI diagram"}, False),
-            ({"kind": "MEME", "score": "8", "what": "Upper-case kind and string score"}, True),
+            ({"kind": "EXPLAINS", "score": "8", "what": "Upper-case kind and string score"}, True),
             ({"kind": "explains", "what": "No score given"}, False),
             ({"relevant": True, "what": "Old verdict shape"}, False),
         ]
@@ -170,11 +170,10 @@ class EmptyAnswerElsewhereTest(unittest.TestCase):
             with self.subTest(verdict=verdict):
                 self.assertEqual(self.vision(ScriptedApi([], verdict))[0], expected)
 
-    def test_the_prompts_ask_for_explaining_images_or_memes_and_reject_server_photos(self):
-        for phrase in ('"explains"', '"meme"', "data structure", "riddle", "servers", "data centers", "decorative"):
+    def test_the_prompts_ask_for_explaining_images_and_reject_memes_and_server_photos(self):
+        for phrase in ('"explains"', '(a meme, cartoon', "data structure", "riddle", "servers", "data centers", "decorative"):
             self.assertIn(phrase, content.VISION_PROMPT)
-        self.assertIn("never a generic photo of servers", content.POST_SCHEMA)
-        self.assertIn("IT meme", content.POST_SCHEMA)
+        self.assertIn("never a meme or a generic photo of servers", content.POST_SCHEMA)
 
     def test_a_vision_answer_that_stays_empty_rejects_the_image(self):
         api = ScriptedApi([answer(""), answer("")], {})
@@ -380,6 +379,8 @@ class DryRunFailureTest(unittest.TestCase):
                     (poster.images, "find_image", lambda *a, **k: dict(picked)),
                     (poster.cdp, "attach", lambda: session),
                     # Never the server's real browser lock: a running job would hold this test (and a deploy).
+                    # Nor its real tabs: the suite runs on the server before every deploy.
+                    (poster.tidy_tabs, "main", lambda argv=None: 0),
                     (poster, "browser_lock", lambda timeout=None: contextlib.nullcontext()),
                 ):
                     stack.enter_context(patch.object(target, name, value))

@@ -16,10 +16,7 @@ import re
 import sys
 import time
 from datetime import datetime
-import urllib.parse
 from pathlib import Path
-
-import requests
 
 from runner.browser import cdp
 from runner.browser import linkedin_page as page
@@ -43,8 +40,6 @@ TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
-# Image files of collected posts as JPEG: checked, then used again when clean.
-INSPIRATION_MEDIA_DIR = DATA_DIR / "inspirations"
 DRAFT_DIR = DATA_DIR / "drafts"
 DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
 
@@ -104,17 +99,19 @@ PUBLISH_LOCK_WAIT_SECONDS = 5 * 3600
 CHOICE_SHARE = 0.25
 
 # --- Popular posts as patterns (runner/poster/inspire.py) ---------------------------------------
-# Searches in several languages: the posts are only patterns, the new post is always in English.
+# Searches any engineer can start from; TREND_QUERIES_FILE replaces them with the owner's own field.
 TREND_QUERIES = (
-    "developer humor", "programmer life", "software engineer interview", "remote work developer",
-    "AI replacing developers", "office life IT", "tech job interview", "coding meme",
-    "програміст", "співбесіда розробник", "айтішник", "مبرمج",
+    "software architecture", "distributed systems", "system design tradeoffs", "SQL query optimization",
+    "microservices design", "message queue idempotency", "API design", "caching strategy",
+    "Kubernetes production", "observability", "code review", "LLM in production",
 )
-# A post counts as popular from this many reactions or comments.
-MIN_TREND_REACTIONS = 150
-MIN_TREND_COMMENTS = 30
+# A post counts as popular from this many reactions or comments. Technical posts gather fewer than jokes.
+MIN_TREND_REACTIONS = 60
+MIN_TREND_COMMENTS = 15
 # New popular posts kept per collection run, and judged by the model after it.
-TREND_LIMIT = 30
+TREND_LIMIT = 40
+# Of those, from one page: the feed comes first and must not use up the technical searches' share.
+TREND_PAGE_LIMIT = 3
 # The collection is the least urgent browser job: it gives up after this wait for the browser.
 COLLECT_LOCK_WAIT_SECONDS = 1800
 # Collected posts a publish run tries before it falls back to the topic list.
@@ -176,7 +173,8 @@ def collect(args) -> None:
         try:
             found = linkedin_trends.collect(
                 session, linkedin_trends.source_urls(trend_queries()), min_reactions=MIN_TREND_REACTIONS,
-                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT, log=log)
+                min_comments=MIN_TREND_COMMENTS, known=store.inspiration_keys(), limit=TREND_LIMIT,
+                page_limit=TREND_PAGE_LIMIT, log=log)
         except (cdp.BrowserError, linkedin_trends.TrendError):
             Recorder("collect", DIAGNOSTICS_DIR).capture(session, "collect-failed")
             raise
@@ -186,13 +184,12 @@ def collect(args) -> None:
             except Exception:  # noqa: BLE001 - leaving the page tidy must not hide the result
                 pass
             session.close()
-    for item in found:
-        item["media_path"] = save_post_image(item)
     added = store.add_inspirations(found)
     judged = {"allowed": 0, "blocked": 0}
+    style = load_style()
     for item in store.inspirations("new", inspire.MAX_AGE_DAYS, limit=TREND_LIMIT * 2):
         try:
-            verdict = inspire.analyze(api_key, item)
+            verdict = inspire.analyze(api_key, item, style)
         except content.APIError:
             raise
         except content.LLMError as error:
@@ -206,36 +203,8 @@ def collect(args) -> None:
     print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
 
 
-def save_post_image(item: dict) -> str:
-    """Save the image file of a collected image post as a JPEG; "" when there is none or it fails.
-
-    Only LinkedIn's own media host is fetched: the address comes from the page.
-    """
-    url = item.get("media_url") or ""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        host_ok = (parts.scheme == "https" and parts.hostname == page.MEDIA_HOST and parts.port is None
-                   and "@" not in parts.netloc and "\\" not in url)
-    except ValueError:
-        host_ok = False
-    if not host_ok:
-        return ""
-    name = item["key"].split(":")[-1]
-    raw = INSPIRATION_MEDIA_DIR / f"{name}.download"
-    saved = INSPIRATION_MEDIA_DIR / f"{name}.jpg"
-    try:
-        images.download({"url": url}, raw)
-        return str(images.normalize(raw, saved))
-    except (images.ImageError, OSError, requests.RequestException) as error:
-        log(f"could not save the image of the post by {item.get('author', '')}: {error}")
-        saved.unlink(missing_ok=True)
-        return ""
-    finally:
-        raw.unlink(missing_ok=True)
-
-
-def illustrate(api_key, post, idea):
-    plan = content.diagram_plan(api_key, post["text"], idea)
+def illustrate(api_key, post):
+    plan = content.diagram_plan(api_key, post["text"])
     labels = [plan["title"], *(" / ".join(step) for step in plan["steps"])]
     description = ". ".join(label.rstrip(".") for label in labels)
     path = images.render_diagram(plan, IMAGE_DIR)
@@ -250,12 +219,16 @@ def illustrate(api_key, post, idea):
             "license": "original"}
 
 
-def original_or_poll(api_key, post, idea=""):
+def original_or_poll(api_key, post):
+    """The post with a diagram drawn from its text, or its approved text with a poll under it."""
     try:
-        picked = illustrate(api_key, post, idea)
+        picked = illustrate(api_key, post)
     except content.APIError:
         raise
     except (content.LLMError, images.ImageError, OSError) as error:
+        if post["format"] == "choice":
+            log(f"no suitable diagram: {error}; the text already asks with four options")
+            return None
         log(f"no suitable diagram: {error}; preparing a poll")
         try:
             poll = content.make_poll(api_key, post["text"])
@@ -264,7 +237,7 @@ def original_or_poll(api_key, post, idea=""):
         except content.LLMError as error:
             log(f"no suitable poll: {error}")
             return None
-        post.update(format="poll", text=poll["intro"], poll=poll)
+        post.update(format="poll", poll=poll)
         return post, {"title": "LinkedIn poll", "path": None}, ""
     post.update(image_path=picked["path"], image_title=picked["title"], image_license=picked["license"])
     return post, picked, image_alt_text(picked)
@@ -283,10 +256,10 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
 
     allowed = []
     for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL):
-        if inspire.needs_judging(item):
+        if inspire.needs_judging(item, style):
             # Allowed under older rules: judged again, and left out when the current rules forbid it.
             try:
-                verdict = inspire.analyze(api_key, item)
+                verdict = inspire.analyze(api_key, item, style)
             except content.APIError:
                 raise
             except content.LLMError as error:
@@ -299,18 +272,11 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
                 continue
             item["analysis"] = verdict["analysis"]
         allowed.append(item)
-    # A post whose own image can go with it needs no image search, the step most others fail at,
-    # so those go first; within each kind the most popular post goes first.
-    allowed.sort(key=lambda item: not inspire.image_reusable(item))
     for item in allowed[:INSPIRATION_ATTEMPTS]:
         if time.monotonic() >= deadline:
             return None
-        reused = inspire.image_reusable(item)
-        analysis = item["analysis"]
-        marked = inspire.needs_diagram(item)
-        mode = "its image" if reused else "original diagram" if marked else "image search"
-        log(f"adapting the post by {item['author']} ({item['reactions']}/{item['comments']}, {item['media']}, "
-            f"{mode}): {analysis.get('idea', '')}")
+        log(f"writing from the post by {item['author']} ({item['reactions']}/{item['comments']}): "
+            f"{item['analysis'].get('idea', '')}")
         try:
             draft = inspire.write(api_key, style, item, recent)
         except content.APIError:
@@ -320,37 +286,12 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
             failed(item["key"], str(error))
             continue
         log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
-        post = {"topic": draft["topic"], "format": "adapted", "text": draft["text"], "inspiration": item["key"]}
-        if reused:
-            # The original's image, checked for topic and author marks; the source post is kept for the record.
-            picked = {"title": "image of the original post", "path": item["media_path"],
-                      "relevance": item["analysis"].get("media_what", ""), "page_url": item["link"]}
-            post.update(image_path=picked["path"], image_title=picked["title"], image_page=item["link"],
-                        image_credit="", image_license="")
-            return post, picked, image_alt_text(picked)
-
-        if marked:
-            result = original_or_poll(api_key, post, analysis.get("media_what", ""))
-            if result:
-                return result
-            failed(item["key"], "no suitable diagram or poll")
-            continue
-
-        def vision(path, subject, _title=draft["topic"]):
-            return content.vision_check(api_key, path, f"{_title}. {subject}")
-
-        try:
-            found = images.find_image(draft["topic"], draft["image_queries"], IMAGE_DIR, vision)
-        except images.ImageError as error:
-            log(f"no usable image: {error}")
-            result = original_or_poll(api_key, post)
-            if result:
-                return result
-            failed(item["key"], f"no image: {error}")
-            continue
-        post.update(image_path=found["path"], image_title=found["title"], image_page=found.get("page_url", ""),
-                    image_credit=found.get("credit", ""), image_license=found.get("license", ""))
-        return post, found, image_alt_text(found)
+        post = {"topic": draft["topic"], "format": "trend", "text": draft["text"], "inspiration": item["key"]}
+        # Other people's pictures are never posted: the post gets a diagram drawn from its text, or a poll.
+        result = original_or_poll(api_key, post)
+        if result:
+            return result
+        failed(item["key"], "no suitable diagram or poll")
     return None
 
 

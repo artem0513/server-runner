@@ -1,4 +1,4 @@
-"""Find popular posts in the feed and post search, and save the image of an image post.
+"""Find popular posts in the feed and post search.
 
 Reading never clicks anything that changes the account: it scrolls, expands truncated texts and
 takes each post's link from its menu's copy-link item. Every selector and label comes from
@@ -50,9 +50,6 @@ _READ_ITEMS = """(() => {
       reposts: counter(label => label === C.REPOST_LABEL),
       video: !!item.querySelector('video'),
       images: Array.from(item.querySelectorAll('img')).filter(img => img.alt === C.POST_IMAGE_ALT).length,
-      // The file behind a single image, so the image is saved as published, not as a screenshot.
-      imageUrl: (images => images.length === 1 ? (images[0].currentSrc || images[0].src || '') : '')(
-        Array.from(item.querySelectorAll('img')).filter(img => img.alt === C.POST_IMAGE_ALT)),
     };
   }).filter(item => item.author);
 })()"""
@@ -87,7 +84,7 @@ def item_key(author: str, text: str) -> str:
 
 
 def media_of(item: dict) -> str:
-    """text, image (exactly one image), gallery (several: never used again, only one could be checked) or video."""
+    """text, image (exactly one image), gallery (several) or video."""
     if item.get("video"):
         return "video"
     images = int(item.get("images") or 0)
@@ -105,11 +102,9 @@ def popular(item: dict, min_reactions: int, min_comments: int) -> bool:
 
 
 def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_comments: int,
-            known: set[str], limit: int, log=lambda message: None) -> list[dict]:
-    """Popular posts on these pages, each with its link; posts whose key is in `known` are skipped.
-
-    An image post carries the address of its image file (`media_url`); the caller saves it.
-    """
+            known: set[str], limit: int, page_limit: int, log=lambda message: None) -> list[dict]:
+    """Popular posts on these pages, at most `page_limit` from one, each with its link; posts whose key is
+    in `known` are skipped."""
     found: list[dict] = []
     seen = set(known)
     items_read = counters_read = 0
@@ -118,6 +113,7 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
             break
         session.navigate(url)
         time.sleep(PAGE_SETTLE_SECONDS)
+        full = min(limit, len(found) + page_limit)
         for _ in range(SCROLLS_PER_PAGE):
             for raw in session.evaluate(_READ_ITEMS % (_CONSTANTS, ITEM_TEXT_LIMIT)) or []:
                 if raw.get("promoted"):
@@ -138,11 +134,10 @@ def collect(session: cdp.Session, urls: list[str], *, min_reactions: int, min_co
                     continue
                 found.append({"key": key, "link": link, "author": item["author"], "text": item["text"],
                               "reactions": item["reactions"], "comments": item["comments"],
-                              "reposts": item["reposts"], "media": media_of(item), "source": url,
-                              "media_url": (item.get("imageUrl") or "") if media_of(item) == "image" else ""})
-                if len(found) >= limit:
+                              "reposts": item["reposts"], "media": media_of(item), "source": url})
+                if len(found) >= full:
                     break
-            if len(found) >= limit:
+            if len(found) >= full:
                 break
             session.evaluate(f"window.scrollBy(0, {SCROLL_PIXELS})")
             time.sleep(SCROLL_PAUSE_SECONDS)

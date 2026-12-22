@@ -190,9 +190,15 @@ class Store:
         return dict(row) if row else {"reactions": 0, "comments": 0, "reposts": 0}
 
     def ranked(self, limit: int = 10) -> list[dict]:
-        """Published posts with their latest metrics, best engagement first."""
+        """Published posts with their latest metrics, best engagement first.
+
+        The "adapted" ones are left out: until 2026-12-22 they were reworked jokes and memes, and the
+        writer and the learned pattern must not take them as an example.
+        """
         scored = []
         for post in self.published(limit=200):
+            if post["format"] == "adapted":
+                continue
             metric = self.latest_metrics(post["id"])
             post["metrics"] = metric
             post["score"] = engagement(metric)
