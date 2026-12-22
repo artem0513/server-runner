@@ -286,8 +286,6 @@ def follow_boards(store: Store, boards: dict[str, set[str] | None], fitting: lis
     back the ones that are listed again."""
     for vacancy in fitting:
         store.move(vacancy["url"], "closed", READY_EXTERNAL, vacancy["apply"])
-    if not boards:
-        return
     for row in store.ready(SITE, READY_EXTERNAL):
         if row["company"] not in boards:
             store.move(row["url"], READY_EXTERNAL, "closed", "the company is no longer in the list")
@@ -295,14 +293,16 @@ def follow_boards(store: Store, boards: dict[str, set[str] | None], fitting: lis
             store.move(row["url"], READY_EXTERNAL, "closed", "the company no longer lists it")
 
 
-def discover(store: Store, wanted: dict) -> list[dict]:
+def discover(store: Store, wanted: dict) -> list[dict] | None:
     """Up to MAX_JUDGE new vacancies in the owner's stack: by region, then the main words of the stack first,
-    then company by company in turn."""
+    then company by company in turn; None when the list has no company for these regions."""
     chosen = [item for item in companies(wanted["regions"])
               if not jobs.skip_reason(store, f"{item['company']} {item['board']}", "", SITE)]
     for number, region in enumerate(wanted["regions"], 1):
         if all(item["priority"] != number for item in chosen):
             jobs.log(f"the list has no company for the region {region!r}")
+    if not chosen:
+        return None
     with ThreadPoolExecutor(READERS) as pool:
         read = list(pool.map(lambda item: openings(item, wanted), chosen))
     boards: dict[str, set[str] | None] = {}
@@ -383,7 +383,10 @@ def run(args) -> int:
         jobs.log(f"daily limit reached: {args.daily_limit} applications to companies today")
         return 0
     api_key = content.read_api_key(jobs.key_file())
-    judge(store, api_key, facts, discover(store, wanted))
+    vacancies = discover(store, wanted)
+    if vacancies is None:
+        return 1
+    judge(store, api_key, facts, vacancies)
     for _ in range(FORM_ATTEMPTS):
         candidate = sites.next_ready(store, SITE)
         if candidate is None:

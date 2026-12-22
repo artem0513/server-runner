@@ -254,6 +254,21 @@ class RunTest(unittest.TestCase):
         result, done, events = self.run_filler([PAGE, review], steps, dry_run=True)
         self.assertEqual((result, done, events), ("dry_run", [("fill", "e1", "Owner Name"), ("click", "e10")], []))
 
+    def test_a_dry_run_never_sends_when_the_model_does_not_mark_the_final_click(self):
+        # A form without required or file fields, whose buttons are not real submit buttons.
+        def form(text):
+            return {"host": "jobs.example.invalid", "challenge": False, "errors": [],
+                    "fields": [{"id": "e1", "kind": "text", "label": "Full name", "required": False}],
+                    "buttons": [{"id": "e60", "text": text, "href": "", "submit": False}]}
+        fill = {"id": "e1", "do": "fill", "value": "Owner Name"}
+        click = {"id": "e60", "do": "click"}
+        for text in ("Submit application", "Apply", "Подати заявку"):
+            for steps in ([[fill, click]], [[fill], [click]]):
+                with self.subTest(text=text, steps=len(steps)):
+                    result, done, events = self.run_filler(
+                        [form(text)] * len(steps), [{"status": "act", "actions": actions} for actions in steps], dry_run=True)
+                    self.assertEqual((result, done, events), ("dry_run", [("fill", "e1", "Owner Name")], []))
+
     def test_a_step_without_a_click_fills_and_looks_again(self):
         step = {"status": "act", "actions": [{"id": "e1", "do": "fill", "value": "Owner Name"}]}
         result, done, _ = self.run_filler([PAGE, PAGE], [step, {"status": "stop", "reason": "enough"}])

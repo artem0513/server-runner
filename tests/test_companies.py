@@ -323,7 +323,9 @@ class RunTest(unittest.TestCase):
                     self.once()
                 self.assertEqual(self.store.status(url), companies.READY_EXTERNAL)
             (self.root / "company-search.txt").write_text(SETTINGS.replace("ua, eu", "ukraine"), encoding="utf-8")
-            self.once()
+            with patch.object(sites, "send_external") as send:
+                self.assertEqual(self.once(), 1)
+            send.assert_not_called()
             self.assertEqual(self.store.status(url), companies.READY_EXTERNAL)
             (self.root / "company-search.txt").write_text(SETTINGS, encoding="utf-8")
             with patch.dict(self.boards, kyivco=[opening("k7", "Go Developer", "Go")]):

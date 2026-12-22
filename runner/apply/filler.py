@@ -42,7 +42,7 @@ ACCOUNT_CLICK = re.compile(r"sign ?(up|in)|log ?in|\bregister\b|create (an )?acc
 SEND_CLICK = re.compile(r"\b(submit|send)\b|^apply\b|\bapply now\b|відправ|надісл|подати|отправ|откликн|відгукн",
                         re.IGNORECASE)
 # Words that only ever send. "Apply" and "Відгукнутися" also open the form from a job description, so they
-# send only as a real submit button.
+# send only as a real submit button or once the form is filled.
 SURE_SEND = re.compile(r"\b(submit|send)\b|відправ|надісл|отправ", re.IGNORECASE)
 YES = re.compile(r"^(yes|так|да)$", re.IGNORECASE)
 NEXT_PAGE = re.compile(r"continue|next|далі|далее|продовж", re.IGNORECASE)
@@ -166,7 +166,8 @@ def _option(group: dict, value: str) -> dict | None:
 def check_action(action: dict, page: dict, emails: set[str], phones: set[str], filled: bool = False) -> dict:
     """The action as the code will carry it out, or FillStopped when it breaks a rule.
 
-    `filled` says that earlier steps already filled the form: a last page may show it without any field."""
+    `filled` says that a field was filled before this action, now or in an earlier step: the form is open,
+    and its last page may show no field at all."""
     if not isinstance(action, dict):
         raise FillStopped("the model gave an action that is not an object")
     kind = action.get("do")
@@ -190,8 +191,9 @@ def check_action(action: dict, page: dict, emails: set[str], phones: set[str], f
             raise FillStopped(f"the link leads to {href_host}, where the bot does not apply")
         button_text = target.get("text", "")
         forced = (not target.get("href") and not NEXT_PAGE.search(button_text)
-                  and (bool(SURE_SEND.search(button_text)) and (filled or is_form(page))
-                       or target.get("submit") is True and bool(SEND_CLICK.search(button_text)) and is_form(page)))
+                  and (filled and bool(SEND_CLICK.search(button_text))
+                       or is_form(page) and bool((SEND_CLICK if target.get("submit") is True else SURE_SEND)
+                                                 .search(button_text))))
         # "Yes" in a window that asks whether to send the application.
         confirms = (bool(YES.search(button_text)) and bool(SURE_SEND.search(target.get("question", "")))
                     and not is_form(page))
@@ -242,6 +244,7 @@ def checked_step(answer: dict, page: dict, emails: set[str], phones: set[str], f
     actions = []
     for action in answer.get("actions") or []:
         actions.append(check_action(action, page, emails, phones, filled))
+        filled = filled or actions[-1]["do"] != "click"
         if actions[-1]["do"] == "click" and not actions[-1].get("answer"):
             break
     if not actions:
@@ -350,7 +353,7 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
         for action in actions:
             try:
                 perform(session, action, resume_path)
-                filled = True
+                filled = filled or action["do"] != "click"
                 history.append(describe(action, page) if action.get("answer") else f"{action['do']} {action['id']}")
             except forms.FormError as error:
                 # The page did not take this action: the model sees the page again next step.
