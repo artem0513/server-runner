@@ -12,13 +12,13 @@ import http.client
 import json
 import os
 import re
-import urllib.parse
+import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from runner.apply import jobs, match, sites
-from runner.apply.store import APPLIED, READY, READY_EXTERNAL, Store, role_key
+from runner.apply.store import APPLIED, NEEDS_OWNER, READY, READY_EXTERNAL, Store, role_key
 from runner.poster import content
 
 SITE = jobs.COMPANIES_SITE
@@ -26,7 +26,9 @@ SITE = jobs.COMPANIES_SITE
 DAILY_LIMIT = 5
 # New vacancies the model reads per run, and forms tried until one is sent.
 MAX_JUDGE = 6
-FORM_ATTEMPTS = 3
+FORM_ATTEMPTS = 4
+# A company whose site asked for a step of the owner's gets no other application for this long.
+OWNER_STEP_DAYS = 14
 TIMEOUT = 20
 MAX_BYTES = 12_000_000
 READERS = 8
@@ -387,13 +389,19 @@ def run(args) -> int:
     if vacancies is None:
         return 1
     judge(store, api_key, facts, vacancies)
+    def wait(row: dict) -> bool:
+        return role_key(row["company"], "") in {
+            role_key(asked["company"], "") for asked in store.with_status((NEEDS_OWNER,))
+            if asked["updated_ts"] > time.time() - OWNER_STEP_DAYS * 86400}
+
     for _ in range(FORM_ATTEMPTS):
-        candidate = sites.next_ready(store, SITE)
+        candidate = sites.next_ready(store, SITE, wait)
         if candidate is None:
             jobs.log("no company vacancy fits this run")
             return 0
         sites.send_external(store, api_key, facts, candidate, args, SITE)
-        # "failed" means nothing was sent, so the next vacancy is tried. Everything else ends the run.
-        if store.status(candidate["url"]) != "failed":
+        # Nothing was sent, or the site waits for the owner: the next vacancy is tried. Everything else ends
+        # the run.
+        if store.status(candidate["url"]) not in ("failed", NEEDS_OWNER):
             return 0
     return 0

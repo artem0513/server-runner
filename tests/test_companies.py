@@ -255,6 +255,26 @@ class RunTest(unittest.TestCase):
         self.once()
         self.assertEqual([entry[0] for entry in self.sent], ["KyivCo", "EuroCo"])
 
+    def test_a_site_that_waits_for_the_owner_costs_no_turn_and_its_company_waits(self):
+        self.boards["kyivco"].append(opening("k2", "Tech Lead (.NET)"))
+
+        def send(store, key, facts, candidate, args, site):
+            asks = candidate["company"] == "KyivCo"
+            self.sent.append(candidate["url"][-2:])
+            store.move(candidate["url"], companies.READY_EXTERNAL, companies.NEEDS_OWNER if asks else "sent", "a code")
+            return "needs the owner: a code" if asks else "submitted"
+        with patch.object(sites, "send_external", side_effect=send):
+            self.once()
+            self.assertEqual(self.sent, ["k1", "e1"])
+            self.assertEqual(self.store.sent_since(companies.SITE, 0), 1)
+            self.once()
+            self.assertEqual(self.sent, ["k1", "e1"])
+            with patch.object(companies, "OWNER_STEP_DAYS", 0):
+                self.once()
+            self.assertEqual(self.sent, ["k1", "e1", "k2"])
+        # The role counts as applied to: DOU does not send it again.
+        self.assertEqual(jobs.skip_reason(self.store, "KyivCo", ".NET Developer"), "duplicate")
+
     def test_an_unconfirmed_send_ends_the_run(self):
         self.result = "unconfirmed"
         self.once()

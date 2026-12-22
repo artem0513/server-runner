@@ -46,6 +46,9 @@ SEND_CLICK = re.compile(r"\b(submit|send)\b|^apply\b|\bapply now\b|відпра�
 SURE_SEND = re.compile(r"\b(submit|send)\b|відправ|надісл|отправ", re.IGNORECASE)
 YES = re.compile(r"^(yes|так|да)$", re.IGNORECASE)
 NEXT_PAGE = re.compile(r"continue|next|далі|далее|продовж", re.IGNORECASE)
+# What a site says after sending when it waits for the owner.
+OWNER_STEP = re.compile(r"human check|owner step|security code|verification (code|link|e-?mail)|"
+                        r"(verify|confirm) your e-?mail|підтверд\w* (свою |вашу )?(електронн\w* )?(пошт|адрес)", re.IGNORECASE)
 # One send the site turned back with errors may be fixed and sent again in a run, not more.
 RESENDS = 1
 # Hosts the bot never applies on: chats, LinkedIn and Djinni (the owner's choice) and sign-in pages.
@@ -106,6 +109,7 @@ Rules:
   else; the form comes with the next step. Otherwise ignore cookie banners.
 - Mark the click that sends the application with "final": true, and only that click.
 - If the page says the application was received or submitted, return status "submitted".
+- If the site asks for a code or a link from an e-mail, stop with reason "owner step: <what it asks>".
 - If the page is a job description, click its Apply button. If the vacancy is closed, stop with
   reason "closed".
 
@@ -120,6 +124,11 @@ class FillStopped(Exception):
 
 class HumanCheck(FillStopped):
     """The site asked to prove a human is there."""
+
+
+class NeedsOwner(FillStopped):
+    """The form was sent, and the site waits for a step only the owner can take: a code or a link from an
+    e-mail, or a human check. The bot never takes it."""
 
 
 def blocked_host(host: str) -> bool:
@@ -388,13 +397,16 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
         history.append(f"sent with {click['id']}")
         after = forms.snapshot(session)
         if after["challenge"]:
-            raise HumanCheck("human check after sending")
+            raise NeedsOwner("a human check after sending")
         verdict = ask(api_key, facts, vacancy, history, after)
         log(f"after sending on {after.get('host', '')}: {verdict.get('status')} "
             f"{str(verdict.get('reason') or '')[:160]} | page: {after.get('title', '')[:60]} | "
             f"errors: {after.get('errors', [])[:3]} | text: {after.get('text', '')[:200]}")
         if verdict.get("status") == "submitted":
             return "submitted"
+        reason = str(verdict.get("reason") or "")
+        if verdict.get("status") == "stop" and OWNER_STEP.search(f"{reason} {after.get('text', '')}"):
+            raise NeedsOwner(reason[:250])
         if resends < RESENDS and _rejected(page, after):
             # The site showed the same form with new errors: it did not take it, so it may be fixed once.
             resends += 1

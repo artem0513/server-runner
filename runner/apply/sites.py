@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 from runner.apply import filler, jobs, match
-from runner.apply.store import EXTERNAL, READY_EXTERNAL, Store
+from runner.apply.store import EXTERNAL, NEEDS_OWNER, READY_EXTERNAL, Store
 from runner.browser import cdp, dou
 from runner.browser.lock import browser_lock
 from runner.poster import content
@@ -117,6 +117,9 @@ def apply_with_form(store: Store, session, api_key: str, facts: dict, row: dict,
         time.sleep(dou.PAGE_WAIT_SECONDS)
         result = filler.run(session, api_key, facts, vacancy, str(jobs.RESUME_FILE), dry_run=dry_run,
                             before_submit=before_submit, undo_submit=undo_submit, log=jobs.log)
+    except filler.NeedsOwner as error:
+        store.move(url, "unconfirmed", NEEDS_OWNER, str(error))
+        return f"needs the owner: {error}"
     except filler.FillStopped as error:
         give_up(str(error))
         return f"stopped: {error}"
@@ -153,8 +156,11 @@ def judge_and_record(store: Store, api_key: str, facts: dict, page: dict, apply_
              f"({verdict['fit']}, {verdict['reason'][:120]}; priority {verdict['priority']})")
 
 
-def next_ready(store: Store, site: str = dou.SITE) -> dict | None:
+def next_ready(store: Store, site: str = dou.SITE, wait=lambda row: False) -> dict | None:
+    """The first vacancy to send; one that `wait` holds back stays in the queue."""
     for row in store.ready(site, READY_EXTERNAL):
+        if wait(row):
+            continue
         reason = jobs.skip_reason(store, row["company"], row["title"], site)
         if not reason:
             return row

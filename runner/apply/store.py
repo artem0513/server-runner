@@ -30,7 +30,9 @@ CREATE INDEX IF NOT EXISTS vacancies_site_idx ON vacancies(site, status, updated
 # "unconfirmed" was sent but the page did not show the sent state; it is never sent again.
 SENT = ("sent", "unconfirmed")
 # The role has an application, sent by a job or by the owner.
-APPLIED = (*SENT, "already")
+APPLIED = (*SENT, "already", "needs_owner")
+# Sent, but the site waits for a code or a link from the owner's e-mail, or for a human check.
+NEEDS_OWNER = "needs_owner"
 # Judged a fit and given a letter, but not sent yet.
 READY = "ready"
 # A DOU vacancy whose application goes through the company's own site: "external" until judged, then
@@ -140,10 +142,10 @@ class Store:
         return [dict(row) for row in rows]
 
     def with_status(self, statuses: tuple) -> list[dict]:
-        """The site, company and title of every vacancy in one of these statuses."""
+        """The site, company, title and last change of every vacancy in one of these statuses."""
         marks = ",".join("?" * len(statuses))
         with closing(self.connect()) as database:
-            rows = database.execute(f"SELECT site, company, title FROM vacancies WHERE status IN ({marks})", statuses).fetchall()
+            rows = database.execute(f"SELECT site, company, title, updated_ts FROM vacancies WHERE status IN ({marks})", statuses).fetchall()
         return [dict(row) for row in rows]
 
     def latest(self, limit: int = 30, status: str | None = None) -> list[dict]:

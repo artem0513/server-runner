@@ -269,6 +269,18 @@ class RunTest(unittest.TestCase):
                         [form(text)] * len(steps), [{"status": "act", "actions": actions} for actions in steps], dry_run=True)
                     self.assertEqual((result, done, events), ("dry_run", [("fill", "e1", "Owner Name")], []))
 
+    def test_a_code_or_a_link_from_an_email_is_left_to_the_owner(self):
+        asks = {"host": "jobs.example.invalid", "challenge": False, "fields": [], "buttons": [], "errors": [],
+                "text": "Verify your email. Click the verification link to complete your application."}
+        for reason, page in (("owner step: enter the security code", dict(asks, text="")), ("nothing to do", asks),
+                             ("human check", dict(asks, text="")), ("", dict(asks, challenge=True, text=""))):
+            with self.subTest(reason=reason):
+                result, _, events = self.run_filler([PAGE, page], [self.FILL, {"status": "stop", "reason": reason}])
+                self.assertIsInstance(result, filler.NeedsOwner)
+                self.assertEqual(events, ["logged"])
+        result, _, _ = self.run_filler([PAGE, asks], [self.FILL, {"status": "submitted"}])
+        self.assertEqual(result, "submitted")
+
     def test_a_step_without_a_click_fills_and_looks_again(self):
         step = {"status": "act", "actions": [{"id": "e1", "do": "fill", "value": "Owner Name"}]}
         result, done, _ = self.run_filler([PAGE, PAGE], [step, {"status": "stop", "reason": "enough"}])
@@ -524,6 +536,13 @@ class SendFlowTest(unittest.TestCase):
         self.assertEqual(self.send("submitted"), "submitted")
         self.assertEqual(self.seen, "unconfirmed")
         self.assertEqual(self.store.status(self.url), "sent")
+
+    def test_a_site_that_waits_for_the_owner_is_neither_sent_nor_sent_again(self):
+        result = self.send(sites.filler.NeedsOwner("owner step: a security code from an e-mail"))
+        self.assertTrue(result.startswith("needs the owner"), result)
+        self.assertEqual(self.store.status(self.url), "needs_owner")
+        self.assertEqual(self.store.sent_since("dou", 0), 0)
+        self.assertIsNone(sites.next_ready(self.store))
 
     def test_a_page_that_says_submitted_without_a_final_click_still_counts_as_sent(self):
         self.send("submitted", press=False)
