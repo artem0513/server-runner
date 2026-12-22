@@ -1,6 +1,7 @@
 """SQLite log of every vacancy looked at, and of the companies an application went to."""
 
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS vacancies (
     reason TEXT NOT NULL DEFAULT '',
     letter TEXT NOT NULL DEFAULT '',
     priority INTEGER NOT NULL DEFAULT 0,
+    location TEXT NOT NULL DEFAULT '',
     created_ts REAL NOT NULL,
     updated_ts REAL NOT NULL
 );
@@ -27,6 +29,8 @@ CREATE INDEX IF NOT EXISTS vacancies_site_idx ON vacancies(site, status, updated
 # The application reached the company: these count toward the day.
 # "unconfirmed" was sent but the page did not show the sent state; it is never sent again.
 SENT = ("sent", "unconfirmed")
+# The role has an application, sent by a job or by the owner.
+APPLIED = (*SENT, "already")
 # Judged a fit and given a letter, but not sent yet.
 READY = "ready"
 # A DOU vacancy whose application goes through the company's own site: "external" until judged, then
@@ -46,6 +50,11 @@ def queue_order(row: dict) -> tuple:
     return (row["priority"] == 0, row["priority"], row["updated_ts"])
 
 
+def role_key(company: str, title: str) -> str:
+    """The same role under another address: the company and the title, letters and digits only."""
+    return "|".join(re.sub(r"[^\w#+]|_", "", part.casefold()) for part in (company, title))
+
+
 def company_key(name: str) -> str:
     return " ".join(name.casefold().split())
 
@@ -56,14 +65,15 @@ class Store:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as database, database:
             database.executescript(SCHEMA)
-            columns = {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}
-            if "priority" not in columns:  # a log from before the priority list
+            # A log from before the priority list or before the company applications gets the new columns.
+            for name, kind in (("priority", "INTEGER NOT NULL DEFAULT 0"), ("location", "TEXT NOT NULL DEFAULT ''")):
+                if name in {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}:
+                    continue
                 try:
-                    database.execute("ALTER TABLE vacancies ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+                    database.execute(f"ALTER TABLE vacancies ADD COLUMN {name} {kind}")
                 except sqlite3.OperationalError:
                     # Another process opening the log at the same moment may have added it first.
-                    columns = {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}
-                    if "priority" not in columns:
+                    if name not in {row["name"] for row in database.execute("PRAGMA table_info(vacancies)")}:
                         raise
         # The data folder is traversable for the browser user, who reads the resume there.
         os.chmod(self.path, 0o600)
@@ -78,17 +88,21 @@ class Store:
             return database.execute("SELECT 1 FROM vacancies WHERE url = ?", (url,)).fetchone() is not None
 
     def record(self, url: str, site: str, company: str, title: str, status: str,
-               reason: str = "", letter: str = "", ts: float | None = None, priority: int = 0) -> None:
+               reason: str = "", letter: str = "", ts: float | None = None, priority: int = 0,
+               location: str = "", only_new: bool = False) -> None:
+        """Log a vacancy, or its new status; with only_new a vacancy another run logged meanwhile stays as it is."""
         stamp = time.time() if ts is None else ts
+        update = "NOTHING" if only_new else """UPDATE SET status = excluded.status, reason = excluded.reason,
+                       letter = CASE WHEN excluded.letter != '' THEN excluded.letter ELSE vacancies.letter END,
+                       priority = excluded.priority, updated_ts = excluded.updated_ts"""
         with closing(self.connect()) as database, database:
             database.execute(
-                """INSERT INTO vacancies (url, site, company, company_key, title, status, reason, letter,
-                                          priority, created_ts, updated_ts)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(url) DO UPDATE SET status = excluded.status, reason = excluded.reason,
-                       letter = CASE WHEN excluded.letter != '' THEN excluded.letter ELSE vacancies.letter END,
-                       priority = excluded.priority, updated_ts = excluded.updated_ts""",
-                (url, site, company, company_key(company), title, status, reason, letter, priority, stamp, stamp))
+                f"""INSERT INTO vacancies (url, site, company, company_key, title, status, reason, letter,
+                                          priority, location, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(url) DO {update}""",
+                (url, site, company, company_key(company), title, status, reason, letter, priority,
+                 location, stamp, stamp))
 
     def status(self, url: str) -> str:
         with closing(self.connect()) as database:
@@ -123,6 +137,13 @@ class Store:
             rows = database.execute(
                 "SELECT * FROM vacancies WHERE site = ? AND status = ? ORDER BY updated_ts LIMIT ?",
                 (site, status, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def with_status(self, statuses: tuple) -> list[dict]:
+        """The site, company and title of every vacancy in one of these statuses."""
+        marks = ",".join("?" * len(statuses))
+        with closing(self.connect()) as database:
+            rows = database.execute(f"SELECT site, company, title FROM vacancies WHERE status IN ({marks})", statuses).fetchall()
         return [dict(row) for row in rows]
 
     def latest(self, limit: int = 30, status: str | None = None) -> list[dict]:

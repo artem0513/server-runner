@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from runner.apply import match
-from runner.apply.store import READY, Store, queue_order
+from runner.apply.store import APPLIED, READY, Store, queue_order, role_key
 from runner.browser import cdp, dou, tidy_tabs
 from runner.browser.lock import browser_lock
 from runner.poster import content
@@ -48,6 +48,8 @@ DAILY_LIMIT = 12
 MAX_OPEN = 4
 # Pause between two page loads, in seconds.
 PAUSE_RANGE = (8, 25)
+# The site of the applications sent straight to companies (runner/apply/companies.py).
+COMPANIES_SITE = "companies"
 # After a human check the job stays away from the site for this long.
 CHALLENGE_PAUSE_HOURS = 24
 # The calendar day of the daily limit; the server has the zone database, a bare test machine may not.
@@ -143,11 +145,15 @@ class Tab:
         return False
 
 
-def skip_reason(store: Store, company: str, title: str) -> str:
+def skip_reason(store: Store, company: str, title: str, site: str = dou.SITE) -> str:
     # A company that already got an application may get another one for a different vacancy (the
     # owner's choice); each vacancy address is applied to once, as every known address is skipped.
     if is_excluded_company(f"{company} {title}"):
         return "excluded"
+    # The same role reached through DOU and through the company's own site gets one application.
+    if title and any(site == COMPANIES_SITE or row["site"] == COMPANIES_SITE for row in store.with_status(APPLIED)
+                     if role_key(row["company"], row["title"]) == role_key(company, title)):
+        return "duplicate"
     return ""
 
 
@@ -162,9 +168,9 @@ def discover(store: Store, session) -> list[dict]:
                 continue
             seen.add(item["url"])
             reason = skip_reason(store, item["company"], item["title"])
-            if reason == "excluded":
-                store.record(item["url"], dou.SITE, item["company"], item["title"], "excluded")
-            elif not reason:
+            if reason:
+                store.record(item["url"], dou.SITE, item["company"], item["title"], reason)
+            else:
                 fresh.append(item)
         pause()
         if len(fresh) >= MAX_OPEN:
@@ -426,9 +432,16 @@ def run_dou(args) -> int:
         return 1
 
 
+def run_companies(args) -> int:
+    from runner.apply import companies
+    return companies.run(args)
+
+
 def status(args) -> int:
+    from runner.apply import companies
     store = Store(DB_FILE)
-    print(f"sent today on DOU: {store.sent_since(dou.SITE, day_start())}")
+    print(f"sent today on DOU: {store.sent_since(dou.SITE, day_start())}, "
+          f"to companies: {store.sent_since(companies.SITE, day_start())}")
     for row in store.latest(args.limit, args.status):
         stamp = datetime.fromtimestamp(row["updated_ts"], local_zone()).strftime("%Y-%m-%d %H:%M")
         print(f"{stamp}  {row['status']:<11} {row['company']} | {row['title']}\n"
@@ -444,6 +457,10 @@ def main(argv=None) -> int:
                      help="fill the form, then cancel (DOU) or stop before the final button (company site)")
     run.add_argument("--daily-limit", type=int, default=DAILY_LIMIT)
     run.set_defaults(func=run_dou)
+    direct = commands.add_parser("companies", help="Send the CV to one company of the list, in the order of company-search.txt")
+    direct.add_argument("--dry-run", action="store_true", help="fill the form, then stop before the final button")
+    direct.add_argument("--daily-limit", type=int, help="instead of the one in company-search.txt")
+    direct.set_defaults(func=run_companies)
     solve_cmd = commands.add_parser("solve", help="Open DOU for the human check and wait for it to pass")
     solve_cmd.add_argument("--minutes", type=float, default=15,
                            help="how long to wait for the check; 0 only opens the page")

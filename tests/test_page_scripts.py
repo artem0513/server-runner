@@ -24,7 +24,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from runner.browser import cdp, linkedin_engage, linkedin_page, linkedin_ui  # noqa: E402
+from runner.browser import cdp, forms, linkedin_engage, linkedin_page, linkedin_ui  # noqa: E402
 from runner.scout import scout_linkedin  # noqa: E402
 
 CHROME_CANDIDATES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
@@ -327,6 +327,36 @@ def fast_time():
                                  time=time.time, strftime=time.strftime)
 
 
+# An application form with what real ones do: a modal cookie window, a list widget with the empty twin
+# input that blocks an unfilled form, and a file field that is replaced once it has taken the file.
+FORM = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<form onsubmit="return false">
+<label for="name">Full name*</label><input id="name" required>
+<label id="country-label" for="country">Country*</label>
+<div class="select__control"><div id="chosen">Select...</div>
+  <input id="country" role="combobox" aria-labelledby="country-label" aria-required="true">
+  <input required tabindex="-1" aria-hidden="true" style="opacity:0;width:100px" value=""></div>
+<div id="list" role="listbox"></div>
+<label for="cv">CV</label><span id="files"><input id="cv" type="file"></span>
+<label for="team">Team</label><div role="combobox"><input id="team"></div>
+<div><p>Can you work from Bucharest?</p><div><button type="button">Yes</button><button type="button">No</button></div></div>
+<button>Submit application</button></form>
+<dialog id="cookies"><p>We use cookies</p><button onclick="cookies.close()">Decline all</button></dialog>
+<script>
+const names = ['Poland', 'Romania', 'Oman', 'Ukraine'], country = document.getElementById('country');
+function show() { list.innerHTML = '';
+  for (const name of names.filter(n => n.toLowerCase().includes(country.value.toLowerCase()))) {
+    const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = name;
+    o.onclick = () => { chosen.textContent = name; country.value = ''; list.innerHTML = ''; }; list.appendChild(o); } }
+country.onclick = show; country.oninput = show;
+cv.onchange = () => { const n = cv.files[0].name; files.innerHTML = '<input type="file">' + n; };
+if (location.search === '?trap') {
+  cookies.show();
+  addEventListener('focusin', e => { if (cookies.open && !cookies.contains(e.target)) cookies.querySelector('button').focus(); });
+} else cookies.showModal();
+</script></body></html>"""
+
+
 @unittest.skipUnless(chrome_binary(), "no Chrome installed")
 class PageScriptTest(unittest.TestCase):
     @classmethod
@@ -335,7 +365,7 @@ class PageScriptTest(unittest.TestCase):
         cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
         for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
                            ("search.html", SEARCH), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
-                           ("engage-post.html", ENGAGE_POST), ("engage-target.html", ENGAGE_TARGET),
+                           ("engage-post.html", ENGAGE_POST), ("form.html", FORM), ("engage-target.html", ENGAGE_TARGET),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
             (cls.pages / name).write_text(text, encoding="utf-8")
@@ -392,6 +422,38 @@ class PageScriptTest(unittest.TestCase):
 
     def result(self):
         return self.session.evaluate("window.__result")
+
+    # --- application forms ----------------------------------------------------------------------
+    def test_a_form_behind_a_cookie_window_with_a_list_widget_and_a_replaced_file_field(self):
+        with patch.object(forms, "SETTLE_SECONDS", 0.2):
+            self.session.navigate(self.url("form.html", "?trap"))
+            # Not modal, but it takes the focus back from every field.
+            self.assertEqual([button["text"] for button in forms.snapshot(self.session)["buttons"]], ["Decline all"])
+            self.session.navigate(self.url("form.html"))
+            page = forms.snapshot(self.session)
+            # Under a modal window nothing else can be used, so only the window is offered.
+            self.assertEqual((page["fields"], [button["text"] for button in page["buttons"]]), ([], ["Decline all"]))
+            forms.click(self.session, page["buttons"][0]["id"])
+            page = forms.snapshot(self.session)
+            self.assertEqual([(field["kind"], field["label"], field["required"]) for field in page["fields"]],
+                             [("text", "Full name*", True), ("combobox", "Country*", True),
+                              ("file", "CV", False), ("combobox", "Team", False)])
+            self.assertEqual([(button["text"], button.get("question")) for button in page["buttons"]],
+                             [("Yes", "Can you work from Bucharest? YesNo"), ("No", "Can you work from Bucharest? YesNo"),
+                              ("Submit application", None)])
+            name, country, cv, team = (field["id"] for field in page["fields"])
+            forms.fill(self.session, name, "Owner Name")
+            with self.assertRaisesRegex(forms.FormError, "it offers: Poland; Romania; Oman; Ukraine"):
+                forms.pick(self.session, country, "Bucharest")
+            self.assertEqual(forms.pick(self.session, country, "Romania"), "Romania")
+            # No list opens here: the field takes free text.
+            self.assertEqual(forms.pick(self.session, team, "Platform"), "Platform")
+            forms.upload(self.session, cv, str(self.pages / "image.jpg"))
+            page = forms.snapshot(self.session)
+            self.assertEqual(page["fields"][0]["value"], "Owner Name")
+            self.assertEqual(page["fields"][1]["value"], "Romania")
+            self.assertEqual(self.session.evaluate("team.value"), "Platform")
+            self.assertIn("image.jpg", page["text"])
 
     # --- poster -------------------------------------------------------------------------------
     def test_publish_types_the_text_attaches_the_image_with_alt_text_and_posts(self):

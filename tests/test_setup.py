@@ -36,7 +36,13 @@ JOB_SEARCH_REPLIES = [
     (b"Levels that fit", "Middle, Senior"),
     (b"Priority", "remote worldwide;  remote in the EU ; ;office in Portugal"),
     (b"DOU searches", "Python, C#, https://jobs.dou.ua/vacancies/?category=Python"),
+    (b"straight to companies", "eu, ua"),
+    (b"main words of your stack", "Python, Django"),
+    (b"Other words of your stack", "AWS"),
+    (b"job titles that never fit", "junior, QA"),
+    (b"How many companies", "3"),
 ]
+EXPECTED_COMPANIES = ["regions: eu, ua", "main: Python, Django", "stack: AWS", "skip: junior, QA", "daily limit: 3"]
 EXPECTED_ANSWERS = """# Answers for application forms (the model uses only these facts plus the CV)
 
 ## Work authorization
@@ -265,6 +271,10 @@ done
         self.assertEqual(searches.stat().st_mode & 0o777, 0o600)
         self.assertIn(f"chown server-runner:server-runner {answers}", self.calls())
         self.assertIn(f"chown server-runner:server-runner {searches}", self.calls())
+        chosen = self.answers_dir() / "company-search.txt"
+        self.assertEqual(chosen.read_text(encoding="utf-8").splitlines()[1:], EXPECTED_COMPANIES)
+        self.assertEqual(chosen.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"chown server-runner:server-runner {chosen}", self.calls())
         # The summary names the files where they are installed, never the setup's scratch folder.
         self.assertIn(f"Your answers for {answers}", text)
         self.assertNotIn("server-runner-setup.", text)
@@ -324,9 +334,12 @@ done
     def test_empty_optional_answers_leave_their_lines_out_and_text_is_written_as_typed(self):
         typed = {b"Where do you live?": 'Sao Paulo, "Brazil" 100% \\n -e $(id) `id`',
                  b"right to work": "Brazil", b"Priority": " ; ;", b"DOU searches": " , ,"}
-        # A searches answer of separators only is asked again.
-        replies = [(prompt, typed.get(prompt, "")) for prompt, _ in JOB_SEARCH_REPLIES] + \
-                  [(b"An answer is needed", "-n, %s")]
+        # A searches answer of separators only is asked again. No regions: the questions about companies end.
+        typed[b"straight to companies"] = "no"
+        asked = [(prompt, typed.get(prompt, "")) for prompt, _ in JOB_SEARCH_REPLIES[:9]]
+        replies = [*asked[:8], (b"An answer is needed", "-n, %s"), asked[8]]
+        (self.base / "answers").mkdir()
+        (self.base / "answers/company-search.txt").write_text("regions: ua\nmain: Java\n", encoding="utf-8")
         code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh"),
                                       "--into", str(self.base / "answers")], self.environment(), replies)
         self.assertEqual(code, 0, text[-3000:])
@@ -339,6 +352,9 @@ done
         self.assertEqual((self.base / "answers/dou-searches.txt").read_text(encoding="utf-8").splitlines()[1:],
                          ["-n", "%s"])
         self.assertNotIn("keep the priority they were given", text)
+        # "No" to companies also takes the earlier settings away, so nothing goes out any more.
+        self.assertFalse((self.base / "answers/company-search.txt").exists())
+        self.assertEqual(len(list((self.base / "answers").glob("company-search.txt.bak-*"))), 1)
 
     def test_the_questions_need_a_terminal(self):
         result = subprocess.run(["bash", str(self.source / "deploy/job-search-questions.sh")],

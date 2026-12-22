@@ -97,6 +97,9 @@ class StoreTest(unittest.TestCase):
         store.record("u2", "dou", "B", "Dev", READY, ts=2, priority=1)
         self.assertEqual([row["url"] for row in store.ready("dou")], ["u2", "u1"])
         self.assertEqual(Store(path).ready("dou")[0]["url"], "u2")
+        store.record("u3", "companies", "C", "Dev", READY, location="Malta")
+        self.assertEqual([row["location"] for row in store.ready("companies")], ["Malta"])
+        self.assertEqual(store.ready("dou")[0]["location"], "")
 
     def test_the_day_counts_sent_and_unconfirmed_only(self):
         now = time.time()

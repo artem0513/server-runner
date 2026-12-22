@@ -2,7 +2,7 @@
 
   server_runner.py scout ...      recruiter search and LinkedIn invitations
   server_runner.py post ...       LinkedIn technical posts and their metrics
-  server_runner.py apply ...      job applications on DOU
+  server_runner.py apply ...      job applications on DOU and to chosen companies
   server_runner.py tidy-tabs      leave one LinkedIn tab in the shared browser
 """
 

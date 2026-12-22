@@ -238,14 +238,89 @@ class RunTest(unittest.TestCase):
         self.assertEqual(done, [("fill", "e2", "owner@example.com"), ("click", "e9")])
         self.assertEqual(events, ["logged"])
 
-    def test_a_step_must_end_with_one_click(self):
-        for actions in ([{"id": "e1", "do": "fill", "value": "Owner Name"}],
-                        [{"id": "e10", "do": "click"}, {"id": "e9", "do": "click", "final": True}]):
-            with self.subTest(actions=actions):
-                step = {"status": "act", "actions": actions}
-                result, done, _ = self.run_filler([PAGE], [step, step])
-                self.assertIsInstance(result, filler.FillStopped)
-                self.assertEqual(done, [])
+    def test_a_step_ends_at_its_first_click_and_the_page_is_read_again(self):
+        # The first click may change the page, so a send planned after it waits for the next look.
+        step = {"status": "act", "actions": [{"id": "e10", "do": "click"}, {"id": "e9", "do": "click", "final": True}]}
+        result, done, events = self.run_filler([PAGE, PAGE], [step, {"status": "stop", "reason": "enough"}])
+        self.assertIsInstance(result, filler.FillStopped)
+        self.assertEqual(done, [("click", "e10")])
+        self.assertEqual(events, [])
+
+    def test_a_dry_run_never_presses_send_on_a_review_page_without_fields(self):
+        review = {"host": "jobs.example.invalid", "challenge": False, "fields": [], "errors": [],
+                  "buttons": [{"id": "e60", "text": "Submit application", "href": "", "submit": False}]}
+        steps = [{"status": "act", "actions": [{"id": "e1", "do": "fill", "value": "Owner Name"}, {"id": "e10", "do": "click"}]},
+                 {"status": "act", "actions": [{"id": "e60", "do": "click"}]}]
+        result, done, events = self.run_filler([PAGE, review], steps, dry_run=True)
+        self.assertEqual((result, done, events), ("dry_run", [("fill", "e1", "Owner Name"), ("click", "e10")], []))
+
+    def test_a_step_without_a_click_fills_and_looks_again(self):
+        step = {"status": "act", "actions": [{"id": "e1", "do": "fill", "value": "Owner Name"}]}
+        result, done, _ = self.run_filler([PAGE, PAGE], [step, {"status": "stop", "reason": "enough"}])
+        self.assertIsInstance(result, filler.FillStopped)
+        self.assertEqual(done, [("fill", "e1", "Owner Name")])
+
+    def test_answer_buttons_do_not_end_the_step(self):
+        page = dict(PAGE, buttons=PAGE["buttons"] + [{"id": "e40", "text": "Yes", "question": "EU resident?", "submit": False}])
+        step = {"status": "act", "actions": [{"id": "e40", "do": "click"}, {"id": "e1", "do": "fill", "value": "Owner Name"},
+                                             {"id": "e10", "do": "click"}, {"id": "e9", "do": "click", "final": True}]}
+        actions = filler.checked_step(step, page, set(), set())
+        self.assertEqual([action["id"] for action in actions], ["e40", "e1", "e10"])
+        self.assertIn("EU resident?", filler.describe(actions[0], page))
+        with patch.object(filler.forms, "click") as click:
+            filler.perform(None, actions[0], "cv.pdf")
+        click.assert_called_once_with(None, "e40")
+
+    def test_a_send_button_is_final_whatever_the_model_and_the_markup_say(self):
+        def final(button, page=PAGE):
+            page = dict(page, buttons=[{"id": "e50", "href": "", "submit": False, **button}])
+            return filler.check_action({"id": "e50", "do": "click"}, page, set(), set())["final"]
+        self.assertTrue(final({"text": "Submit application"}))
+        self.assertTrue(final({"text": "Надіслати"}))
+        self.assertTrue(final({"text": "Apply now", "submit": True}))
+        # "Apply" that is no submit button opens the form, "Submit and continue" the next page.
+        for text in ("Apply now", "Apply for this position", "Відгукнутися", "Подати заявку"):
+            self.assertFalse(final({"text": text}), text)
+        self.assertFalse(final({"text": "Submit and continue"}))
+        window = {"fields": [], "buttons": []}
+        self.assertTrue(final({"text": "Yes", "question": "Submit your application?"}, window))
+        self.assertFalse(final({"text": "No", "question": "Submit your application?"}, window))
+        # A review page has no field left; what was filled before says it is still the form.
+        page = dict(window, buttons=[{"id": "e50", "text": "Submit application", "href": "", "submit": False}])
+        for filled in (True, False):
+            self.assertEqual(filler.check_action({"id": "e50", "do": "click"}, page, set(), set(), filled)["final"], filled)
+        self.assertFalse(final({"text": "Yes", "question": "Are you in the EU?"}))
+
+    def test_an_empty_choice_never_becomes_the_first_option(self):
+        page = dict(PAGE, fields=[{"id": "e30", "kind": "combobox", "label": "Sponsorship?"},
+                                  {"id": "e31", "kind": "select", "label": "Visa?", "options": ["Yes", "No"]}])
+        for element_id, kind in (("e30", "select"), ("e30", "fill"), ("e31", "select")):
+            with self.subTest(element_id=element_id, kind=kind), self.assertRaises(filler.FillStopped):
+                filler.check_action({"id": element_id, "do": kind, "value": " "}, page, set(), set())
+        self.assertIsNone(filler.forms._matching(["Yes", "No"], ""))
+        self.assertEqual(filler.forms._matching(["Not authorized", "No"], "no"), 1)
+        self.assertIsNone(filler.forms._matching(["Kyiv, UA", "Kyiv, US"], "yiv"))
+
+    def test_a_refused_list_stays_in_view_on_a_long_form(self):
+        history = ["could not select e30: it offers: A; B"] + [f"fill e{n}" for n in range(14)]
+        self.assertEqual(filler.recent_steps(history), [history[0], *history[-8:]])
+        self.assertEqual(filler.recent_steps(history[:3]), history[:3])
+
+    def test_an_empty_step_is_refused(self):
+        step = {"status": "act", "actions": []}
+        result, done, _ = self.run_filler([PAGE], [step, step])
+        self.assertIsInstance(result, filler.FillStopped)
+        self.assertEqual(done, [])
+
+    def test_a_list_widget_is_chosen_from_and_its_options_reach_the_next_step(self):
+        page = dict(PAGE, fields=PAGE["fields"] + [{"id": "e30", "kind": "combobox", "label": "Country", "required": True}])
+        for kind in ("select", "fill"):
+            action = filler.check_action({"id": "e30", "do": kind, "value": "Romania"}, page, set(), set())
+            self.assertEqual((action["do"], action["list"]), ("select", True))
+        with patch.object(filler.forms, "pick") as pick, patch.object(filler.forms, "select") as select:
+            filler.perform(None, action, "cv.pdf")
+        pick.assert_called_once_with(None, "e30", "Romania")
+        select.assert_not_called()
 
     def test_the_model_stopping_is_a_stop_and_a_human_check_is_named_so(self):
         result, _, _ = self.run_filler([PAGE], [{"status": "stop", "reason": "account required"}])

@@ -281,7 +281,9 @@ class UnitTest(unittest.TestCase):
                          sorted([*expected, *self.JOBS, "scout-browser.service", "scout-browser-login.service",
                                  "server-runner-engage.service", "server-runner-engage.timer",
                                  "server-runner-collect.service", "server-runner-collect.timer",
-                                 "server-runner-apply-dou.service", "server-runner-apply-dou.timer"]))
+                                 "server-runner-apply-dou.service", "server-runner-apply-dou.timer",
+                                 "server-runner-apply-companies.service", "server-runner-apply-companies.timer",
+                                 "scout-view-proxy.service"]))
 
 
 class MigrationScriptTest(unittest.TestCase):

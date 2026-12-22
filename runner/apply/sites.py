@@ -106,10 +106,12 @@ def apply_with_form(store: Store, session, api_key: str, facts: dict, row: dict,
         store.move(url, "unconfirmed", ready_status, start_url)
 
     def give_up(reason: str) -> None:
-        if store.status(url) == ready_status:
+        # A dry run leaves the vacancy for the real one.
+        if not dry_run and store.status(url) == ready_status:
             store.move(url, ready_status, "failed", reason[:300])
 
-    vacancy = {"title": row["title"], "company": row["company"], "letter": row["letter"]}
+    vacancy = {"title": row["title"], "company": row["company"], "letter": row["letter"],
+               "location": row.get("location", "")}
     try:
         session.navigate(start_url)
         time.sleep(dou.PAGE_WAIT_SECONDS)
@@ -151,9 +153,9 @@ def judge_and_record(store: Store, api_key: str, facts: dict, page: dict, apply_
              f"({verdict['fit']}, {verdict['reason'][:120]}; priority {verdict['priority']})")
 
 
-def next_ready(store: Store) -> dict | None:
-    for row in store.ready(dou.SITE, READY_EXTERNAL):
-        reason = jobs.skip_reason(store, row["company"], row["title"])
+def next_ready(store: Store, site: str = dou.SITE) -> dict | None:
+    for row in store.ready(site, READY_EXTERNAL):
+        reason = jobs.skip_reason(store, row["company"], row["title"], site)
         if not reason:
             return row
         store.move(row["url"], READY_EXTERNAL, reason)
@@ -197,19 +199,19 @@ def judge_waiting_external(store: Store, api_key: str, facts: dict) -> None:
         judge_and_record(store, api_key, facts, page, link)
 
 
-def send_external(store: Store, api_key: str, facts: dict, candidate: dict, args) -> str:
+def send_external(store: Store, api_key: str, facts: dict, candidate: dict, args, site: str = dou.SITE) -> str:
     """Apply on the company's site for one judged vacancy, under the browser lock; what came of it."""
     url = candidate["url"]
     with browser_lock(), jobs.Tab() as session:
         if store.status(url) != READY_EXTERNAL:
             jobs.log("the vacancy was taken by another run; nothing sent")
             return "taken"
-        reason = jobs.skip_reason(store, candidate["company"], candidate["title"])
+        reason = jobs.skip_reason(store, candidate["company"], candidate["title"], site)
         if reason:
             store.move(url, READY_EXTERNAL, reason)
             jobs.log(f"the company is now {reason}; nothing sent")
             return reason
-        if store.sent_since(dou.SITE, jobs.day_start()) >= args.daily_limit:
+        if store.sent_since(site, jobs.day_start()) >= args.daily_limit:
             jobs.log("daily limit reached while waiting for the browser; nothing sent")
             return "daily limit"
         result = apply_with_form(store, session, api_key, facts, candidate, candidate["reason"],

@@ -1,0 +1,13 @@
+[Unit]
+Description=Send the CV to a company every working hour, Monday to Friday 10:00-17:40 Kyiv
+
+[Timer]
+# Eight starts a day, one application each; the daily limit is in company-search.txt (five by default).
+OnCalendar=Mon..Fri *-*-* 10..17:00:00 Europe/Kyiv
+RandomizedDelaySec=40min
+Persistent=false
+AccuracySec=1min
+Unit=server-runner-apply-companies.service
+
+[Install]
+WantedBy=timers.target

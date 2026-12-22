@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 UNIT_DIR = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
-BROWSER_JOBS = ("apply-dou", "collect", "post", "engage", "metrics")
+BROWSER_JOBS = ("apply-companies", "apply-dou", "collect", "post", "engage", "metrics")
 FRESH_BROWSER = ('ExecStartPre=-+/usr/bin/flock -w 120 /run/lock/linkedin-browser.lock /bin/sh -c '
                  '"systemctl is-active --quiet scout-browser-login.service || systemctl restart scout-browser.service"')
 

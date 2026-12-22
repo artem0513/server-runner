@@ -39,7 +39,8 @@ WEBSOCKIFY_SHA256=ac497a8dafc7f51d28ca989f01cdf5f8add663a497d425a56b159dcb8d6a31
 PACKAGES=(python3 python3-requests python3-pil xvfb openbox x11vnc novnc xauth dbus-user-session dbus-x11
           fonts-dejavu-core fonts-liberation curl ca-certificates util-linux poppler-utils)
 TIMERS=(server-runner-scout.timer server-runner-invite.timer server-runner-post.timer server-runner-metrics.timer
-        server-runner-engage.timer server-runner-collect.timer server-runner-apply-dou.timer)
+        server-runner-engage.timer server-runner-collect.timer server-runner-apply-dou.timer
+        server-runner-apply-companies.timer)
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'SETUP FAIL: %s\n' "$*" >&2; exit 1; }
@@ -202,7 +203,8 @@ copy_example "$SOURCE/deploy/examples/topics.example.txt" "$CONFIG_DIR/topics.tx
 copy_example "$SOURCE/deploy/examples/style.example.md" "$CONFIG_DIR/style.md" 0644
 install -d -m 0755 "$ANSWERS_DIR"
 if [[ -n $asked ]]; then
-    for name in answers.md dou-searches.txt; do
+    for name in answers.md dou-searches.txt company-search.txt; do
+        [[ -e $asked/$name ]] || continue
         target=$ANSWERS_DIR/$name
         if [[ -e $target ]]; then
             cp -p "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
@@ -243,7 +245,8 @@ Next steps:
 2. Edit your files on the server:
        $DATA_DIR/scout/profile.local.md     who you are and what you look for
        $CONFIG_DIR/topics.txt               post topics, one per line
-       $CONFIG_DIR/style.md                 the voice of your posts
+       $CONFIG_DIR/style.md                 your field and the voice of your posts
+       $CONFIG_DIR/trend-queries.txt        optional: LinkedIn searches in your field, one per line
    The recruiter search, stack weights and invitation notes are derived from profile.local.md
    with your DeepSeek key on the first run, so write the profile first (role, stack, locations).
    Optional, see README "Кому не пишем" and "Приоритет рекрутеров": exclusions.txt, queries.txt,

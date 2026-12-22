@@ -26,6 +26,10 @@ FACT_LIMIT = 6000
 CONTACTS_LIMIT = 2000
 LETTER_LIMIT = 2000
 VALUE_LIMIT = 3000
+# A refused list names its options in the history; this much of the reason is kept.
+HISTORY_REASON = 900
+HISTORY_STEPS = 8
+HISTORY_REFUSALS = 4
 ACTIONS = ("fill", "select", "check", "uncheck", "choose", "upload_cv", "click")
 CONTACT_LABEL = re.compile(r"e-?mail|phone|mobile|телефон|електронн\w* пошт|электронн\w* почт", re.IGNORECASE)
 ACCOUNT_LABEL = re.compile(r"password|пароль|create (an )?account|sign ?up", re.IGNORECASE)
@@ -37,6 +41,10 @@ ACCOUNT_CLICK = re.compile(r"sign ?(up|in)|log ?in|\bregister\b|create (an )?acc
 # final whatever the model says; a link never is, and "continue" or "next" only moves to the next page.
 SEND_CLICK = re.compile(r"\b(submit|send)\b|^apply\b|\bapply now\b|відправ|надісл|подати|отправ|откликн|відгукн",
                         re.IGNORECASE)
+# Words that only ever send. "Apply" and "Відгукнутися" also open the form from a job description, so they
+# send only as a real submit button.
+SURE_SEND = re.compile(r"\b(submit|send)\b|відправ|надісл|отправ", re.IGNORECASE)
+YES = re.compile(r"^(yes|так|да)$", re.IGNORECASE)
 NEXT_PAGE = re.compile(r"continue|next|далі|далее|продовж", re.IGNORECASE)
 # One send the site turned back with errors may be fixed and sent again in a run, not more.
 RESENDS = 1
@@ -48,7 +56,7 @@ BLOCKED_HOST = re.compile(r"(^|\.)(t\.me|telegram\.(me|org|dog)|wa\.me|whatsapp\
 PHONE_SUFFIX_DIGITS = forms.PHONE_DIGITS_COMPARED
 # The longest country calling code has three digits.
 COUNTRY_CODE_DIGITS = 3
-FORM_KINDS = ("text", "email", "tel", "textarea", "file", "div", "select", "radio_group", "checkbox", "number", "url")
+FORM_KINDS = ("text", "email", "tel", "textarea", "file", "div", "select", "combobox", "radio_group", "checkbox", "number", "url")
 
 PROMPT = """You fill in a job application form for one engineer, one page at a time.
 
@@ -77,16 +85,25 @@ Rules:
 - Fill every required field and the optional ones a recruiter reads: name, email, phone, location,
   LinkedIn, salary, notice period, work authorization, years of experience, cover letter, CV.
 - Use only the facts above, worded truthfully. Never invent a fact, a number or a skill.
-- Work authorization: answer exactly as the answers file says; never claim a right to work the
-  facts do not give.
+- Write answers as a person types them: short plain sentences, no dashes or semicolons.
+- Work authorization, sponsorship and relocation: compare the country and office of the vacancy with where
+  the facts say the engineer lives and may work, and answer truthfully, also when it may cost the
+  application. A right to work in one country is not a right to work in another, also inside the EU. An
+  office in another city or country means relocation, unless the role is remote. When only "yes" or "no"
+  is offered and neither is true, stop with reason "unknown question: <the question>".
 - For a group of radio buttons use "choose" with the group's id and the option's text as the value.
 - When a required question has no answer in the facts, stop with reason "unknown question: <the question>".
 - Never type a password, never create an account and never sign in: stop with reason "account required".
 - If the page shows a captcha puzzle, an "I'm not a robot" box or a human-check page, stop with reason
   "human check". A note that the site is protected by reCAPTCHA is not a check: go on.
 - Attach the CV with action "upload_cv" on the file field meant for a resume or CV.
-- Use only ids from the page. Give the actions for this page and end with exactly one click that
-  moves on (Apply, Next, Continue, Review) or sends the application.
+- A field of kind "combobox" is a list that opens on typing: use "select" with the option you expect.
+  When it refuses, your earlier steps name the options it offers: use one of those.
+- A button with a "question" is an answer to it: click it like filling a field, any number in a step.
+- Use only ids from the page. Give the actions for this page and end with one click that moves on
+  (Apply, Next, Continue, Review) or sends the application. Nothing after that click is done.
+- When the page offers only a cookie window, press its reject or "necessary only" button and nothing
+  else; the form comes with the next step. Otherwise ignore cookie banners.
 - Mark the click that sends the application with "final": true, and only that click.
 - If the page says the application was received or submitted, return status "submitted".
 - If the page is a job description, click its Apply button. If the vacancy is closed, stop with
@@ -146,8 +163,10 @@ def _option(group: dict, value: str) -> dict | None:
     return None
 
 
-def check_action(action: dict, page: dict, emails: set[str], phones: set[str]) -> dict:
-    """The action as the code will carry it out, or FillStopped when it breaks a rule."""
+def check_action(action: dict, page: dict, emails: set[str], phones: set[str], filled: bool = False) -> dict:
+    """The action as the code will carry it out, or FillStopped when it breaks a rule.
+
+    `filled` says that earlier steps already filled the form: a last page may show it without any field."""
     if not isinstance(action, dict):
         raise FillStopped("the model gave an action that is not an object")
     kind = action.get("do")
@@ -170,10 +189,16 @@ def check_action(action: dict, page: dict, emails: set[str], phones: set[str]) -
         if target.get("href") and blocked_host(href_host):
             raise FillStopped(f"the link leads to {href_host}, where the bot does not apply")
         button_text = target.get("text", "")
-        forced = (target.get("submit") is True and not target.get("href") and bool(SEND_CLICK.search(button_text))
-                  and not NEXT_PAGE.search(button_text) and is_form(page))
-        final = action.get("final") is True or forced
-        return {"id": element_id, "do": kind, "value": "", "final": final}
+        forced = (not target.get("href") and not NEXT_PAGE.search(button_text)
+                  and (bool(SURE_SEND.search(button_text)) and (filled or is_form(page))
+                       or target.get("submit") is True and bool(SEND_CLICK.search(button_text)) and is_form(page)))
+        # "Yes" in a window that asks whether to send the application.
+        confirms = (bool(YES.search(button_text)) and bool(SURE_SEND.search(target.get("question", "")))
+                    and not is_form(page))
+        final = action.get("final") is True or forced or confirms
+        # A "Yes" or "No" button answers its question and leaves the page as it is.
+        return {"id": element_id, "do": kind, "value": "", "final": final,
+                "answer": bool(target.get("question")) and not final}
     if kind in ("choose", "check") and (element_id in fields and fields[element_id].get("kind") == "radio_group"
                                         or element_id in options):
         group = fields[element_id] if element_id in fields else options[element_id][0]
@@ -195,32 +220,50 @@ def check_action(action: dict, page: dict, emails: set[str], phones: set[str]) -
         raise FillStopped("account required")
     if kind == "upload_cv" and field.get("kind") != "file":
         raise FillStopped(f"upload_cv on {element_id}, which is not a file field")
+    if kind == "select" and not value or kind == "fill" and not value and field.get("kind") == "combobox":
+        raise FillStopped(f"{element_id} needs the text of an option")
     if kind == "fill":
         if len(value) > VALUE_LIMIT:
             raise FillStopped(f"the value for {element_id} is too long")
         if field.get("kind") in ("email", "tel") or CONTACT_LABEL.search(field.get("label", "")):
             if not owners_contact(value, emails, phones):
                 raise FillStopped(f"the value for the contact field {element_id} is not one of the owner's")
+        if field.get("kind") == "combobox":
+            return {"id": element_id, "do": "select", "value": value, "final": False, "list": True}
         return {"id": element_id, "do": kind, "value": value, "final": False, "tel": field.get("kind") == "tel"}
+    if kind == "select" and field.get("kind") == "combobox":
+        return {"id": element_id, "do": kind, "value": value, "final": False, "list": True}
     return {"id": element_id, "do": kind, "value": value, "final": False}
 
 
-def checked_step(answer: dict, page: dict, emails: set[str], phones: set[str]) -> list[dict]:
-    """The step's actions after the code's checks: they must end with exactly one click."""
-    actions = [check_action(action, page, emails, phones) for action in answer.get("actions") or []]
-    clicks = [action for action in actions if action["do"] == "click"]
-    if len(clicks) != 1 or actions[-1]["do"] != "click":
-        raise FillStopped("the step must end with exactly one click")
+def checked_step(answer: dict, page: dict, emails: set[str], phones: set[str], filled: bool = False) -> list[dict]:
+    """The step's actions after the code's checks, up to the first click: it may change the page, so
+    anything the model planned after it waits for the next look at the page."""
+    actions = []
+    for action in answer.get("actions") or []:
+        actions.append(check_action(action, page, emails, phones, filled))
+        if actions[-1]["do"] == "click" and not actions[-1].get("answer"):
+            break
+    if not actions:
+        raise FillStopped("the step has no action")
     return actions
 
 
+def recent_steps(history: list[str]) -> list[str]:
+    """The last steps, and the last refusals before them: a refused list names the options it has."""
+    last = len(history) - HISTORY_STEPS
+    refusals = [entry for entry in history[:max(last, 0)] if entry.startswith("could not")]
+    return refusals[-HISTORY_REFUSALS:] + history[max(last, 0):]
+
+
 def ask(api_key: str, facts: dict, vacancy: dict, history: list[str], page: dict) -> dict:
-    described = {"vacancy": f"{vacancy.get('title', '')} at {vacancy.get('company', '')}",
+    described = {"vacancy": f"{vacancy.get('title', '')} at {vacancy.get('company', '')}"
+                            + (f", {vacancy['location']}" if vacancy.get("location") else ""),
                  **{key: page.get(key) for key in ("url", "title", "text", "fields", "buttons", "errors")}}
     prompt = PROMPT.format(
         resume=facts["resume"][:FACT_LIMIT], profile=facts["profile"][:FACT_LIMIT],
         answers=facts["answers"][:FACT_LIMIT], contacts=facts["contacts"][:CONTACTS_LIMIT],
-        letter=vacancy.get("letter", "")[:LETTER_LIMIT], history="; ".join(history[-8:]) or "none",
+        letter=vacancy.get("letter", "")[:LETTER_LIMIT], history="; ".join(recent_steps(history)) or "none",
         page=content.untrusted(json.dumps(described, ensure_ascii=False), PAGE_LIMIT))
     try:
         text = content.complete(api_key, {
@@ -243,6 +286,9 @@ def describe(action: dict, page: dict) -> str:
         for option in field.get("options") or []:
             if isinstance(option, dict):
                 labels[option["id"]] = f"{field.get('label', '')} = {option.get('option', '')}"
+    for button in page.get("buttons", []):
+        if button.get("question"):
+            labels[button["id"]] = f"{button['text']}: {button['question']}"
     label = str(labels.get(action["id"], ""))[:60]
     value = "" if CONTACT_LABEL.search(label) or action.get("tel") else action.get("value", "")[:60]
     return f"{action['do']} [{label}]" + (f" = {value!r}" if value else "") + (" (final)" if action.get("final") else "")
@@ -271,6 +317,7 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
     """
     emails, phones = contact_values(facts["contacts"])
     history: list[str] = []
+    filled = False
     resends = 0
     for step in range(1, MAX_STEPS + 1):
         page = forms.snapshot(session)
@@ -285,7 +332,7 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
         if answer.get("status") == "stop":
             raise _stop(answer)
         try:
-            actions = checked_step(answer, page, emails, phones)
+            actions = checked_step(answer, page, emails, phones, filled)
         except FillStopped as refusal:
             # A refused step goes back to the model once with the reason before the form is given up.
             history.append(f"step {step} refused: {refusal}")
@@ -295,20 +342,23 @@ def run(session, api_key: str, facts: dict, vacancy: dict, resume_path: str, *, 
                 return "submitted"
             if answer.get("status") == "stop":
                 raise _stop(answer)
-            actions = checked_step(answer, page, emails, phones)
+            actions = checked_step(answer, page, emails, phones, filled)
         for action in actions:
             log("  " + describe(action, page))
         failed = []
-        for action in actions[:-1]:
+        click = actions.pop() if actions[-1]["do"] == "click" and not actions[-1].get("answer") else None
+        for action in actions:
             try:
                 perform(session, action, resume_path)
-                history.append(f"{action['do']} {action['id']}")
+                filled = True
+                history.append(describe(action, page) if action.get("answer") else f"{action['do']} {action['id']}")
             except forms.FormError as error:
                 # The page did not take this action: the model sees the page again next step.
                 failed.append(action["id"])
-                history.append(f"could not {action['do']} {action['id']}")
+                history.append(f"could not {action['do']} {action['id']}: {str(error)[:HISTORY_REASON]}")
                 log(f"  could not {action['do']} {action['id']}: {error}")
-        click = actions[-1]
+        if click is None:
+            continue
         if click["final"] and failed:
             # Never send a form with a field that did not take: look at the page again first.
             history.append(f"step {step}: held back the final click because {', '.join(failed)} did not take")
@@ -358,10 +408,12 @@ def perform(session, action: dict, resume_path: str) -> None:
     if kind == "fill":
         forms.fill(session, element_id, value, digits_only=action.get("tel", False))
     elif kind == "select":
-        forms.select(session, element_id, value)
+        (forms.pick if action.get("list") else forms.select)(session, element_id, value)
     elif kind in ("check", "choose"):
         forms.set_checked(session, element_id, True)
     elif kind == "uncheck":
         forms.set_checked(session, element_id, False)
     elif kind == "upload_cv":
         forms.upload(session, element_id, resume_path)
+    elif kind == "click":
+        forms.click(session, element_id)

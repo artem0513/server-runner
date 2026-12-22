@@ -27,7 +27,7 @@ from runner.scout.invite_store import InviteStore  # noqa: E402
 POSTER_MODULES = ("runner.poster.poster", "runner.poster.images", "runner.poster.content", "runner.poster.store")
 UNITS = ROOT / "deploy" / "systemd"
 DESKTOP = ROOT / "deploy" / "scout-browser" / "desktop-session.sh"
-JOBS = ("apply-dou", "collect", "engage", "invite", "metrics", "post", "scout")
+JOBS = ("apply-companies", "apply-dou", "collect", "engage", "invite", "metrics", "post", "scout")
 _modules_patch = None
 content = images = poster = None
 

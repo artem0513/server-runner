@@ -3,6 +3,8 @@
 #   answers.md        where you live and may work, the locations, formats and levels to apply to,
 #                     and the priority of the applications (most wanted first)
 #   dou-searches.txt  the DOU searches: one keyword or jobs.dou.ua address per line
+#   company-search.txt  the regions, stack and titles for applications sent straight to companies; not
+#                     written when you want none
 #
 #   sudo bash deploy/job-search-questions.sh [--into DIR]
 #
@@ -22,7 +24,7 @@ while (( $# )); do
     case $1 in
         --into) into=${2:?--into needs a folder}; into_given=1; shift 2 ;;
         --shown-as) shown=${2:?--shown-as needs a folder}; shift 2 ;;
-        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) printf 'unknown option %s (see --help)\n' "$1" >&2; exit 1 ;;
     esac
 done
@@ -99,6 +101,18 @@ write_searches() {
     items "$searches" ','
 }
 
+# "no" and "none" typed out mean the same as an empty answer.
+declined() { [[ -z $(items "$1" ',') || $1 =~ ^[[:space:]]*([Nn][Oo]([Nn][Ee])?|[Nn])[[:space:]]*$ ]]; }
+
+write_companies() {
+    printf '# Applications to companies (written by job-search-questions.sh, read by runner/apply/companies.py)\n'
+    printf 'regions: %s\n' "$regions"
+    printf 'main: %s\n' "$main"
+    printf 'stack: %s\n' "$stack"
+    printf 'skip: %s\n' "$skip"
+    printf 'daily limit: %s\n' "${limit:-5}"
+}
+
 cat > /dev/tty <<'EOF'
 
 == Where and how to look for jobs
@@ -119,6 +133,23 @@ while [[ -z $(items "$searches" ',') ]]; do
     ask searches "DOU searches: keywords, comma-separated, or jobs.dou.ua addresses, for example: Python, LLM:"
 done
 
+ask regions "Send your CV straight to companies too? Their regions, most wanted first, comma-separated: ua (Ukrainian companies), eu (European ones), or regions of your own companies.txt [no]:" optional
+main="" stack="" skip="" limit=""
+if ! declined "$regions"; then
+    while [[ -z $(items "$main" ',') ]]; do
+        ask main "The main words of your stack, comma-separated: such vacancies go first, for example: Java, Spring:"
+    done
+    ask stack "Other words of your stack, for example: AWS, React [none]:" optional
+    ask skip "Words of job titles that never fit you, for example: junior, QA, manager, PHP [none]:" optional
+    if declined "$stack"; then stack=""; fi
+    if declined "$skip"; then skip=""; fi
+    while true; do
+        ask limit "How many companies a day at most [5]:" optional
+        [[ $limit =~ ^[1-9][0-9]?$ || -z $limit ]] && break
+        printf 'A number from 1 to 99 is needed here.\n' > /dev/tty
+    done
+fi
+
 # Sections of this script's earlier answers that these questions do not cover, such as salary, stay.
 # A hand-written file is not merged: its own location or work-permit lines could contradict the new ones.
 kept=""
@@ -133,11 +164,22 @@ fi
 stamp=$(date +%Y%m%d-%H%M%S)
 next=""
 trap 'rm -f "$next"' EXIT
-for name in answers.md dou-searches.txt; do
+for name in answers.md dou-searches.txt company-search.txt; do
     target=$into/$name
+    if [[ $name == company-search.txt && -z $main ]]; then
+        if [[ -e $target ]]; then
+            mv "$target" "$target.bak-$stamp"
+            printf 'No applications straight to companies: the previous settings are kept as %s\n' "$shown/$name.bak-$stamp"
+        fi
+        continue
+    fi
     # Written beside the target and moved over it, so the job never reads a half-written or unreadable file.
     next=$(mktemp "$into/.$name.XXXXXX")
-    if [[ $name == answers.md ]]; then write_answers > "$next"; else write_searches > "$next"; fi
+    case $name in
+        answers.md) write_answers > "$next" ;;
+        dou-searches.txt) write_searches > "$next" ;;
+        company-search.txt) write_companies > "$next" ;;
+    esac
     chmod 0600 "$next"
     if id -u server-runner > /dev/null 2>&1; then
         chown server-runner:server-runner "$next"
@@ -152,6 +194,10 @@ printf '\nYour answers for %s:\n\n' "$shown/answers.md"
 cat "$into/answers.md"
 printf '\nDOU searches for %s:\n' "$shown/dou-searches.txt"
 grep -v '^#' "$into/dou-searches.txt" | sed 's/^/  /' || true
+if [[ -n $main ]]; then
+    printf '\nApplications to companies, for %s:\n' "$shown/company-search.txt"
+    grep -v '^#' "$into/company-search.txt" | sed 's/^/  /'
+fi
 if [[ -n $kept ]]; then
     printf '\nCarried over from your earlier answers: %s\n' \
         "$(printf '%s\n' "$kept" | grep '^## ' | sed 's/^## //' | paste -sd ',' - | sed 's/,/, /g')"
