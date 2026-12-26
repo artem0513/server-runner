@@ -86,7 +86,7 @@ def main(argv=None):
                     force=args.force, weekly_limit=max(0, args.weekly_limit),
                 )
             print(json.dumps(result, ensure_ascii=True, indent=2))
-            return BLOCKED_EXIT if result.get("status") == "blocked" else 0
+            return BLOCKED_EXIT if result.get("status") in ("blocked", "no_candidates") else 0
         default_database = DEMO_DB if args.command.startswith("demo-") else LIVE_DB
         store = ScoutStore(args.db or default_database)
         if args.command == "list":

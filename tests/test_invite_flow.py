@@ -163,6 +163,17 @@ class RunAccountingTest(unittest.TestCase):
         self.assertFalse(self.store.is_due(self.today))
         self.assertEqual(self.run_with([])["status"], "not_due")
 
+    def test_a_search_that_found_nobody_is_not_reported_as_ok(self):
+        with patch.object(scout_linkedin, "collect", return_value=[]):
+            result = self.run_with([])
+        self.assertEqual((result["status"], result["sent"]), ("no_candidates", 0))
+        self.assertTrue(self.store.is_due(self.today))
+
+    def test_a_search_that_found_only_people_already_invited_is_ok(self):
+        for known in (person(1), person(2), person(3)):
+            self.store.record(known, "sent", "")
+        self.assertEqual(self.run_with([])["status"], "ok")
+
     def test_a_run_that_sent_nothing_stays_due(self):
         result = self.run_with(["no_dialog", "no_dialog", "no_dialog"])
         self.assertEqual(result["sent"], 0)
@@ -250,13 +261,14 @@ class BlockedExitTest(unittest.TestCase):
             profile = Path(directory) / "profile.md"
             profile.write_text("brief", encoding="utf-8")
             argv = ["scout", "--db", str(Path(directory) / "scout.sqlite3"), "invite", "--profile", str(profile)]
-            blocked = {"status": "blocked", "sent": 0, "results": []}
-            with patch("runner.scout.cli.run_invites", return_value=blocked), \
-                    patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                code = server_runner.main(argv)
-        self.assertEqual(code, scout_linkedin.BLOCKED_EXIT)
-        self.assertIn('"blocked"', output.getvalue())
+            for status in ("blocked", "no_candidates"):
+                stopped = {"status": status, "sent": 0, "results": []}
+                with self.subTest(status=status), \
+                        patch("runner.scout.cli.run_invites", return_value=stopped), \
+                        patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(server_runner.main(argv), scout_linkedin.BLOCKED_EXIT)
+                    self.assertIn(f'"{status}"', output.getvalue())
         unit = (ROOT / "deploy" / "systemd" / "server-runner-invite.service").read_text(encoding="utf-8")
         self.assertIn(f"RestartPreventExitStatus={scout_linkedin.BLOCKED_EXIT}", unit)
 

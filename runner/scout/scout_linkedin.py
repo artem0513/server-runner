@@ -97,6 +97,15 @@ def cards(session: cdp.Session) -> list[dict]:
             return seen;
           };
           for (const invite of document.querySelectorAll(%(link)s)) {
+            const card = invite.closest(%(profile)s);
+            const owner = card && slugOf(card.getAttribute('href'));
+            if (owner) {
+              const whole = (card.innerText || '').trim();
+              if ((whole.match(degreePattern) || []).length === 1) {
+                out.push({slug: decodeURIComponent(owner), text: whole});
+              }
+              continue;
+            }
             let node = invite, text = '', holder = null;
             for (let i = 0; i < 8 && node; i++) {
               const inner = (node.innerText || '').trim();
@@ -114,8 +123,6 @@ def cards(session: cdp.Session) -> list[dict]:
             const slugs = slugsIn(holder);
             const fromInvite = ((invite.getAttribute('href') || '').match(
                 new RegExp('[?&]' + %(param)s + '=([^&]+)')) || [])[1];
-            // The invite link carries the slug while LinkedIn keeps it there; today it points at the
-            // search page instead, and the card's own profile link is the only source.
             const slug = fromInvite || slugs[0];
             if (!slug) continue;
             out.push({slug: decodeURIComponent(slug), text: text});
@@ -217,7 +224,10 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
                     continue
                 if page_number == deep:
                     move_on(query, deep, True)
-                for card in cards(session):
+                shown = cards(session)
+                if not shown:
+                    without_invite += 1
+                for card in shown:
                     candidate = candidate_from_card(card, companies, terms)
                     if candidate is None:
                         continue
@@ -229,6 +239,8 @@ def collect(session: cdp.Session, queries: list[str], wanted: int, *, pause: boo
                 failures += 1
                 print(f"[{step}/{total_steps}] browser problem: {error}", file=sys.stderr, flush=True)
                 if failures >= 2:
+                    if not found:
+                        raise
                     return finish()
                 continue
             if pause:
@@ -331,6 +343,8 @@ def run(
             except SessionBlocked as error:
                 print(f"session blocked: {error}", file=sys.stderr, flush=True)
                 return {"status": "blocked", "sent": 0, "results": []}
+            if not found:
+                return {"status": "no_candidates", "sent": 0, "results": []}
             candidates = [person for person in found if person["profile_url"] not in attempted]
             ordered = rank(candidates)
             results = []

@@ -165,6 +165,22 @@ SEARCH = """<!doctype html><html><body><ul>
      href="https://example.invalid/preload/search-custom-invite/?vanityName=beta-person">Beta Person, hiring</a>
 </section></body></html>"""
 
+SEARCH_BUTTONS = """<!doctype html><html><body><main>
+<div><a href="https://example.invalid/in/gamma-person/?mini=1"><div>
+  <div><span>Gamma Person</span><span> • 2nd</span></div><div>IT Recruiter at Example Staffing</div><div>Kyiv, Ukraine</div>
+  <div><div><button role="link" aria-label="Invite Gamma Person to connect"><span>Connect</span></button></div></div>
+</div></a></div>
+<div><a href="https://example.invalid/in/delta-person/"><div>
+  <div><span>Delta Person</span><span> • 2nd</span></div><div>Technical Recruiter</div><div>Lviv, Ukraine</div>
+  <div><button aria-label="Pending, click to withdraw invitation sent to Delta Person">Pending</button></div>
+</div></a></div>
+<div><a href="https://example.invalid/in/epsilon-person/"><div>
+  <div><span>Epsilon Person</span><span> • 3rd+</span></div><div>Talent Acquisition Partner</div><div>Warsaw, Poland</div>
+  <div><button role="link" aria-label="Invite Epsilon Person to connect"><span>Connect</span></button></div>
+  <div>""" + "Hires engineers for product teams. " * 20 + """Now at Lastline Staffing</div>
+</div></a></div>
+</main></body></html>"""
+
 INVITE = """<!doctype html><html><body>
 <div id="dialog"><h2>Add a note to your invitation</h2>
   <button id="add">Add a note</button>
@@ -364,7 +380,7 @@ class PageScriptTest(unittest.TestCase):
         cls.pages = Path(tempfile.mkdtemp(prefix="server-runner-pages-"))
         cls.profile = Path(tempfile.mkdtemp(prefix="server-runner-chrome-"))
         for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
-                           ("search.html", SEARCH), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
+                           ("search.html", SEARCH), ("search-buttons.html", SEARCH_BUTTONS), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
                            ("engage-post.html", ENGAGE_POST), ("form.html", FORM), ("engage-target.html", ENGAGE_TARGET),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
@@ -623,6 +639,16 @@ class PageScriptTest(unittest.TestCase):
         self.assertIn("IT Recruiter at Example Staffing", cards[0]["text"])
         # The short card's own text has no degree, and the list around it holds two people.
         self.assertNotIn("Other Person", cards[0]["text"])
+
+    def test_cards_with_a_connect_button_take_the_slug_from_the_link_around_the_card(self):
+        self.use(SEARCH_URL=self.url("search-buttons.html", "?q={keywords}&page={page}"))
+        with patch.object(scout_linkedin.time, "sleep"):
+            self.assertTrue(scout_linkedin.open_search(self.session, "IT recruiter"))
+        cards = scout_linkedin.cards(self.session)
+        self.assertEqual([card["slug"] for card in cards], ["gamma-person", "epsilon-person"])
+        self.assertIn("IT Recruiter at Example Staffing", cards[0]["text"])
+        self.assertNotIn("Delta Person", cards[0]["text"] + cards[1]["text"])
+        self.assertIn("Lastline Staffing", cards[1]["text"])
 
     def test_an_invitation_with_a_note_is_typed_and_sent(self):
         self.use(PRELOAD_URL=self.url("invite.html", "?vanityName={vanity}"))

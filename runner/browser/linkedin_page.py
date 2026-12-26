@@ -25,8 +25,7 @@ LINKEDIN_DOMAIN = "linkedin.com"
 SIGNED_OUT_PATHS = ("/login", "/uas/login", "/checkpoint", "/authwall")
 
 # --- People search and invitations ----------------------------------------------------------
-# Each result card that can be invited has this link; its href carries vanityName=<slug>.
-INVITE_LINK = 'a[aria-label^="Invite "]'
+INVITE_LINK = 'a[aria-label^="Invite "], button[aria-label^="Invite "]'
 # A result card links to the person's own profile.
 PROFILE_LINK = 'a[href*="/in/"]'
 # A result card on the search page, whether or not it can still be invited ("Pending", "Follow").
