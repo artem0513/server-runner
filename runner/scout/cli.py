@@ -60,7 +60,7 @@ def main(argv=None):
     commands.add_parser("list", help="Show saved shortlists as JSON")
     invite = commands.add_parser("invite", help="Send LinkedIn invitations from the logged-in browser session")
     invite.add_argument("--profile", type=Path, required=True, help="UTF-8 search brief")
-    invite.add_argument("--limit", type=int, default=30, help="Maximum invitations in this run")
+    invite.add_argument("--limit", type=int, default=20, help="Maximum invitations in this run")
     invite.add_argument("--dry-run", action="store_true", help="Only list candidates, never click Connect")
     invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
     invite.add_argument("--force", action="store_true", help="Run even when the previous run is too recent")
