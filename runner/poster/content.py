@@ -312,7 +312,9 @@ def format_problem(text: str, fmt: str) -> str:
 
 
 def checked_text(data: dict, fmt: str) -> str:
-    text = strip_formulas(str(data.get("text") or "").replace("`", "").strip())
+    if not isinstance(data.get("text"), str):
+        raise LLMError("no text in the answer")
+    text = strip_formulas(data["text"].replace("`", "").strip())
     if len(text) < 300:
         raise LLMError(f"generated post is too short: {len(text)} chars")
     if len(text) > 1400:
@@ -365,13 +367,28 @@ def fact_errors(api_key: str, text: str) -> list[dict]:
     return errors
 
 
+def wrong_facts(errors: list[dict]) -> list[str]:
+    return [str(error.get("why")) for error in errors if error.get("severity") != "loose"]
+
+
 def correct_facts(api_key: str, text: str, fmt: str) -> str:
     errors = fact_errors(api_key, text)
     if not errors:
         return text
+    try:
+        return _corrected(api_key, text, fmt, errors)
+    except APIError:
+        raise
+    except LLMError:
+        if wrong_facts(errors):
+            raise
+        return text
+
+
+def _corrected(api_key: str, text: str, fmt: str, errors: list[dict]) -> str:
     listing = "\n".join(f"- {error.get('severity')}: {error.get('quote')!r}. {error.get('why')} Fix: {error.get('fix')}"
                         for error in errors)
-    text = checked_text(_json_block(complete(api_key, {
+    corrected = checked_text(_json_block(complete(api_key, {
         "model": MODEL,
         "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": CORRECT_PROMPT.format(
             errors=listing, fmt=fmt, rule=FORMAT_RULES[fmt], text=text, limit=CORRECTED_LIMIT)}],
@@ -379,10 +396,12 @@ def correct_facts(api_key: str, text: str, fmt: str) -> str:
         "reasoning_effort": LOW_EFFORT,
         "response_format": {"type": "json_object"},
     })), fmt)
-    wrong = [str(error.get("why")) for error in fact_errors(api_key, text) if error.get("severity") != "loose"]
+    if corrected == text:
+        raise LLMError("the correction changed nothing")
+    wrong = wrong_facts(fact_errors(api_key, corrected))
     if wrong:
         raise LLMError("technical errors remain: " + "; ".join(wrong)[:300])
-    return text
+    return corrected
 
 
 def _draft(api_key: str, prompt: str, fmt: str) -> dict:

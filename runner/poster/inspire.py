@@ -248,6 +248,14 @@ def _draft(api_key: str, prompt: str, item: dict, fmt: str) -> dict:
     return {"text": text, "title": str(data.get("title") or "")[:120]}
 
 
+def correct_facts(api_key: str, text: str, item: dict, fmt: str) -> str:
+    text = content.correct_facts(api_key, text, fmt)
+    problem = local_problem(text, _original(item))
+    if problem:
+        raise InspireError(problem)
+    return text
+
+
 def write(api_key: str, style: str, item: dict, recent: list[dict], fmt: str) -> dict:
     """The best of a few reworked drafts; InspireError when none is good enough."""
     if not _original(item):

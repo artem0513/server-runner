@@ -303,9 +303,12 @@ def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], 
         source = f"the post by {item['author']} ({item['reactions']}/{item['comments']})" if item else "the topic list"
         log(f"writing from {source}: {ideas[number]} [{fmt}]")
         try:
-            draft = (inspire.write(api_key, style, item, recent, fmt) if item else
-                     content.generate(api_key, style, ideas[number], fmt, recent, top, insight))
-            draft["text"] = content.correct_facts(api_key, draft["text"], fmt)
+            if item:
+                draft = inspire.write(api_key, style, item, recent, fmt)
+                draft["text"] = inspire.correct_facts(api_key, draft["text"], item, fmt)
+            else:
+                draft = content.generate(api_key, style, ideas[number], fmt, recent, top, insight)
+                draft["text"] = content.correct_facts(api_key, draft["text"], fmt)
         except content.APIError:
             raise
         except content.LLMError as error:

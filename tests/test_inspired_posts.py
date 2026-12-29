@@ -566,8 +566,21 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(self.store.recent_topic_failures(), {"queues"})
 
     def test_the_topic_list_alone_is_checked_for_facts_too(self):
-        own, _, _ = self.run_publish(no_inspired=True, facts=lambda key, text, fmt: text + " Corrected.")
+        own, _, _ = self.run_publish(no_inspired=True, format="choice", facts=lambda key, text, fmt: text + " Corrected.")
         self.assertEqual(own.call_args.args[1], "A topic post Corrected.")
+        self.assertEqual(self.facts.call_args.args[2], "choice")
+
+    def test_a_correction_passes_the_same_checks_as_the_text_it_replaces(self):
+        for addition in (" See https://example.invalid", " \U0001F680", " " + ORIGINAL):
+            with self.subTest(addition=addition):
+                item = {"analysis": {"post_text": ORIGINAL}}
+                with patch.object(content, "correct_facts", return_value=OWN_TEXT + addition), \
+                        self.assertRaises(inspire.InspireError):
+                    inspire.correct_facts("key", OWN_TEXT, item, "story")
+        self.add("v")
+        own, _, _ = self.run_publish(facts=lambda key, text, fmt: text + (" See https://example.invalid" if text == OWN_TEXT else ""))
+        self.assertEqual(own.call_args.args[1], "A topic post")
+        self.assertEqual(self.store.inspirations("failed")[0]["key"], "v")
 
     def test_without_a_choice_the_topic_list_takes_over(self):
         self.add("v")

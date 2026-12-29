@@ -290,13 +290,28 @@ class FactsTest(unittest.TestCase):
         self.assertIn(self.FIXED.strip(), self.calls[2])
 
     def test_a_text_that_stays_wrong_is_not_published(self):
-        with self.assertRaisesRegex(content.LLMError, "technical errors remain: It is stale."):
-            self.correct(self.WRONG, {"text": self.FIXED}, self.WRONG)
-        self.assertEqual(len(self.calls), 3)
+        unmarked = {"errors": [{"why": "It is stale."}]}
+        for second in (self.WRONG, unmarked):
+            with self.subTest(second=second), self.assertRaisesRegex(content.LLMError, "technical errors remain: It is stale."):
+                self.correct(self.WRONG, {"text": self.FIXED}, second)
+            self.assertEqual(len(self.calls), 3)
+        with self.assertRaisesRegex(content.LLMError, "changed nothing"):
+            self.correct(self.WRONG, {"text": self.TEXT})
+
+    def test_loose_remarks_never_cost_a_correct_text(self):
+        for answers in ([{"text": "Too short."}], [{"text": self.TEXT}], [{"text": self.FIXED}, self.WRONG]):
+            with self.subTest(answers=answers):
+                self.assertEqual(self.correct(self.LOOSE, *answers)[0], self.TEXT.strip())
+        self.assertEqual(self.correct(self.LOOSE, {"text": self.FIXED}, {"errors": []})[0], self.FIXED.strip())
+        with patch.object(content, "fact_errors", return_value=self.LOOSE["errors"]), \
+                patch.object(content, "complete", side_effect=content.APIError("offline")), \
+                self.assertRaises(content.APIError):
+            content.correct_facts("key", self.TEXT, "story")
 
     def test_no_verdict_or_a_correction_that_breaks_the_rules_is_an_error(self):
         for answers in ([{}], [{"errors": None}], [{"errors": ["wrong"]}], [self.WRONG, {"text": "Too short."}],
-                        [self.WRONG, {"text": self.FIXED + " \u2014 done"}], [self.WRONG, {"text": None}]):
+                        [self.WRONG, {"text": self.FIXED + " \u2014 done"}], [self.WRONG, {"text": None}],
+                        [self.WRONG, {"text": [self.FIXED]}], [self.WRONG, {"text": {"body": self.FIXED}}]):
             with self.subTest(answers=answers), self.assertRaises(content.LLMError):
                 self.correct(*answers)
         with self.assertRaisesRegex(content.LLMError, "options"):
