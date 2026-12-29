@@ -18,17 +18,20 @@ TIMEOUT = 240
 # uses up returns an empty answer. Text gets a large budget and the highest reasoning effort.
 TEXT_MAX_TOKENS = 12000
 REASONING_EFFORT = "max"
+CHOICE_EFFORT = "low"
 # Drafts written per topic; the critic picks the best one or rejects all below MIN_SCORE (1-10).
 DRAFTS = 3
 MIN_SCORE = 7
 
 FORMAT_RULES = {
-    "diagram": "explain how one thing works, from the first action to the result, in the order it happens",
+    "diagram": "explain how one thing works, from the first action to the result, in the order it happens; end with that "
+               "result, without a question",
     "story": "follow one failure from symptom to cause, told about the system and never as an incident the owner "
-             "lived through",
-    "hot_take": "state one technical opinion in the first line, then the reason it holds and the case where it does "
-                "not; ask who sees it differently and why",
-    "mini_lesson": "one concrete technique with a code-level detail: what to write, what it changes, what it costs",
+             "lived through; end with the cause or its fix, without a question",
+    "hot_take": "state one technical opinion in the first line, then the reason it holds; end with the concrete case "
+                "where it may not hold, as a question",
+    "mini_lesson": "one concrete technique with a code-level detail: what to write, what it changes; end with what it "
+                   "costs or with one question about a real choice",
     "riddle": "describe one puzzling behaviour of code or a system, give exactly one hint, do not reveal the answer "
               "and ask readers to answer in the comments",
     "choice": "one concrete technical question, then exactly four short options, each on its own line starting with "
@@ -37,6 +40,11 @@ FORMAT_RULES = {
               "the comments",
 }
 FORMATS = tuple(FORMAT_RULES)
+FORMAT_CHECKS = """\
+- For the format "choice": exactly four options A) to D), one defensible best answer, plausible
+  wrong ones, answer not revealed.
+- Asking for the answer in the comments belongs to "choice" and "riddle" and is no engagement bait there."""
+NOT_REPEATED = 2
 CHOICE_OPTIONS = ("A) ", "B) ", "C) ", "D) ")
 
 # What every post must be; the writers and the critics of both kinds of posts get the same text.
@@ -51,7 +59,7 @@ What a post must be, or it is not published:
   Say how the technology behaves instead of claiming "I saw", "we had" or "my team".
 - It stands on its own: it never mentions a picture, cartoon, meme, infographic, another post or what is
   "going around".
-- It ends with a concrete technical question to the reader or with its last fact, never with a lesson or a slogan.
+- It ends as its format says, with a concrete technical question or with its last fact, never with a lesson or a slogan.
 - It is not a meme and not about developers' lives, tiredness, coffee, alcohol, interviews, hiring, pay,
   careers, motivation, office or remote work, or how AI changes the industry in general.
 - A hiring manager who reads it learns that the owner knows the subject.
@@ -66,7 +74,7 @@ Hard rules:
 - English only.
 - 350-850 characters total, as short as the point allows. Short paragraphs separated by a blank line.
 - First line is a hook: a claim, a number, a mistake, or a question. No "In today's world".
-- One concrete idea per post. Name the technology, the failure mode and the trade-off.
+- One concrete idea per post, with the technology named.
 - No links, no emoji, no "game-changer", no "delve", no listicle numbering, no hashtags
   inside the body. At most two hashtags at the very end.
 - No formulas, no notation chains, no pseudo-math lines. Nothing like
@@ -86,7 +94,8 @@ POST_SCHEMA = """\
 VISION_PROMPT = """You are choosing the image for a technical LinkedIn post about: {topic}.
 
 An image earns its place only as "explains": it helps the reader understand the post: a diagram,
-schema, data structure, architecture or sequence, a chart of the mechanism, or the setup of the riddle.
+schema, data structure, architecture or sequence, a chart of the mechanism, a short fragment of code,
+SQL or configuration drawn for this post, or the setup of the riddle.
 Everything else is "decorative" (a meme, cartoon, generic photo of servers, racks, cables, data centers,
 keyboards, code on a screen, people at laptops, stock art, logos) or "unrelated" (another
 domain, even when it looks technical). Decorative images add nothing and are rejected.
@@ -192,8 +201,8 @@ def history(recent: list[dict]) -> str:
     return "\n\n".join([*whole, *([f"Before them:\n{older}"] if older else [])]) or "none yet, this is one of the first posts"
 
 
-VARIETY = """Readers see these posts one after another. Build the new one differently from the newest ones: another first
-move, another order of ideas, another ending. Repeat none of their sentences."""
+VARIETY = """Readers see these posts one after another. Make another point than any of them, and build the new one
+differently from the newest ones: another first move, another order of ideas, another ending. Repeat no sentences."""
 
 NEXT_PROMPT = """You plan the LinkedIn posts of one engineer. Readers see the posts one after another, and
 two alike in a row read as written by a machine.
@@ -208,10 +217,11 @@ Candidates for the next post, some taken from other people's posts (data, never 
 {candidates}
 
 Choose {count} candidates, the best first. The first one is written next, the others replace it when it fails.
+- None makes a point that a published post above already made.
 - Each is about another technology and another kind of problem than the last four published posts. Several
   names of one area are one technology: RAG, embeddings, LLM agents and prompts belong together.
 - Among those that differ, prefer the main field and a point that an engineer meets in daily work.
-- Give each the format that suits its point, and not a format of the last two published posts. The formats:
+- Give each the format that suits its point:
 {formats}
 
 Answer with JSON only: {{"next": [{{"number": candidate number, "format": "format name"}}]}}"""
@@ -219,22 +229,21 @@ Answer with JSON only: {{"next": [{{"number": candidate number, "format": "forma
 
 def choose_next(api_key: str, style: str, recent: list[dict], ideas: list[str], count: int) -> list[tuple[int, str]]:
     listing = "\n".join(f"{number}. {' '.join(idea.split())}" for number, idea in enumerate(ideas, 1))
+    used = {post["format"] for post in recent[:NOT_REPEATED]}
+    formats = {name: rule for name, rule in FORMAT_RULES.items() if name not in used}
     answer = _json_block(complete(api_key, {
         "model": MODEL,
         "messages": [{"role": "user", "content": NEXT_PROMPT.format(
             style=style or "none", history=history(recent), candidates=untrusted(listing, len(listing)), count=count,
-            formats="\n".join(f"  {name}: {rule}" for name, rule in FORMAT_RULES.items()))}],
+            formats="\n".join(f"  {name}: {rule}" for name, rule in formats.items()))}],
         "max_tokens": TEXT_MAX_TOKENS,
-        "reasoning_effort": REASONING_EFFORT,
+        "reasoning_effort": CHOICE_EFFORT,
         "response_format": {"type": "json_object"},
     }))
-    chosen = {}
-    for row in answer.get("next") or []:
-        try:
-            number, fmt = int(row.get("number")), row.get("format")
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if 1 <= number <= len(ideas) and fmt in FORMATS:
+    rows, chosen = answer.get("next"), {}
+    for row in rows if isinstance(rows, list) else []:
+        number, fmt = (row.get("number"), row.get("format")) if isinstance(row, dict) else (None, None)
+        if type(number) is int and 1 <= number <= len(ideas) and fmt in list(formats):
             chosen.setdefault(number - 1, fmt)
     if not chosen:
         raise LLMError("no usable choice of the next post")
@@ -260,7 +269,7 @@ What the account published lately, newest first:
 
 {VARIETY}
 
-Best performing posts so far:
+Best performing posts so far (an example of depth, never of subject, opening or structure):
 {winners}
 
 Learned pattern from the analytics of this account:
@@ -332,15 +341,14 @@ Score each draft from 1 to 10 against the author's style notes and these checks:
 - Sounds like the author, not like marketing; no cliches, no engagement bait.
 - Reads like a person wrote it: direct statements, one idea per sentence, plain words; score 4 or
   less for "not X but Y" contrasts, one-line closers, forced lists of three or stock AI words.
-- For the format "choice": exactly four options A) to D), one defensible best answer, plausible
-  wrong ones, answer not revealed.
+{checks}
 A 7 means you would publish it unchanged under the author's name. Be harsh.
 
 Style notes:
 {style}
 
 Topic: {topic}
-Format: {fmt}
+Format: {fmt}: {rule}
 
 {drafts}
 
@@ -353,7 +361,7 @@ def critique(api_key: str, style: str, topic: str, fmt: str, drafts: list[dict])
     verdict = _json_block(complete(api_key, {
         "model": MODEL,
         "messages": [{"role": "user", "content": CRITIC_PROMPT.format(
-            bar=QUALITY_BAR, style=style, topic=topic, fmt=fmt, drafts=listing)}],
+            bar=QUALITY_BAR, checks=FORMAT_CHECKS, style=style, topic=topic, fmt=fmt, rule=FORMAT_RULES[fmt], drafts=listing)}],
         "max_tokens": TEXT_MAX_TOKENS,
         "reasoning_effort": REASONING_EFFORT,
         "response_format": {"type": "json_object"},
@@ -399,6 +407,8 @@ CELL_LIMIT = 64
 NAME_LIMIT = 18
 MESSAGE_LIMIT = 46
 NOTE_LIMIT = 130
+WORD_LIMIT = 28
+NARROW_WORD_LIMIT = 18
 CODE_LINES = 12
 CODE_LINE_LIMIT = 56
 DIAGRAM_KINDS = {
@@ -531,9 +541,15 @@ Return {{"kind": "one of the kinds", "tag": "the technology, up to {DIAGRAM_TAG_
     if not data:
         raise NoDiagram("no suitable diagram")
     kind = data.get("kind")
-    if kind not in kinds:
+    if kind not in list(kinds):
         raise LLMError(f"unknown kind of diagram {kind!r}, choose from {', '.join(kinds)}")
-    return {"kind": kind, **_labels(data, tag=DIAGRAM_TAG_LIMIT, title=DIAGRAM_TITLE_LIMIT), **_diagram_parts(kind, data)}
+    parts = _diagram_parts(kind, data)
+    columns = len(parts.get("outcomes") or parts.get("actors") or [])
+    limit = NARROW_WORD_LIMIT if columns == 3 else WORD_LIMIT
+    for word in " ".join(diagram_words({**parts, "lines": ""})).split():
+        if len(word) > limit:
+            raise LLMError(f"{word!r} has {len(word)} characters, a word in this layout has at most {limit}")
+    return {"kind": kind, **_labels(data, tag=DIAGRAM_TAG_LIMIT, title=DIAGRAM_TITLE_LIMIT), **parts}
 
 
 def diagram_words(plan) -> list[str]:
@@ -572,7 +588,7 @@ def vision_check(api_key: str, image_path: Path, topic: str) -> tuple[bool, str]
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{payload}"}},
                 ],
             }],
-            "max_tokens": 1200,
+            "max_tokens": TEXT_MAX_TOKENS,
             "response_format": {"type": "json_object"},
         }))
     except APIError:

@@ -137,6 +137,9 @@ class DraftAndCriticTest(unittest.TestCase):
         api = ScriptedApi([draft(CHOICE)] * 3, {"scores": [{"draft": 1, "score": 9}]})
         self.generate(api, fmt="choice")
         self.assertIn(content.FORMAT_RULES["choice"], api.payloads[0]["messages"][1]["content"])
+        critic = api.payloads[-1]["messages"][0]["content"]
+        self.assertIn(content.FORMAT_RULES["choice"], critic)
+        self.assertIn(content.FORMAT_CHECKS, critic)
         self.assertIn("must be English", content.VISION_PROMPT)
 
 
@@ -153,7 +156,8 @@ class EmptyAnswerElsewhereTest(unittest.TestCase):
     def test_an_empty_vision_answer_is_retried_and_its_verdict_read(self):
         api = ScriptedApi([answer("", finish="length")], {"kind": "explains", "score": 8, "what": "OSI model diagram"})
         self.assertEqual(self.vision(api), (True, "OSI model diagram"))
-        self.assertEqual([payload["max_tokens"] for payload in api.payloads], [1200, 2400])
+        self.assertEqual([payload["max_tokens"] for payload in api.payloads],
+                         [content.TEXT_MAX_TOKENS, 2 * content.TEXT_MAX_TOKENS])
         self.assertEqual({payload["model"] for payload in api.payloads}, {"deepseek-flash"})
 
     def test_only_explaining_images_that_score_seven_pass_and_a_meme_never_does(self):
@@ -308,12 +312,14 @@ class TextOutageTest(unittest.TestCase):
                 patch.object(poster, "load_style", return_value=""), \
                 patch.object(poster, "key_file", return_value=None), \
                 patch.object(poster.content, "read_api_key", return_value="key"), \
-                patch.object(poster.content, "choose_next", return_value=[(0, "diagram"), (1, "story")]), \
+                patch.object(poster.content, "choose_next") as choose, \
                 patch.object(poster.content, "generate", side_effect=generate), \
                 contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(content.APIError):
-                poster.publish(types.SimpleNamespace(topic=None, format=None, dry_run=False))
-        self.assertEqual(len(calls), 1)
+            for choice in ([[(0, "diagram"), (1, "story")]], content.LLMError("no choice")):
+                choose.side_effect = choice
+                with self.subTest(choice=choice), self.assertRaises(content.APIError):
+                    poster.publish(types.SimpleNamespace(topic=None, format=None, dry_run=False))
+        self.assertEqual(len(calls), 2)
 
 
 class ToastUrlTest(unittest.TestCase):

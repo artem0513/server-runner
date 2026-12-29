@@ -209,12 +209,9 @@ def collect(args) -> None:
     print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
 
 
-KINDS_NOT_REPEATED = 2
-
-
 def illustrate(api_key, post, recent=()):
     drawn = [earlier["image_kind"] for earlier in recent if earlier["image_kind"]]
-    plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:KINDS_NOT_REPEATED])
+    plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:content.NOT_REPEATED])
     description = ". ".join(label.rstrip(".") for label in content.diagram_words(plan) if label)
     path = images.render_diagram(plan, IMAGE_DIR, theme=recent[0]["id"] if recent else 0)
     try:
@@ -277,6 +274,14 @@ def allowed_inspirations(api_key: str, style: str, store: Store) -> list[dict]:
 
 def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
                     dry_run: bool = False):
+    def shelve(item: dict | None, topic: str, reason: str) -> None:
+        if dry_run:
+            return
+        if item:
+            store.mark_inspiration(item["key"], "failed", reason)
+        else:
+            store.record_topic_failure(topic)
+
     popular = allowed_inspirations(api_key, style, store)
     topics = unused_topics(store, load_topics())
     ideas = [item["analysis"].get("idea", "") for item in popular] + [topic for _, topic, _ in topics]
@@ -303,8 +308,7 @@ def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], 
             raise
         except content.LLMError as error:
             log(f"no good text: {error}")
-            if item and not dry_run:
-                store.mark_inspiration(item["key"], "failed", str(error))
+            shelve(item, ideas[number], str(error))
             continue
         log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
         post = {"topic": draft["topic"], "format": fmt, "text": draft["text"]}
@@ -314,10 +318,7 @@ def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], 
         result = original_or_poll(api_key, post, recent)
         if result:
             return result
-        if item and not dry_run:
-            store.mark_inspiration(item["key"], "failed", "no suitable diagram or poll")
-        elif not dry_run:
-            store.record_topic_failure(ideas[number])
+        shelve(item, ideas[number], "no suitable diagram or poll")
     return None
 
 

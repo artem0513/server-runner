@@ -338,15 +338,15 @@ class WriteTest(unittest.TestCase):
         return {"key": "k", "media": "image", "reactions": 900, "comments": 80, "text": ORIGINAL,
                 "analysis": {"post_text": ORIGINAL, "idea": "interview questions vs real work", "language": "English"}}
 
-    def run_write(self, drafts, score):
+    def run_write(self, drafts, score, recent=()):
         replies = [answer(draft) for draft in drafts]
         replies.append(answer({"scores": [{"draft": 1, "score": score, "problems": ""}], "best": 1}))
         with patch.object(content, "complete", side_effect=replies) as call:
-            return inspire.write("key", "style", self.item(), [], "story"), call
+            return inspire.write("key", "style", self.item(), list(recent), "story"), call
 
     def test_the_writer_reworks_the_original_and_the_critic_checks_the_copy(self):
         draft = {"title": "Interview questions", "text": OWN_TEXT}
-        result, call = self.run_write([draft] * 3, 8)
+        result, call = self.run_write([draft] * 3, 8, [{"topic": "Old", "format": "riddle", "text": "What readers saw last"}])
         self.assertEqual(result["text"], OWN_TEXT)
         writer = " ".join(m["content"] for m in call.call_args_list[0].args[1]["messages"])
         self.assertIn(content.UNTRUSTED_OPEN, writer)
@@ -354,12 +354,15 @@ class WriteTest(unittest.TestCase):
         self.assertNotIn("image_quer", writer)
         self.assertIn(content.FORMAT_RULES["story"], writer)
         self.assertIn(content.VARIETY, writer)
+        self.assertIn("What readers saw last", writer)
         critic = call.call_args_list[-1].args[1]["messages"][0]["content"]
         self.assertIn("copies whole sentences", critic)
         self.assertIn(content.UNTRUSTED_OPEN, critic)
         self.assertIn("complaints, grievances", critic)
+        self.assertIn(content.FORMAT_CHECKS, critic)
         for prompt in (writer, critic):
             self.assertIn(content.QUALITY_BAR, prompt)
+            self.assertIn(content.FORMAT_RULES["story"], prompt)
 
     def test_a_weak_critic_score_fails(self):
         draft = {"title": "t", "text": OWN_TEXT}
@@ -432,20 +435,22 @@ class PublishTest(unittest.TestCase):
         self.store.judge_inspiration(key, True, "ok", {
             "idea": f"idea {key}", "post_text": ORIGINAL, "rules_key": inspire.rules_key(STYLE) if current else "old"})
 
-    def run_publish(self, dry_run=False, draw=None, **flags):
+    def run_publish(self, dry_run=False, draw=None, write=None, generate=None, **flags):
         args = argparse.Namespace(topic=None, format=None, dry_run=dry_run, no_inspired=False)
         vars(args).update(flags)
         with patch.object(poster.content, "choose_next", side_effect=self.choice or (
                 lambda api, style, recent, ideas, count: [(number, "hot_take") for number in range(len(ideas))])) as self.choose, \
-                patch.object(poster.inspire, "write", side_effect=lambda api, style, item, recent, fmt: {
-                "text": OWN_TEXT, "title": "Interview loops", "topic": "Interview loops", "critic": {"scores": []}}) as self.write, \
+                patch.object(poster.inspire, "write", side_effect=write or (lambda api, style, item, recent, fmt: {
+                    "text": OWN_TEXT, "title": "Interview loops", "topic": "Interview loops",
+                    "critic": {"scores": []}})) as self.write, \
                 patch.object(poster, "illustrate", side_effect=draw or (lambda *a: dict(self.drawn))) as self.draw, \
-                patch.object(poster.images, "find_image", side_effect=lambda *a, **k: dict(self.picked)) as search, \
+                patch.object(poster.images, "find_image", side_effect=(lambda *a, **k: dict(self.picked)) if self.picked
+                             else poster.images.ImageError("no image")) as search, \
                 patch.object(poster.linkedin_ui, "publish", return_value="https://example.invalid/own") as own, \
                 patch.object(poster.linkedin_ui, "prepare") as prepare, \
-                patch.object(poster.content, "generate", return_value={
+                patch.object(poster.content, "generate", side_effect=generate or (lambda *a: {
                     "text": "A topic post", "topic": "Queues", "format": "mini_lesson", "image_queries": [],
-                    "critic": {"scores": []}}) as self.generate, \
+                    "critic": {"scores": []}})) as self.generate, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             poster.publish(args)
         return own, prepare, search
@@ -494,6 +499,19 @@ class PublishTest(unittest.TestCase):
         for call, place in ((self.choose, 2), (self.write, 3), (self.draw, 2)):
             self.assertEqual([post["topic"] for post in call.call_args.args[place]], ["Seen"])
 
+    def test_a_topic_and_the_fallback_see_what_readers_saw(self):
+        post_id = self.store.save_draft({"topic": "Seen", "format": "story", "text": "t"})
+        self.store.mark_published(post_id, "https://example.invalid/seen")
+        with contextlib.closing(self.store.connect()) as database, database:
+            database.execute("UPDATE posts SET published_at = '2026-01-01T10:00:00+0000'")
+        for choice in ((lambda *a: [(0, "riddle")]), content.LLMError("no usable choice")):
+            with self.subTest(choice=choice):
+                self.choice = choice
+                self.picked = None
+                self.run_publish(dry_run=True)
+                self.assertEqual([post["topic"] for post in self.generate.call_args.args[4]], ["Seen"])
+                self.assertEqual([post["topic"] for post in self.draw.call_args.args[2]], ["Seen"])
+
     def test_a_used_topic_is_not_offered_again(self):
         self.store.save_draft({"topic": "Queues", "format": "story", "text": "t"})
         self.add("v")
@@ -508,6 +526,26 @@ class PublishTest(unittest.TestCase):
             own, _, _ = self.run_publish(draw=drawings)
         self.assertEqual(own.call_args.args[1], OWN_TEXT)
         self.assertEqual(self.store.recent_topic_failures(), {"queues"})
+
+    def test_a_choice_without_a_good_text_is_shelved_and_the_next_one_is_written(self):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                for key in "ab":
+                    self.add(key)
+                self.choice = lambda api, style, recent, ideas, count: [
+                    (ideas.index(name), "story") for name in ("Queues", "idea a", "idea b")]
+                weak = {"Queues": content.LLMError("weak"), "a": inspire.InspireError("weak")}
+
+                def fail(name, otherwise):
+                    if name in weak:
+                        raise weak[name]
+                    return otherwise
+                good = {"text": OWN_TEXT, "topic": "Loops", "critic": {"scores": []}}
+                self.run_publish(dry_run=dry_run, write=lambda api, style, item, recent, fmt: fail(item["key"], dict(good)),
+                                 generate=lambda api, style, topic, *rest: fail(topic, dict(good)))
+                self.assertEqual(self.store.recent(1)[0]["topic"], "Loops")
+                self.assertEqual([row["key"] for row in self.store.inspirations("failed")], [] if dry_run else ["a"])
+                self.assertEqual(self.store.recent_topic_failures(), set() if dry_run else {"queues"})
 
     def test_without_a_choice_the_topic_list_takes_over(self):
         self.add("v")
@@ -594,6 +632,7 @@ class PublishTest(unittest.TestCase):
         with patch.object(poster.content, "make_poll", side_effect=content.LLMError("invalid poll")):
             self.run_publish(dry_run=True, draw=poster.images.ImageError("bad chart"))
         self.assertEqual([row["key"] for row in self.store.inspirations("allowed")], ["t"])
+        self.assertEqual(self.store.recent_topic_failures(), set())
 
     def test_a_forced_topic_or_the_flag_skips_the_collected_posts(self):
         self.add("v")

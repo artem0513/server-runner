@@ -219,7 +219,8 @@ class PostStoreTest(TemporaryStore):
 
 
 class NextPostTest(unittest.TestCase):
-    RECENT = [{"topic": f"Topic {n}", "format": "story", "text": f"Whole text {n}"} for n in range(5)]
+    RECENT = [{"topic": f"Topic {n}", "format": fmt, "text": f"Whole text {n}"}
+              for n, fmt in enumerate(("diagram", "poll", "story", "choice", "riddle"))]
 
     def choose(self, answer, ideas=("Idea one", "Idea two", "Idea three"), count=6):
         with patch.object(content, "complete", return_value=content.json.dumps(answer)) as call:
@@ -229,12 +230,14 @@ class NextPostTest(unittest.TestCase):
     def test_the_order_of_the_choice_is_kept_and_unusable_rows_are_left_out(self):
         rows = [{"number": 3, "format": "code"}, {"number": 9, "format": "story"}, {"number": 0, "format": "story"},
                 {"number": 2, "format": "riddle"}, "junk", {"format": "story"}, {"number": 2, "format": "story"},
+                {"number": "3", "format": "story"}, {"number": 3, "format": ["story"]}, {"number": True, "format": "story"},
                 {"number": 1, "format": "hot_take"}]
         self.assertEqual(self.choose({"next": rows})[0], [(1, "riddle"), (0, "hot_take")])
         self.assertEqual(self.choose({"next": rows}, count=1)[0], [(1, "riddle")])
 
     def test_no_usable_row_is_an_error(self):
-        for answer in ({}, {"next": None}, {"next": []}, {"next": [{"number": 1, "format": "poem"}]}):
+        for answer in ({}, {"next": None}, {"next": []}, {"next": 3}, {"next": True}, {"next": {"number": 1}},
+                       {"next": [{"number": 1, "format": "poem"}]}):
             with self.subTest(answer=answer), self.assertRaises(content.LLMError):
                 self.choose(answer)
 
@@ -247,8 +250,16 @@ class NextPostTest(unittest.TestCase):
         self.assertIn(f"Topic {content.FULL_POSTS_SHOWN}", prompt)
         self.assertIn("1. Idea one\n", prompt)
         self.assertEqual(prompt.count(content.UNTRUSTED_CLOSE), 1)
+        self.assertIn("None makes a point that a published post above already made", prompt)
+
+    def test_the_forms_of_the_last_two_posts_are_neither_offered_nor_accepted(self):
+        recent = [{"topic": "t", "format": fmt, "text": "x"} for fmt in ("story", "riddle", "hot_take")]
+        rows = [{"number": 1, "format": "story"}, {"number": 2, "format": "riddle"}, {"number": 3, "format": "hot_take"}]
+        with patch.object(self, "RECENT", recent):
+            result, prompt = self.choose({"next": rows})
+        self.assertEqual(result, [(2, "hot_take")])
         for name, rule in content.FORMAT_RULES.items():
-            self.assertIn(f"{name}: {rule}", prompt)
+            self.assertEqual(f"{name}: {rule}" in prompt, name not in ("story", "riddle"), name)
 
 
 def longest(limit):
@@ -288,6 +299,9 @@ class DiagramKindTest(TemporaryStore):
         self.assertNotIn("code", words)
 
     def test_a_kind_drawn_lately_is_neither_offered_nor_accepted(self):
+        for kind in (None, 5, ["code"], {"code": 1}, "chart"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(content.LLMError, "unknown kind"):
+                self.plan({"kind": kind, **diagrams()["code"]})
         plan, prompt = self.plan({"kind": "code", **diagrams()["code"]}, avoid=["steps", "branch"])
         self.assertEqual(plan["kind"], "code")
         self.assertIn("- compare:", prompt)
@@ -307,10 +321,31 @@ class DiagramKindTest(TemporaryStore):
             "exchange": [{"actors": ["One"]}, {"messages": [{"from": 1, "to": 1, "text": "x"}] * 3},
                          {"messages": [{"from": 1, "to": 4, "text": "x"}] * 3}, {"messages": ["x"] * 3}],
         }
+        entries = {"steps": ("steps", 6), "compare": ("rows", 5), "branch": ("outcomes", 4), "exchange": ("messages", 7)}
+        for kind, (name, count) in entries.items():
+            broken[kind].append({name: diagrams()[kind][name][:1] * count})
+        broken["exchange"].append({"actors": ["A", "B", "C", "D"]})
+        broken["code"] += [{"lines": ["x"] * (content.CODE_LINES + 1)}, {"marked": [1, 2, 3, 4]}]
         for kind, changes in broken.items():
             for change in changes:
                 with self.subTest(kind=kind, change=change), self.assertRaises(content.LLMError):
                     self.plan({"kind": kind, **diagrams()[kind], **change})
+
+    def test_a_word_too_long_for_three_columns_goes_back_to_the_model(self):
+        name = "DbUpdateConcurrencyException"
+        self.assertEqual(len(name), content.WORD_LIMIT)
+        outcomes = [{"answer": "Yes", "label": "Throws", "detail": f"Throws {name}"}] * 3
+        with self.assertRaisesRegex(content.LLMError, name):
+            self.plan({"kind": "branch", **diagrams()["branch"], "outcomes": outcomes})
+        self.plan({"kind": "branch", **diagrams()["branch"], "outcomes": outcomes[:2]})
+        with self.assertRaisesRegex(content.LLMError, name):
+            self.plan({"kind": "exchange", **diagrams()["exchange"], "messages": [{"from": 1, "to": 2, "text": name}] * 3})
+        with self.assertRaisesRegex(content.LLMError, "xxx"):
+            self.plan({"kind": "code", **diagrams()["code"], "note": "x" * (content.WORD_LIMIT + 1)})
+
+    def test_tabs_in_code_become_spaces(self):
+        plan, _ = self.plan({"kind": "code", **diagrams()["code"], "lines": ["if (x)", "\treturn;", "}"], "marked": [2]})
+        self.assertEqual(plan["lines"][1], "    return;")
 
     def test_the_latest_two_kinds_are_avoided_and_every_kind_can_be_drawn(self):
         recent = [{"id": 9, "image_kind": kind} for kind in ("", "code", "steps", "branch")]
@@ -322,21 +357,47 @@ class DiagramKindTest(TemporaryStore):
         self.assertEqual(render.call_args.kwargs["theme"], 9)
         self.assertEqual(picked["kind"], "compare")
         self.assertEqual(set(images.DIAGRAM_LAYOUTS), set(content.DIAGRAM_KINDS))
-        self.assertGreater(len(content.DIAGRAM_KINDS), poster.KINDS_NOT_REPEATED)
+        self.assertGreater(len(content.DIAGRAM_KINDS), content.NOT_REPEATED)
 
     def test_the_longest_allowed_texts_fit_every_layout(self):
         if not hasattr(images.Image, "open"):
             self.skipTest("Pillow unavailable")
         for theme, (kind, data) in enumerate(diagrams().items()):
             with self.subTest(kind=kind):
-                path = images.render_diagram({"kind": kind, **data}, self.root, theme)
+                path = images.render_diagram({"kind": kind, **data}, self.root, theme + len(images.DIAGRAM_THEMES))
+                back = images.DIAGRAM_THEMES[theme]["back"]
+                wanted = tuple(int(back[at:at + 2], 16) for at in (1, 3, 5))
                 with images.Image.open(path) as image:
                     self.assertEqual(image.width, images.DIAGRAM_WIDTH)
                     self.assertLess(image.height, images.DIAGRAM_MAX_HEIGHT)
-                    corner = image.convert("RGB").getpixel((2, image.height - 3))
-                back = images.DIAGRAM_THEMES[theme]["back"]
-                wanted = tuple(int(back[at:at + 2], 16) for at in (1, 3, 5))
-                self.assertLess(max(abs(one - two) for one, two in zip(corner, wanted)), 8)
+                    picture, height = image.convert("RGB"), image.height
+                far = [max(max(abs(one - two) for one, two in zip(picture.getpixel((x, y)), wanted))
+                           for x in range(0, images.DIAGRAM_WIDTH, 2)) for y in range(height - 130, height)]
+                self.assertLess(max(far[-55:]), 40, "nothing is cut off at the bottom")
+                self.assertGreater(max(far[:-55]), 40, "the picture ends where its content ends")
+
+    def test_the_words_and_arrows_of_each_layout_are_drawn(self):
+        if not hasattr(images.Image, "open"):
+            self.skipTest("Pillow unavailable")
+        plans = {
+            "steps": {"steps": [{"label": f"Label {n}", "detail": f"Detail {n}"} for n in range(3)]},
+            "compare": {"left": "Left", "right": "Right", "rows": [
+                {"aspect": f"Aspect {n}", "left": f"Left {n}", "right": f"Right {n}"} for n in range(2)]},
+            "branch": {"question": "Question", "outcomes": [
+                {"answer": f"Answer {n}", "label": f"Label {n}", "detail": f"Detail {n}"} for n in range(2)]},
+            "code": {"file": "File", "lines": ["a", "b", "c"], "marked": [2], "note": "Note"},
+            "exchange": {"actors": ["One", "Two"], "messages": [
+                {"from": 1, "to": 2, "text": "There"}, {"from": 2, "to": 1, "text": "Back"}, {"from": 1, "to": 2, "text": "Again"}]},
+        }
+        for kind, parts in plans.items():
+            written, arrows, write, arrow = [], [], images.Sheet.write, images.Sheet.arrow
+            with self.subTest(kind=kind), \
+                    patch.object(images.Sheet, "write", lambda sheet, *a, **k: written.append(a[2]) or write(sheet, *a, **k)), \
+                    patch.object(images.Sheet, "arrow", lambda sheet, *a: arrows.append(a[0] < a[1]) or arrow(sheet, *a)):
+                images.render_diagram({"kind": kind, "tag": "tag", "title": "Title", **parts}, self.root)
+                wanted = content.diagram_words({**parts, "lines": ""}) + ["TAG", "Title"]
+                self.assertEqual({word for word in wanted if word} - set(written), set())
+                self.assertEqual(arrows, [True, False, True] if kind == "exchange" else [])
 
     def test_words_too_wide_for_a_layout_are_an_image_error(self):
         if not hasattr(images.Image, "open"):
@@ -755,6 +816,17 @@ class PublishFailureTest(TemporaryStore):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             poster.publish(argparse.Namespace(topic=None, format=None, dry_run=False))
         self.assertEqual(sorted(seen), [f"Topic {index}" for index in range(4)])
+
+    def test_the_choice_stops_at_the_time_budget_and_remembers_failed_topics(self):
+        clock = iter([0.0, 0.0, 0.0, poster.TOPIC_SEARCH_SECONDS + 1.0])
+        with patch.object(poster.time, "monotonic", side_effect=lambda: next(clock)), \
+                patch.object(poster.content, "choose_next", return_value=[(number, "story") for number in range(6)]), \
+                patch.object(poster.content, "generate", side_effect=poster.content.LLMError("weak")) as generate, \
+                contextlib.redirect_stderr(io.StringIO()):
+            deadline = poster.time.monotonic() + poster.TOPIC_SEARCH_SECONDS
+            self.assertIsNone(poster.from_candidates("key", "", self.store, [], deadline))
+        self.assertEqual([call.args[2] for call in generate.call_args_list], ["Queues", "Topic 0"])
+        self.assertEqual(self.store.recent_topic_failures(), {"queues", "topic 0"})
 
     def test_a_post_found_on_a_late_topic_is_published(self):
         attempts = []
