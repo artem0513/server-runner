@@ -134,8 +134,9 @@ class DraftAndCriticTest(unittest.TestCase):
         self.assertEqual(len(api.payloads), 4)
 
     def test_the_rules_describe_choice_posts_and_english_images(self):
-        self.assertIn("choice", content.FORMATS)
-        self.assertIn("If the format is choice", content.RULES)
+        api = ScriptedApi([draft(CHOICE)] * 3, {"scores": [{"draft": 1, "score": 9}]})
+        self.generate(api, fmt="choice")
+        self.assertIn(content.FORMAT_RULES["choice"], api.payloads[0]["messages"][1]["content"])
         self.assertIn("must be English", content.VISION_PROMPT)
 
 
@@ -231,6 +232,8 @@ class VisionOutageTest(unittest.TestCase):
             def recent(self, limit=10):
                 return []
 
+            published = recent
+
             def ranked(self, limit=10):
                 return []
 
@@ -251,6 +254,7 @@ class VisionOutageTest(unittest.TestCase):
                 patch.object(poster, "load_style", return_value=""), \
                 patch.object(poster, "key_file", return_value=None), \
                 patch.object(poster.content, "read_api_key", return_value="key"), \
+                patch.object(poster.content, "choose_next", side_effect=content.LLMError("no choice")), \
                 patch.object(poster.content, "generate", return_value={"text": POST, "topic": "OSI model",
                                                                       "format": "diagram", "image_queries": ["osi"]}), \
                 patch.object(poster.images, "find_image", side_effect=failure), \
@@ -286,6 +290,8 @@ class TextOutageTest(unittest.TestCase):
             def recent(self, limit=10):
                 return []
 
+            published = recent
+
             def ranked(self, limit=10):
                 return []
 
@@ -302,6 +308,7 @@ class TextOutageTest(unittest.TestCase):
                 patch.object(poster, "load_style", return_value=""), \
                 patch.object(poster, "key_file", return_value=None), \
                 patch.object(poster.content, "read_api_key", return_value="key"), \
+                patch.object(poster.content, "choose_next", return_value=[(0, "diagram"), (1, "story")]), \
                 patch.object(poster.content, "generate", side_effect=generate), \
                 contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(content.APIError):

@@ -114,8 +114,7 @@ TREND_LIMIT = 40
 TREND_PAGE_LIMIT = 3
 # The collection is the least urgent browser job: it gives up after this wait for the browser.
 COLLECT_LOCK_WAIT_SECONDS = 1800
-# Collected posts a publish run tries before it falls back to the topic list.
-INSPIRATION_ATTEMPTS = 6
+CANDIDATE_ATTEMPTS = 6
 # Allowed collected posts read to choose those attempts from.
 INSPIRATION_POOL = 50
 
@@ -127,17 +126,23 @@ def vary_format(fmt: str, forced_format: str | None, rng=random) -> str:
     return "choice" if rng.random() < CHOICE_SHARE else fmt
 
 
+def used_topics(store: Store) -> set[str]:
+    return {post["topic"].casefold() for post in store.recent(30)}
+
+
+def unused_topics(store: Store, topics: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    used = used_topics(store) | store.recent_topic_failures()
+    return [item for item in topics if item[1].casefold() not in used]
+
+
 def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None, forced_format: str | None):
-    recent = store.recent(30)
-    published = {post["topic"].casefold() for post in recent}
-    used = published | store.recent_topic_failures()
     ranked = store.ranked(20)
     format_scores: dict[str, list[int]] = {}
     for post in ranked:
         format_scores.setdefault(post["format"], []).append(post["score"])
     averages = {fmt: (sum(vals) / len(vals)) for fmt, vals in format_scores.items()}
 
-    pool = [item for item in topics if item[1].casefold() not in used]
+    pool = unused_topics(store, topics)
     if forced:
         matches = [item for item in pool if forced.casefold() in item[1].casefold()]
         if not matches:
@@ -145,6 +150,7 @@ def choose_topic(store: Store, topics: list[tuple[str, str]], forced: str | None
         pool = matches
     if not pool:
         # Out of fresh topics: a topic whose image failed lately beats repeating a recent post.
+        published = used_topics(store)
         pool = [item for item in topics if item[1].casefold() not in published] or topics
     if forced_format:
         pool = [item for item in pool if item[0] == forced_format] or pool
@@ -203,11 +209,14 @@ def collect(args) -> None:
     print(json.dumps({"status": "collected", "found": len(found), "new": added, **judged}, indent=2))
 
 
-def illustrate(api_key, post):
-    plan = content.diagram_plan(api_key, post["text"])
-    labels = [plan["title"], *(" / ".join(step) for step in plan["steps"])]
-    description = ". ".join(label.rstrip(".") for label in labels)
-    path = images.render_diagram(plan, IMAGE_DIR)
+KINDS_NOT_REPEATED = 2
+
+
+def illustrate(api_key, post, recent=()):
+    drawn = [earlier["image_kind"] for earlier in recent if earlier["image_kind"]]
+    plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:KINDS_NOT_REPEATED])
+    description = ". ".join(label.rstrip(".") for label in content.diagram_words(plan) if label)
+    path = images.render_diagram(plan, IMAGE_DIR, theme=recent[0]["id"] if recent else 0)
     try:
         relevant, _ = content.vision_check(api_key, path, post["text"])
         if not relevant:
@@ -216,13 +225,13 @@ def illustrate(api_key, post):
         path.unlink(missing_ok=True)
         raise
     return {"title": plan["title"], "path": str(path), "relevance": description, "source": "Original diagram",
-            "license": "original"}
+            "license": "original", "kind": plan["kind"]}
 
 
-def original_or_poll(api_key, post):
+def original_or_poll(api_key, post, recent=()):
     """The post with a diagram drawn from its text, or its approved text with a poll under it."""
     try:
-        picked = illustrate(api_key, post)
+        picked = illustrate(api_key, post, recent)
     except content.APIError:
         raise
     except (content.LLMError, images.ImageError, OSError) as error:
@@ -239,21 +248,12 @@ def original_or_poll(api_key, post):
             return None
         post.update(format="poll", poll=poll)
         return post, {"title": "LinkedIn poll", "path": None}, ""
-    post.update(image_path=picked["path"], image_title=picked["title"], image_license=picked["license"])
+    post.update(image_path=picked["path"], image_title=picked["title"], image_license=picked["license"],
+                image_kind=picked["kind"])
     return post, picked, image_alt_text(picked)
 
 
-def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
-                      dry_run: bool = False):
-    """A popular post reworked as the owner's own: (post, picked, alt), or None when none worked.
-
-    A dry run marks nothing used or failed: the same posts stay available for the real run. A post
-    judged again under newer rules keeps its new verdict either way.
-    """
-    def failed(key: str, reason: str) -> None:
-        if not dry_run:
-            store.mark_inspiration(key, "failed", reason)
-
+def allowed_inspirations(api_key: str, style: str, store: Store) -> list[dict]:
     allowed = []
     for item in store.inspirations("allowed", inspire.MAX_AGE_DAYS, limit=INSPIRATION_POOL):
         if inspire.needs_judging(item, style):
@@ -272,26 +272,52 @@ def from_inspirations(api_key: str, style: str, store: Store, recent: list[dict]
                 continue
             item["analysis"] = verdict["analysis"]
         allowed.append(item)
-    for item in allowed[:INSPIRATION_ATTEMPTS]:
+    return allowed
+
+
+def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], deadline: float,
+                    dry_run: bool = False):
+    popular = allowed_inspirations(api_key, style, store)
+    topics = unused_topics(store, load_topics())
+    ideas = [item["analysis"].get("idea", "") for item in popular] + [topic for _, topic, _ in topics]
+    if not ideas:
+        return None
+    try:
+        chosen = content.choose_next(api_key, style, recent, ideas, CANDIDATE_ATTEMPTS)
+    except content.APIError:
+        raise
+    except content.LLMError as error:
+        log(f"no choice of the next post: {error}")
+        return None
+    top, insight = store.ranked(3), store.latest_insight()
+    for number, fmt in chosen:
         if time.monotonic() >= deadline:
             return None
-        log(f"writing from the post by {item['author']} ({item['reactions']}/{item['comments']}): "
-            f"{item['analysis'].get('idea', '')}")
+        item = popular[number] if number < len(popular) else None
+        source = f"the post by {item['author']} ({item['reactions']}/{item['comments']})" if item else "the topic list"
+        log(f"writing from {source}: {ideas[number]} [{fmt}]")
         try:
-            draft = inspire.write(api_key, style, item, recent)
+            draft = (inspire.write(api_key, style, item, recent, fmt) if item else
+                     content.generate(api_key, style, ideas[number], fmt, recent, top, insight))
         except content.APIError:
             raise
         except content.LLMError as error:
             log(f"no good text: {error}")
-            failed(item["key"], str(error))
+            if item and not dry_run:
+                store.mark_inspiration(item["key"], "failed", str(error))
             continue
         log(f"text: {len(draft['text'])} chars, critic: {draft['critic'].get('scores')}")
-        post = {"topic": draft["topic"], "format": "trend", "text": draft["text"], "inspiration": item["key"]}
+        post = {"topic": draft["topic"], "format": fmt, "text": draft["text"]}
+        if item:
+            post["inspiration"] = item["key"]
         # Other people's pictures are never posted: the post gets a diagram drawn from its text, or a poll.
-        result = original_or_poll(api_key, post)
+        result = original_or_poll(api_key, post, recent)
         if result:
             return result
-        failed(item["key"], "no suitable diagram or poll")
+        if item and not dry_run:
+            store.mark_inspiration(item["key"], "failed", "no suitable diagram or poll")
+        elif not dry_run:
+            store.record_topic_failure(ideas[number])
     return None
 
 
@@ -352,12 +378,12 @@ def publish(args) -> None:
             return
     api_key = content.read_api_key(key_file())
     style = load_style()
-    recent = store.recent(10)
+    recent = store.published(10)
     deadline = time.monotonic() + TOPIC_SEARCH_SECONDS
 
     chosen = None
     if not (args.topic or args.format or getattr(args, "no_inspired", False)):
-        chosen = from_inspirations(api_key, style, store, recent, deadline, dry_run=args.dry_run)
+        chosen = from_candidates(api_key, style, store, recent, deadline, dry_run=args.dry_run)
     if chosen is None:
         chosen = from_topics(args, api_key, style, store, recent, deadline)
     post, picked, alt = chosen
@@ -416,7 +442,7 @@ def from_topics(args, api_key: str, style: str, store: Store, recent: list[dict]
         except images.ImageError as error:
             log(f"no usable image: {error}")
             result = original_or_poll(api_key, {"topic": topic, "format": candidate["format"],
-                                                "text": candidate["text"].strip()})
+                                                "text": candidate["text"].strip()}, recent)
             if result:
                 return result
             store.record_topic_failure(topic)

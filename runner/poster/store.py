@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS posts (
     image_page TEXT,
     image_credit TEXT,
     image_license TEXT,
+    image_kind TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'draft',
     linkedin_url TEXT,
     published_at TEXT
@@ -79,14 +80,13 @@ class Store:
         with closing(self.connect()) as database, database:
             database.executescript(SCHEMA)
             # A database made before these columns existed gets them here (CREATE TABLE does not add them).
-            columns = {row["name"] for row in database.execute("PRAGMA table_info(inspirations)")}
-            for column in ("media_path", "content_key"):
-                if column not in columns:
+            for table, column in (("inspirations", "media_path"), ("inspirations", "content_key"), ("posts", "image_kind")):
+                if column not in {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}:
                     try:
-                        database.execute(f"ALTER TABLE inspirations ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                        database.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
                     except sqlite3.OperationalError:
                         # Another job starting at the same moment added it first.
-                        if column not in {row["name"] for row in database.execute("PRAGMA table_info(inspirations)")}:
+                        if column not in {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}:
                             raise
 
     def connect(self) -> sqlite3.Connection:
@@ -100,11 +100,11 @@ class Store:
         with closing(self.connect()) as database, database:
             cursor = database.execute(
                 """INSERT INTO posts (created_at, topic, format, text, image_path, image_title,
-                                      image_page, image_credit, image_license, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')""",
+                                      image_page, image_credit, image_license, image_kind, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')""",
                 (now(), post["topic"], post["format"], post["text"], post.get("image_path"),
                  post.get("image_title"), post.get("image_page"), post.get("image_credit"),
-                 post.get("image_license")),
+                 post.get("image_license"), post.get("image_kind", "")),
             )
             return int(cursor.lastrowid)
 

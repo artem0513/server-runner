@@ -255,41 +255,208 @@ def find_image(topic: str, queries: list[str], workdir: Path, vision_check, max_
     raise ImageError(f"no relevant image found for {topic!r}; checked {checked} candidates")
 
 
-DIAGRAM_SIZE = (1200, 1000)
-DIAGRAM_FONTS = ("arial.ttf", "arialbd.ttf") if os.name == "nt" else ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
+DIAGRAM_WIDTH = 1200
+DIAGRAM_MAX_HEIGHT = 1800
+DIAGRAM_MARGIN = 70
+DIAGRAM_INNER = DIAGRAM_WIDTH - 2 * DIAGRAM_MARGIN
+DIAGRAM_GAP = 26
+CARD_PADDING = 28
+SMALLEST_FONT = 22
+LINE_HEIGHT = 1.32
+DIAGRAM_FONTS = (
+    {"text": "arial.ttf", "bold": "arialbd.ttf", "code": "consola.ttf"} if os.name == "nt" else
+    {"text": "DejaVuSans.ttf", "bold": "DejaVuSans-Bold.ttf", "code": "DejaVuSansMono.ttf"})
+DIAGRAM_THEMES = (
+    {"back": "#102636", "title": "#FFFFFF", "card": "#F4F8F9", "ink": "#102636", "soft": "#284659",
+     "accent": "#6CE3BB", "on_accent": "#102636", "line": "#5E8296"},
+    {"back": "#F7F2E8", "title": "#2A2622", "card": "#FFFFFF", "ink": "#2A2622", "soft": "#5C554C",
+     "accent": "#C8452B", "on_accent": "#FFFFFF", "line": "#B9AE9D"},
+    {"back": "#E6EEFB", "title": "#14213D", "card": "#FFFFFF", "ink": "#14213D", "soft": "#43516E",
+     "accent": "#2456C7", "on_accent": "#FFFFFF", "line": "#9FB2D6"},
+    {"back": "#2A1E3F", "title": "#FFFFFF", "card": "#F7F3FC", "ink": "#2A1E3F", "soft": "#584A72",
+     "accent": "#FFC15E", "on_accent": "#2A1E3F", "line": "#7E6BA0"},
+    {"back": "#FFFFFF", "title": "#17301F", "card": "#EAF4EC", "ink": "#17301F", "soft": "#3F5B48",
+     "accent": "#1F7A45", "on_accent": "#FFFFFF", "line": "#A7C6B0"},
+)
+CODE_BACK, CODE_INK, CODE_DIM, CODE_MARK = "#111A22", "#E6EDF3", "#7D8B99", "#2B3F50"
 
 
-def render_diagram(plan: dict, workdir: Path) -> Path:
-    from PIL import ImageDraw, ImageFont
+class Sheet:
+    def __init__(self, theme: dict):
+        from PIL import ImageDraw
+        self.theme = theme
+        self.picture = Image.new("RGB", (DIAGRAM_WIDTH, DIAGRAM_MAX_HEIGHT), theme["back"])
+        self.draw = ImageDraw.Draw(self.picture)
 
-    def label(x, y, text, width, size, color, bold=False):
-        while size >= 23:
-            font = ImageFont.truetype(DIAGRAM_FONTS[int(bold)], size)
-            if draw.textlength(text, font=font) <= width:
-                draw.text((x, y), text, font=font, fill=color, anchor="lm")
-                return
+    def wrap(self, text: str, width: int, size: int, style: str = "text", most: int = 3):
+        from PIL import ImageFont
+        while size >= SMALLEST_FONT:
+            font = ImageFont.truetype(DIAGRAM_FONTS[style], size)
+            lines = []
+            for word in text.split():
+                longer = f"{lines[-1]} {word}" if lines else word
+                if lines and self.draw.textlength(longer, font=font) <= width:
+                    lines[-1] = longer
+                else:
+                    lines.append(word)
+            if len(lines) <= most and all(self.draw.textlength(line, font=font) <= width for line in lines):
+                return lines, font, round(size * LINE_HEIGHT)
             size -= 1
         raise ImageError("diagram text does not fit")
 
+    def write(self, x: int, y: int, text: str, width: int, size: int, color: str, style: str = "text",
+              most: int = 3, center: bool = False) -> int:
+        lines, font, step = self.wrap(text, width, size, style, most)
+        for line in lines:
+            self.draw.text((x + width // 2 if center else x, y + step // 2), line, font=font, fill=color,
+                           anchor="mm" if center else "lm")
+            y += step
+        return y
+
+    def height(self, text: str, width: int, size: int, style: str = "text", most: int = 3) -> int:
+        lines, _, step = self.wrap(text, width, size, style, most)
+        return len(lines) * step
+
+    def box(self, x: int, y: int, width: int, height: int, color: str) -> None:
+        self.draw.rounded_rectangle((x, y, x + width, y + height), 18, fill=color)
+
+    def title_in(self, x: int, y: int, width: int, height: int, text: str, size: int, color: str, most: int = 1) -> None:
+        top = y + (height - self.height(text, width, size, "bold", most)) // 2
+        self.write(x, top, text, width, size, color, "bold", most, True)
+
+    def arrow(self, start: int, end: int, y: int, color: str) -> None:
+        back = 20 if end < start else -20
+        self.draw.line((start, y, end + back, y), fill=color, width=6)
+        self.draw.polygon([(end, y), (end + back, y - 13), (end + back, y + 13)], fill=color)
+
+
+def _draw_steps(sheet: Sheet, plan: dict, y: int) -> int:
+    theme, center, radius, x = sheet.theme, DIAGRAM_MARGIN + 34, 34, DIAGRAM_MARGIN + 104
+    width = DIAGRAM_WIDTH - DIAGRAM_MARGIN - x
+    previous = None
+    for number, step in enumerate(plan["steps"], 1):
+        middle = y + radius
+        if previous:
+            sheet.draw.line((center, previous + radius + 8, center, middle - radius - 8), fill=theme["line"], width=5)
+        sheet.draw.ellipse((center - radius, middle - radius, center + radius, middle + radius), fill=theme["accent"])
+        sheet.title_in(center - radius, middle - radius, 2 * radius, 2 * radius, str(number), 36, theme["on_accent"])
+        below = sheet.write(x, y + 6, step["label"], width, 42, theme["title"], "bold", 2)
+        y = sheet.write(x, below + 4, step["detail"], width, 33, theme["title"]) + 40
+        previous = middle
+    return y - 40
+
+
+def _draw_compare(sheet: Sheet, plan: dict, y: int) -> int:
+    theme, width = sheet.theme, (DIAGRAM_INNER - DIAGRAM_GAP) // 2
+    columns = ((DIAGRAM_MARGIN, "left", theme["accent"], theme["on_accent"]),
+               (DIAGRAM_MARGIN + width + DIAGRAM_GAP, "right", theme["line"], theme["title"]))
+    inner = width - 2 * CARD_PADDING
+    head = max(sheet.height(plan[side], inner, 38, "bold", 2) for _, side, _, _ in columns) + 32
+    for x, side, fill, ink in columns:
+        sheet.box(x, y, width, head, fill)
+        sheet.title_in(x + CARD_PADDING, y, inner, head, plan[side], 38, ink, 2)
+    y += head + DIAGRAM_GAP
+    for row in plan["rows"]:
+        y = sheet.write(DIAGRAM_MARGIN, y, row["aspect"], DIAGRAM_INNER, 29, theme["title"], "bold", 1, True) + 10
+        tall = max(sheet.height(row[side], inner, 32, most=4) for _, side, _, _ in columns) + 2 * 20
+        for x, side, _, _ in columns:
+            sheet.box(x, y, width, tall, theme["card"])
+            sheet.write(x + CARD_PADDING, y + 20, row[side], inner, 32, theme["ink"], most=4)
+        y += tall + DIAGRAM_GAP
+    return y - DIAGRAM_GAP
+
+
+def _draw_branch(sheet: Sheet, plan: dict, y: int) -> int:
+    theme, count = sheet.theme, len(plan["outcomes"])
+    room = DIAGRAM_INNER - 2 * CARD_PADDING
+    asked = sheet.height(plan["question"], room, 40, "bold") + 2 * CARD_PADDING
+    sheet.box(DIAGRAM_MARGIN, y, DIAGRAM_INNER, asked, theme["accent"])
+    sheet.title_in(DIAGRAM_MARGIN + CARD_PADDING, y, room, asked, plan["question"], 40, theme["on_accent"], 3)
+    y += asked
+    width = (DIAGRAM_INNER - (count - 1) * DIAGRAM_GAP) // count
+    inner, pill, answer = width - 2 * CARD_PADDING, y + 44, 62
+    tall = max(sheet.height(outcome["label"], inner, 36, "bold") + sheet.height(outcome["detail"], inner, 31, most=8)
+               for outcome in plan["outcomes"]) + 12 + 2 * CARD_PADDING
+    for index, outcome in enumerate(plan["outcomes"]):
+        x = DIAGRAM_MARGIN + index * (width + DIAGRAM_GAP)
+        sheet.draw.line((x + width // 2, y, x + width // 2, pill + answer + 34), fill=theme["line"], width=5)
+        sheet.draw.rounded_rectangle((x + 20, pill, x + width - 20, pill + answer), answer // 2, fill=theme["back"],
+                                     outline=theme["line"], width=4)
+        sheet.title_in(x + 40, pill, width - 80, answer, outcome["answer"], 32, theme["title"])
+        sheet.box(x, pill + answer + 34, width, tall, theme["card"])
+        below = sheet.write(x + CARD_PADDING, pill + answer + 34 + CARD_PADDING, outcome["label"], inner, 36,
+                            theme["ink"], "bold")
+        sheet.write(x + CARD_PADDING, below + 12, outcome["detail"], inner, 31, theme["soft"], most=8)
+    return pill + answer + 34 + tall
+
+
+def _draw_code(sheet: Sheet, plan: dict, y: int) -> int:
+    from PIL import ImageFont
+    theme, numbers = sheet.theme, 62
+    longest = max(plan["lines"], key=len)
+    size, room = 36, DIAGRAM_INNER - 2 * CARD_PADDING - numbers
+    while sheet.draw.textlength(longest, font=ImageFont.truetype(DIAGRAM_FONTS["code"], size)) > room:
+        size -= 1
+        if size < SMALLEST_FONT:
+            raise ImageError("diagram text does not fit")
+    font, step = ImageFont.truetype(DIAGRAM_FONTS["code"], size), round(size * 1.6)
+    head = 64
+    sheet.box(DIAGRAM_MARGIN, y, DIAGRAM_INNER, head + len(plan["lines"]) * step + CARD_PADDING, CODE_BACK)
+    sheet.write(DIAGRAM_MARGIN + CARD_PADDING, y + 14, plan["file"], DIAGRAM_INNER - 2 * CARD_PADDING, 27, CODE_DIM, "code", 1)
+    y += head
+    for number, line in enumerate(plan["lines"], 1):
+        if number in plan["marked"]:
+            sheet.draw.rectangle((DIAGRAM_MARGIN, y, DIAGRAM_MARGIN + DIAGRAM_INNER, y + step), fill=CODE_MARK)
+            sheet.draw.rectangle((DIAGRAM_MARGIN, y, DIAGRAM_MARGIN + 10, y + step), fill=theme["accent"])
+        middle = y + step // 2
+        sheet.draw.text((DIAGRAM_MARGIN + CARD_PADDING, middle), str(number), font=font, fill=CODE_DIM, anchor="lm")
+        sheet.draw.text((DIAGRAM_MARGIN + CARD_PADDING + numbers, middle), line, font=font, fill=CODE_INK, anchor="lm")
+        y += step
+    y += CARD_PADDING + 36
+    bottom = sheet.write(DIAGRAM_MARGIN + 36, y, plan["note"], DIAGRAM_INNER - 36, 36, theme["title"], most=4)
+    sheet.draw.rectangle((DIAGRAM_MARGIN, y + 4, DIAGRAM_MARGIN + 10, bottom - 4), fill=theme["accent"])
+    return bottom
+
+
+def _draw_exchange(sheet: Sheet, plan: dict, y: int) -> int:
+    theme, count = sheet.theme, len(plan["actors"])
+    width, head = (DIAGRAM_INNER - 2 * DIAGRAM_GAP) // 3, 78
+    apart = (DIAGRAM_INNER - width) // (count - 1)
+    middles = [DIAGRAM_MARGIN + width // 2 + index * apart for index in range(count)]
+    rows = []
+    below = y + head + 40
+    for message in plan["messages"]:
+        start, end = middles[message["from"] - 1], middles[message["to"] - 1]
+        room = abs(end - start) - 48
+        tall = sheet.height(message["text"], room, 31)
+        rows.append((start, end, room, below, tall, message["text"]))
+        below += tall + 56
+    for middle, name in zip(middles, plan["actors"]):
+        sheet.draw.line((middle, y + head, middle, below), fill=theme["line"], width=4)
+        sheet.box(middle - width // 2, y, width, head, theme["accent"])
+        sheet.title_in(middle - width // 2 + 14, y, width - 28, head, name, 36, theme["on_accent"])
+    for start, end, room, top, tall, text in rows:
+        left = min(start, end) + 24
+        sheet.draw.rectangle((left, top, left + room, top + tall), fill=theme["back"])
+        sheet.write(left, top, text, room, 31, theme["title"], center=True)
+        sheet.arrow(start, end, top + tall + 14, theme["accent"])
+    return below
+
+
+DIAGRAM_LAYOUTS = {"steps": _draw_steps, "compare": _draw_compare, "branch": _draw_branch, "code": _draw_code,
+                   "exchange": _draw_exchange}
+
+
+def render_diagram(plan: dict, workdir: Path, theme: int = 0) -> Path:
     workdir.mkdir(parents=True, exist_ok=True)
-    picture = Image.new("RGB", DIAGRAM_SIZE, "#102636")
-    draw = ImageDraw.Draw(picture)
-    mint = "#6CE3BB"
-    draw.rounded_rectangle((70, 61, 110, 75), 7, fill=mint)
-    label(130, 68, "ENGINEERING NOTES", 550, 25, mint, True)
-    label(68, 153, plan["title"], 1060, 62, "#FFFFFF", True)
-    for index, (heading, detail) in enumerate(plan["steps"]):
-        y = 245 + 238 * index
-        if index:
-            draw.line((149, y - 64, 149, y - 18), fill=mint, width=5)
-            draw.polygon([(136, y - 25), (162, y - 25), (149, y - 9)], fill=mint)
-        draw.rounded_rectangle((68, y, 1132, y + 174), 26, fill="#F4F8F9")
-        draw.ellipse((101, y + 39, 197, y + 135), fill=mint)
-        label(122, y + 87, f"{index + 1:02d}", 60, 36, "#102636", True)
-        label(237, y + 56, heading, 855, 42, "#102636", True)
-        label(237, y + 116, detail, 855, 32, "#284659")
+    sheet = Sheet(DIAGRAM_THEMES[theme % len(DIAGRAM_THEMES)])
+    y = sheet.write(DIAGRAM_MARGIN, 58, plan["tag"].upper(), DIAGRAM_INNER, 28, sheet.theme["accent"], "bold", 1)
+    y = sheet.write(DIAGRAM_MARGIN, y + 12, plan["title"], DIAGRAM_INNER, 56, sheet.theme["title"], "bold", 2)
+    bottom = DIAGRAM_LAYOUTS[plan["kind"]](sheet, plan, y + 44) + DIAGRAM_MARGIN
+    if bottom > DIAGRAM_MAX_HEIGHT:
+        raise ImageError("diagram text does not fit")
     path = workdir / f"diagram-{time.time_ns()}.jpg"
-    picture.save(path, "JPEG", quality=94, optimize=True)
+    sheet.picture.crop((0, 0, DIAGRAM_WIDTH, bottom)).save(path, "JPEG", quality=94, optimize=True)
     path.chmod(0o644)
     return path
 
