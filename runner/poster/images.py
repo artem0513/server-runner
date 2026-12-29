@@ -380,9 +380,9 @@ def _draw_branch(sheet: Sheet, plan: dict, y: int) -> int:
     for index, outcome in enumerate(plan["outcomes"]):
         x = DIAGRAM_MARGIN + index * (width + DIAGRAM_GAP)
         sheet.draw.line((x + width // 2, y, x + width // 2, pill + answer + 34), fill=theme["line"], width=5)
-        sheet.draw.rounded_rectangle((x + 20, pill, x + width - 20, pill + answer), answer // 2, fill=theme["back"],
+        sheet.draw.rounded_rectangle((x + 4, pill, x + width - 4, pill + answer), answer // 2, fill=theme["back"],
                                      outline=theme["line"], width=4)
-        sheet.title_in(x + 40, pill, width - 80, answer, outcome["answer"], 32, theme["title"])
+        sheet.title_in(x + 24, pill, width - 48, answer, outcome["answer"], 32, theme["title"])
         sheet.box(x, pill + answer + 34, width, tall, theme["card"])
         below = sheet.write(x + CARD_PADDING, pill + answer + 34 + CARD_PADDING, outcome["label"], inner, 36,
                             theme["ink"], "bold")

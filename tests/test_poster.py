@@ -262,6 +262,47 @@ class NextPostTest(unittest.TestCase):
             self.assertEqual(f"{name}: {rule}" in prompt, name not in ("story", "riddle"), name)
 
 
+class FactsTest(unittest.TestCase):
+    TEXT = "ExecuteUpdate writes to the database and the change tracker never sees it. " * 6
+    FIXED = "ExecuteUpdate skips the change tracker, so a tracked entity keeps its old values. " * 5
+
+    def correct(self, *answers, fmt="story"):
+        replies = [content.json.dumps(answer) for answer in answers]
+        with patch.object(content, "complete", side_effect=replies) as call:
+            try:
+                return content.correct_facts("key", self.TEXT.strip(), fmt), call
+            finally:
+                self.calls = [args.args[1]["messages"][-1]["content"] for args in call.call_args_list]
+
+    WRONG = {"errors": [{"quote": "never sees it", "why": "It is stale.", "fix": "Say stale.", "severity": "wrong"}]}
+    LOOSE = {"errors": [{"quote": "writes", "why": "Imprecise.", "fix": "Say sends.", "severity": "loose"}]}
+
+    def test_a_correct_text_stays_as_it_is(self):
+        text, call = self.correct({"errors": []})
+        self.assertEqual(text, self.TEXT.strip())
+        self.assertEqual(call.call_count, 1)
+
+    def test_errors_are_corrected_and_the_corrected_text_is_checked_again(self):
+        text, call = self.correct(self.WRONG, {"text": self.FIXED}, self.LOOSE)
+        self.assertEqual(text, self.FIXED.strip())
+        self.assertIn("wrong: 'never sees it'. It is stale. Fix: Say stale.", self.calls[1])
+        self.assertIn(content.FORMAT_RULES["story"], self.calls[1])
+        self.assertIn(self.FIXED.strip(), self.calls[2])
+
+    def test_a_text_that_stays_wrong_is_not_published(self):
+        with self.assertRaisesRegex(content.LLMError, "technical errors remain: It is stale."):
+            self.correct(self.WRONG, {"text": self.FIXED}, self.WRONG)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_no_verdict_or_a_correction_that_breaks_the_rules_is_an_error(self):
+        for answers in ([{}], [{"errors": None}], [{"errors": ["wrong"]}], [self.WRONG, {"text": "Too short."}],
+                        [self.WRONG, {"text": self.FIXED + " \u2014 done"}], [self.WRONG, {"text": None}]):
+            with self.subTest(answers=answers), self.assertRaises(content.LLMError):
+                self.correct(*answers)
+        with self.assertRaisesRegex(content.LLMError, "options"):
+            self.correct(self.WRONG, {"text": self.FIXED}, fmt="choice")
+
+
 def longest(limit):
     return ("The connection pool waits for another request " * 5)[:limit].strip()
 
@@ -339,7 +380,6 @@ class DiagramKindTest(TemporaryStore):
 
     def test_a_word_too_long_for_three_columns_goes_back_to_the_model(self):
         name = "DbUpdateConcurrencyException"
-        self.assertEqual(len(name), content.WORD_LIMIT)
         outcomes = [{"answer": "Yes", "label": "Throws", "detail": f"Throws {name}"}] * 3
         with self.assertRaisesRegex(content.LLMError, name):
             self.plan({"kind": "branch", **diagrams()["branch"], "outcomes": outcomes})
@@ -354,7 +394,7 @@ class DiagramKindTest(TemporaryStore):
         self.assertEqual(plan["lines"][1], "    return;")
 
     def test_the_latest_two_kinds_are_avoided_and_every_kind_can_be_drawn(self):
-        recent = [{"id": 9, "image_kind": kind} for kind in ("", "code", "steps", "branch")]
+        recent = [{"id": 9, "image_kind": kind} for kind in ("", "code", "poll", "steps", "branch")]
         with patch.object(content, "diagram_plan", return_value={"kind": "compare", **diagrams()["compare"]}) as plan, \
                 patch.object(images, "render_diagram", return_value=self.root / "x.jpg") as render, \
                 patch.object(content, "vision_check", return_value=(True, "ok")):
@@ -458,6 +498,7 @@ class PublishFailureTest(TemporaryStore):
             (poster, "key_file", lambda: None),
             (poster.content, "read_api_key", lambda path: "key"),
             (poster.content, "choose_next", self.no_choice),
+            (poster.content, "correct_facts", lambda key, text, fmt: text),
             (poster.content, "generate", lambda *a, **k: {"text": "A post about queues", "topic": "Queues",
                                                           "format": "mini_lesson", "image_queries": []}),
             (poster.images, "find_image", lambda *a, **k: dict(picked)),
@@ -570,7 +611,8 @@ class PublishFailureTest(TemporaryStore):
         self.assertEqual(policy.call_args.args[2].splitlines(),
                          [*text.splitlines(), self.poll["question"], *self.poll["options"]])
         send.assert_called_once_with(self.session, text, None, "", poll=self.poll)
-        self.assertEqual(self.store.recent()[0]["format"], "poll")
+        self.assertEqual(self.store.recent()[0]["image_kind"], "poll")
+        self.assertIn(self.store.recent()[0]["format"], content.FORMATS)
 
     def test_policy_can_stop_a_poll_before_the_browser(self):
         with patch.object(poster.images, "find_image", side_effect=poster.images.ImageError("no image")), \

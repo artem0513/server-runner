@@ -263,6 +263,7 @@ class VisionOutageTest(unittest.TestCase):
                 patch.object(poster, "key_file", return_value=None), \
                 patch.object(poster.content, "read_api_key", return_value="key"), \
                 patch.object(poster.content, "choose_next", side_effect=content.LLMError("no choice")), \
+                patch.object(poster.content, "correct_facts", side_effect=lambda key, text, fmt: text), \
                 patch.object(poster.content, "generate", return_value={"text": POST, "topic": "OSI model",
                                                                       "format": "diagram", "image_queries": ["osi"]}), \
                 patch.object(poster.images, "find_image", side_effect=failure), \
@@ -393,6 +394,7 @@ class DryRunFailureTest(unittest.TestCase):
                     (poster, "key_file", lambda: None),
                     (poster.content, "read_api_key", lambda path: "key"),
                     (poster.content, "generate", lambda *a, **k: dict(generated)),
+                    (poster.content, "correct_facts", lambda key, text, fmt: text),
                     (poster.images, "find_image", lambda *a, **k: dict(picked)),
                     (poster.cdp, "attach", lambda: session),
                     # Never the server's real browser lock: a running job would hold this test (and a deploy).

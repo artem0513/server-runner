@@ -18,7 +18,8 @@ TIMEOUT = 240
 # uses up returns an empty answer. Text gets a large budget and the highest reasoning effort.
 TEXT_MAX_TOKENS = 12000
 REASONING_EFFORT = "max"
-CHOICE_EFFORT = "low"
+LOW_EFFORT = "low"
+FACTS_EFFORT = "high"
 # Drafts written per topic; the critic picks the best one or rejects all below MIN_SCORE (1-10).
 DRAFTS = 3
 MIN_SCORE = 7
@@ -32,8 +33,8 @@ FORMAT_RULES = {
                 "where it may not hold, as a question",
     "mini_lesson": "one concrete technique with a code-level detail: what to write, what it changes; end with what it "
                    "costs or with one question about a real choice",
-    "riddle": "describe one puzzling behaviour of code or a system, give exactly one hint, do not reveal the answer "
-              "and ask readers to answer in the comments",
+    "riddle": "describe one puzzling behaviour of code or a system with every condition the answer needs, give exactly "
+              "one hint, do not reveal the answer and end with the question itself",
     "choice": "one concrete technical question, then exactly four short options, each on its own line starting with "
               '"A) ", "B) ", "C) ", "D) ". One option is clearly the best for an experienced engineer, the others are '
               "tempting mistakes. Do not reveal the answer; ask readers to reply with a letter and their reason in "
@@ -47,7 +48,8 @@ FORMAT_CHECKS = """\
 ANSWER_LEFT_TO_READERS = ("riddle", "choice")
 ANSWER_KEPT = """
 The draft asks readers for the answer. Draw only what the draft itself tells about the situation: who does what and what
-is observed. Never name the cause, the mechanism behind it, the fix or the right option, also not in the title."""
+is observed. Never name the cause, the mechanism behind it, the fix or the right option, also not in the title. In code,
+mark the lines where the puzzle shows; the note says only what is observed."""
 NOT_REPEATED = 2
 CHOICE_OPTIONS = ("A) ", "B) ", "C) ", "D) ")
 
@@ -244,7 +246,7 @@ def choose_next(api_key: str, style: str, recent: list[dict], ideas: list[str], 
             style=style or "none", history=history(recent), candidates=untrusted(listing, len(listing)), count=count,
             formats="\n".join(f"  {name}: {rule}" for name, rule in formats.items()))}],
         "max_tokens": TEXT_MAX_TOKENS,
-        "reasoning_effort": CHOICE_EFFORT,
+        "reasoning_effort": LOW_EFFORT,
         "response_format": {"type": "json_object"},
     }))
     rows, chosen = answer.get("next"), {}
@@ -309,15 +311,8 @@ def format_problem(text: str, fmt: str) -> str:
     return ""
 
 
-def _draft(api_key: str, prompt: str, fmt: str) -> dict:
-    data = _json_block(complete(api_key, {
-        "model": MODEL,
-        "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": prompt}],
-        "max_tokens": TEXT_MAX_TOKENS,
-        "reasoning_effort": REASONING_EFFORT,
-        "response_format": {"type": "json_object"},
-    }))
-    text = strip_formulas((data.get("text") or "").replace("`", "").strip())
+def checked_text(data: dict, fmt: str) -> str:
+    text = strip_formulas(str(data.get("text") or "").replace("`", "").strip())
     if len(text) < 300:
         raise LLMError(f"generated post is too short: {len(text)} chars")
     if len(text) > 1400:
@@ -328,6 +323,77 @@ def _draft(api_key: str, prompt: str, fmt: str) -> dict:
     problem = format_problem(text, fmt)
     if problem:
         raise LLMError(problem)
+    return text
+
+
+FACTS_PROMPT = """You are a principal engineer who checks a post before it goes out under a colleague's name. Experts will read it.
+Test every technical statement against how the technology really behaves, documented defaults and exceptions included.
+Then test the whole: does the explanation account for every symptom the post describes, and does each step or fix work
+as written? A post that leaves the answer to readers must describe a situation that has the answer it hints at.
+
+{text}
+
+List only what an expert would rightly correct in a comment. "wrong": false, contradicts itself, leaves a described
+symptom unexplained, or a fix that does not work as written. "loose": true in general but imprecise.
+Answer with JSON only: {{"errors": [{{"quote": "the words", "why": "max 40 words", "fix": "max 30 words", "severity": "wrong|loose"}}]}}"""
+
+CORRECT_PROMPT = """Correct this post. An expert left these remarks:
+{errors}
+
+The post, in the format {fmt}: {rule}
+
+{text}
+
+Settle every remark marked wrong: correct the statement, add the missing condition, or leave the claim out when the post
+stands without it. Settle a remark marked loose only when changing a few words does it, and skip the others: the post
+must stay as easy to read as before, without a chain of caveats. Touch nothing else. Keep the voice, the opening, the
+form and one idea. At most {limit} characters.
+Return exactly this JSON shape: {{"text": "the corrected post, with \\n\\n between paragraphs"}}"""
+CORRECTED_LIMIT = 950
+
+
+def fact_errors(api_key: str, text: str) -> list[dict]:
+    errors = _json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": FACTS_PROMPT.format(text=text)}],
+        "max_tokens": 2 * TEXT_MAX_TOKENS,
+        "reasoning_effort": FACTS_EFFORT,
+        "response_format": {"type": "json_object"},
+    })).get("errors")
+    if not isinstance(errors, list) or not all(isinstance(error, dict) for error in errors):
+        raise LLMError("no verdict on the facts")
+    return errors
+
+
+def correct_facts(api_key: str, text: str, fmt: str) -> str:
+    errors = fact_errors(api_key, text)
+    if not errors:
+        return text
+    listing = "\n".join(f"- {error.get('severity')}: {error.get('quote')!r}. {error.get('why')} Fix: {error.get('fix')}"
+                        for error in errors)
+    text = checked_text(_json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": CORRECT_PROMPT.format(
+            errors=listing, fmt=fmt, rule=FORMAT_RULES[fmt], text=text, limit=CORRECTED_LIMIT)}],
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": LOW_EFFORT,
+        "response_format": {"type": "json_object"},
+    })), fmt)
+    wrong = [str(error.get("why")) for error in fact_errors(api_key, text) if error.get("severity") != "loose"]
+    if wrong:
+        raise LLMError("technical errors remain: " + "; ".join(wrong)[:300])
+    return text
+
+
+def _draft(api_key: str, prompt: str, fmt: str) -> dict:
+    data = _json_block(complete(api_key, {
+        "model": MODEL,
+        "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": prompt}],
+        "max_tokens": TEXT_MAX_TOKENS,
+        "reasoning_effort": REASONING_EFFORT,
+        "response_format": {"type": "json_object"},
+    }))
+    text = checked_text(data, fmt)
     queries = [q for q in (data.get("image_queries") or []) if isinstance(q, str) and q.strip()]
     if data.get("image_query"):
         queries.insert(0, data["image_query"])
@@ -414,7 +480,7 @@ CELL_LIMIT = 64
 NAME_LIMIT = 18
 MESSAGE_LIMIT = 46
 NOTE_LIMIT = 130
-WORD_LIMIT = 28
+WORD_LIMIT = 34
 NARROW_WORD_LIMIT = 18
 CODE_LINES = 12
 CODE_LINE_LIMIT = 56
@@ -555,7 +621,7 @@ Return {{"kind": "one of the kinds", "tag": "the technology, up to {DIAGRAM_TAG_
     columns = len(parts.get("outcomes") or parts.get("actors") or [])
     limit = NARROW_WORD_LIMIT if columns == 3 else WORD_LIMIT
     for word in " ".join(diagram_words({**parts, "lines": ""})).split():
-        if len(word) > limit:
+        if len(word.strip(".,:")) > limit:
             raise LLMError(f"{word!r} has {len(word)} characters, a word in this layout has at most {limit}")
     return {"kind": kind, **_labels(data, tag=DIAGRAM_TAG_LIMIT, title=DIAGRAM_TITLE_LIMIT), **parts}
 

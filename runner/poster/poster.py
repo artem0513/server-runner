@@ -210,7 +210,7 @@ def collect(args) -> None:
 
 
 def illustrate(api_key, post, recent=()):
-    drawn = [earlier["image_kind"] for earlier in recent if earlier["image_kind"]]
+    drawn = [earlier["image_kind"] for earlier in recent if earlier["image_kind"] in content.DIAGRAM_KINDS]
     plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:content.NOT_REPEATED],
                                 fmt=post["format"])
     description = ". ".join(label.rstrip(".") for label in content.diagram_words(plan) if label)
@@ -244,7 +244,7 @@ def original_or_poll(api_key, post, recent=()):
         except content.LLMError as error:
             log(f"no suitable poll: {error}")
             return None
-        post.update(format="poll", poll=poll)
+        post.update(poll=poll, image_kind="poll")
         return post, {"title": "LinkedIn poll", "path": None}, ""
     post.update(image_path=picked["path"], image_title=picked["title"], image_license=picked["license"],
                 image_kind=picked["kind"])
@@ -305,6 +305,7 @@ def from_candidates(api_key: str, style: str, store: Store, recent: list[dict], 
         try:
             draft = (inspire.write(api_key, style, item, recent, fmt) if item else
                      content.generate(api_key, style, ideas[number], fmt, recent, top, insight))
+            draft["text"] = content.correct_facts(api_key, draft["text"], fmt)
         except content.APIError:
             raise
         except content.LLMError as error:
@@ -426,6 +427,7 @@ def from_topics(args, api_key: str, style: str, store: Store, recent: list[dict]
         log(f"[{attempt + 1}/{TOPIC_ATTEMPTS}] topic: {topic} [{fmt}]")
         try:
             candidate = content.generate(api_key, style, topic, fmt, recent, top, insight)
+            candidate["text"] = content.correct_facts(api_key, candidate["text"], fmt)
         except content.APIError:
             # An outage is not a weak text: stop the run with that error instead of trying more topics.
             raise

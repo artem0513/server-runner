@@ -439,11 +439,12 @@ class PublishTest(unittest.TestCase):
         self.store.judge_inspiration(key, True, "ok", {
             "idea": f"idea {key}", "post_text": ORIGINAL, "rules_key": inspire.rules_key(STYLE) if current else "old"})
 
-    def run_publish(self, dry_run=False, draw=None, write=None, generate=None, **flags):
+    def run_publish(self, dry_run=False, draw=None, write=None, generate=None, facts=None, **flags):
         args = argparse.Namespace(topic=None, format=None, dry_run=dry_run, no_inspired=False)
         vars(args).update(flags)
         with patch.object(poster.content, "choose_next", side_effect=self.choice or (
                 lambda api, style, recent, ideas, count: [(number, "hot_take") for number in range(len(ideas))])) as self.choose, \
+                patch.object(poster.content, "correct_facts", side_effect=facts or (lambda key, text, fmt: text)) as self.facts, \
                 patch.object(poster.inspire, "write", side_effect=write or (lambda api, style, item, recent, fmt: {
                     "text": OWN_TEXT, "title": "Interview loops", "topic": "Interview loops",
                     "critic": {"scores": []}})) as self.write, \
@@ -551,6 +552,23 @@ class PublishTest(unittest.TestCase):
                 self.assertEqual([row["key"] for row in self.store.inspirations("failed")], [] if dry_run else ["a"])
                 self.assertEqual(self.store.recent_topic_failures(), set() if dry_run else {"queues"})
 
+    def test_the_corrected_text_is_drawn_and_published_and_a_wrong_one_is_left_out(self):
+        self.add("v")
+        self.choice = lambda api, style, recent, ideas, count: [(1, "story"), (0, "riddle")]
+
+        def facts(key, text, fmt):
+            if fmt == "story":
+                raise content.LLMError("technical errors remain")
+            return text + " Corrected."
+        own, _, _ = self.run_publish(facts=facts)
+        self.assertEqual(own.call_args.args[1], OWN_TEXT + " Corrected.")
+        self.assertEqual(self.draw.call_args.args[1]["text"], OWN_TEXT + " Corrected.")
+        self.assertEqual(self.store.recent_topic_failures(), {"queues"})
+
+    def test_the_topic_list_alone_is_checked_for_facts_too(self):
+        own, _, _ = self.run_publish(no_inspired=True, facts=lambda key, text, fmt: text + " Corrected.")
+        self.assertEqual(own.call_args.args[1], "A topic post Corrected.")
+
     def test_without_a_choice_the_topic_list_takes_over(self):
         self.add("v")
         self.choice = content.LLMError("no usable choice")
@@ -610,7 +628,7 @@ class PublishTest(unittest.TestCase):
         search.assert_not_called()
         self.assertIsNone(own.call_args.args[2])
         self.assertEqual(own.call_args.kwargs["poll"], POLL)
-        self.assertEqual(self.store.recent()[0]["format"], "poll")
+        self.assertEqual((self.store.recent()[0]["format"], self.store.recent()[0]["image_kind"]), ("hot_take", "poll"))
         self.assertEqual(self.store.inspirations("used")[0]["key"], "v")
 
     def test_the_collect_job_starts_the_browser_itself(self):
