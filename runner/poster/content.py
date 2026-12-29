@@ -44,6 +44,10 @@ FORMAT_CHECKS = """\
 - For the format "choice": exactly four options A) to D), one defensible best answer, plausible
   wrong ones, answer not revealed.
 - Asking for the answer in the comments belongs to "choice" and "riddle" and is no engagement bait there."""
+ANSWER_LEFT_TO_READERS = ("riddle", "choice")
+ANSWER_KEPT = """
+The draft asks readers for the answer. Draw only what the draft itself tells about the situation: who does what and what
+is observed. Never name the cause, the mechanism behind it, the fix or the right option, also not in the title."""
 NOT_REPEATED = 2
 CHOICE_OPTIONS = ("A) ", "B) ", "C) ", "D) ")
 
@@ -103,6 +107,7 @@ domain, even when it looks technical). Decorative images add nothing and are rej
 The post is in English: any readable text in the image must be English. Text in another
 language or script (Arabic, Cyrillic, Chinese and so on) makes the image "unrelated".
 Text or code in the image that is technically wrong or contradicts the post makes it "unrelated" too.
+When the post asks readers for the answer, an image that shows the cause or the answer is "unrelated".
 Unreadable or tiny text counts against the score.
 
 Score 1-10 how much this image helps THIS post. 7 or more means you would put it under the post.
@@ -198,7 +203,9 @@ FULL_POSTS_SHOWN = 3
 def history(recent: list[dict]) -> str:
     whole = [f"[{post['format']}] {post['topic']}\n{post['text']}" for post in recent[:FULL_POSTS_SHOWN]]
     older = "\n".join(f"- [{post['format']}] {post['topic']}" for post in recent[FULL_POSTS_SHOWN:])
-    return "\n\n".join([*whole, *([f"Before them:\n{older}"] if older else [])]) or "none yet, this is one of the first posts"
+    if older:
+        whole.append(f"Before them:\n{older}")
+    return "\n\n".join(whole) or "none yet, this is one of the first posts"
 
 
 VARIETY = """Readers see these posts one after another. Make another point than any of them, and build the new one
@@ -310,7 +317,7 @@ def _draft(api_key: str, prompt: str, fmt: str) -> dict:
         "reasoning_effort": REASONING_EFFORT,
         "response_format": {"type": "json_object"},
     }))
-    text = strip_formulas((data.get("text") or "").strip())
+    text = strip_formulas((data.get("text") or "").replace("`", "").strip())
     if len(text) < 300:
         raise LLMError(f"generated post is too short: {len(text)} chars")
     if len(text) > 1400:
@@ -462,11 +469,11 @@ class NoDiagram(LLMError):
     """The model says a diagram of this text would be misleading."""
 
 
-def diagram_plan(api_key: str, text: str, avoid=()) -> dict:
+def diagram_plan(api_key: str, text: str, avoid=(), fmt: str = "") -> dict:
     problem = ""
     for attempt in range(DIAGRAM_ATTEMPTS):
         try:
-            return _diagram_plan(api_key, text, problem, avoid)
+            return _diagram_plan(api_key, text, problem, avoid, fmt)
         except (APIError, NoDiagram):
             raise
         except LLMError as error:
@@ -528,14 +535,15 @@ def _diagram_parts(kind: str, data: dict) -> dict:
     return {"actors": actors, "messages": messages}
 
 
-def _diagram_plan(api_key: str, text: str, problem: str, avoid) -> dict:
+def _diagram_plan(api_key: str, text: str, problem: str, avoid, fmt: str) -> dict:
     kinds = {name: rule for name, rule in DIAGRAM_KINDS.items() if name not in avoid}
     listing = "\n".join(f"- {name}: {rule}" for name, rule in kinds.items())
+    secret = ANSWER_KEPT if fmt in ANSWER_LEFT_TO_READERS else ""
     data = _visual_data(api_key, text, f"""
 Draw one picture that shows the technical point of the draft. Choose the kind whose shape the point really has:
 {listing}
 Every label must make sense to a reader who has not read the draft: whole phrases, no clipped headlines.
-Code spells out what the draft describes and adds nothing else. Do not give away a puzzle answer.
+Code spells out what the draft describes and adds nothing else.{secret}
 Return {{"kind": "one of the kinds", "tag": "the technology, up to {DIAGRAM_TAG_LIMIT} characters",
 "title": "up to {DIAGRAM_TITLE_LIMIT} characters"}} together with the fields of that kind.{problem}""")
     if not data:

@@ -211,7 +211,8 @@ def collect(args) -> None:
 
 def illustrate(api_key, post, recent=()):
     drawn = [earlier["image_kind"] for earlier in recent if earlier["image_kind"]]
-    plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:content.NOT_REPEATED])
+    plan = content.diagram_plan(api_key, post["text"], avoid=drawn[:content.NOT_REPEATED],
+                                fmt=post["format"])
     description = ". ".join(label.rstrip(".") for label in content.diagram_words(plan) if label)
     path = images.render_diagram(plan, IMAGE_DIR, theme=recent[0]["id"] if recent else 0)
     try:

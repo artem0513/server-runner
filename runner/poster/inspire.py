@@ -241,7 +241,7 @@ def _draft(api_key: str, prompt: str, item: dict, fmt: str) -> dict:
         "reasoning_effort": content.REASONING_EFFORT,
         "response_format": {"type": "json_object"},
     }))
-    text = (data.get("text") or "").strip()
+    text = (data.get("text") or "").replace("`", "").strip()
     problem = local_problem(text, _original(item)) or content.format_problem(text, fmt)
     if problem:
         raise InspireError(problem)

@@ -369,6 +369,10 @@ class WriteTest(unittest.TestCase):
         with self.assertRaisesRegex(inspire.InspireError, "7/10"):
             self.run_write([draft] * 3, 6)
 
+    def test_backticks_are_taken_out(self):
+        result, _ = self.run_write([{"title": "t", "text": OWN_TEXT.replace("tree rotations", "`tree rotations`")}] * 3, 8)
+        self.assertEqual(result["text"], OWN_TEXT)
+
     def test_a_choice_post_without_its_options_is_not_used(self):
         with patch.object(content, "complete", return_value=answer({"title": "t", "text": OWN_TEXT})) as call:
             with self.assertRaisesRegex(inspire.InspireError, "options on their own lines"):

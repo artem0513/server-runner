@@ -126,6 +126,10 @@ class DraftAndCriticTest(unittest.TestCase):
             self.assertEqual(content.complete("key", {"model": content.MODEL, "max_tokens": 1000}), "ok")
         self.assertEqual([payload["max_tokens"] for payload in api.payloads], [1000, 2000])
 
+    def test_backticks_are_taken_out(self):
+        api = ScriptedApi([draft("`" + POST + "`")] * 3, {"scores": [{"draft": 1, "score": 9}]})
+        self.assertEqual(self.generate(api)["text"], POST)
+
     def test_a_choice_post_needs_four_options_on_their_own_lines(self):
         api = ScriptedApi([draft(CHOICE), draft(POST), draft(CHOICE.replace("D) ", "- "))],
                           {"scores": [{"draft": 1, "score": 9}]})

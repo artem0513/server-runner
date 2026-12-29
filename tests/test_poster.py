@@ -310,6 +310,12 @@ class DiagramKindTest(TemporaryStore):
         with self.assertRaisesRegex(content.LLMError, "unknown kind"):
             self.plan({"kind": "steps", **diagrams()["steps"]}, avoid=["steps"])
 
+    def test_a_post_that_leaves_the_answer_to_readers_gets_a_picture_without_it(self):
+        for fmt in content.FORMATS:
+            with patch.object(content, "_visual_data", return_value={"kind": "code", **diagrams()["code"]}) as ask:
+                content.diagram_plan("key", "text", fmt=fmt)
+            self.assertEqual("Never name the cause" in ask.call_args.args[2], fmt in ("riddle", "choice"), fmt)
+
     def test_incomplete_or_wrong_parts_are_rejected(self):
         broken = {
             "steps": [{"steps": []}, {"steps": [{"label": "One"}] * 3}, {"steps": ["One"] * 3}, {"title": ""}],
@@ -352,8 +358,8 @@ class DiagramKindTest(TemporaryStore):
         with patch.object(content, "diagram_plan", return_value={"kind": "compare", **diagrams()["compare"]}) as plan, \
                 patch.object(images, "render_diagram", return_value=self.root / "x.jpg") as render, \
                 patch.object(content, "vision_check", return_value=(True, "ok")):
-            picked = poster.illustrate("key", {"text": "t"}, recent)
-        self.assertEqual(plan.call_args.kwargs["avoid"], ["code", "steps"])
+            picked = poster.illustrate("key", {"text": "t", "format": "riddle"}, recent)
+        self.assertEqual(plan.call_args.kwargs, {"avoid": ["code", "steps"], "fmt": "riddle"})
         self.assertEqual(render.call_args.kwargs["theme"], 9)
         self.assertEqual(picked["kind"], "compare")
         self.assertEqual(set(images.DIAGRAM_LAYOUTS), set(content.DIAGRAM_KINDS))
