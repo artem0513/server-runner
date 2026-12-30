@@ -19,39 +19,39 @@ DOTNET_WORDS = re.compile(r"\.net|c#|csharp|asp\.net|angular|react|full[- ]?stac
 
 # Invitation notes are put together from parts, so recruiters do not get the same text:
 # 3 greetings x 4 pitches x 5 closings = 60 notes per focus, and recently sent ones are avoided.
-NOTE_GREETINGS = ("Hi {name},", "Hello {name},", "{name}, hi.")
+NOTE_GREETINGS = ("Hi {name},", "Hello {name},", "Hey {name},")
 NOTE_PITCHES = {
     "dotnet": (
-        "I am a Lead Full-Stack engineer in C#/.NET and Angular with Azure experience, looking for a fully remote role.",
-        "I saw you are hiring .NET engineers; I build .NET microservices on Azure with Angular on top.",
-        "I am a Senior/Lead .NET developer with an Azure and microservices background, open to remote work.",
-        "Most of my recent years went into .NET services on Azure with Angular front ends, and I am looking for a remote team.",
+        "I came across your profile and decided to add you. I'm a Lead .NET developer, mostly C# and Angular.",
+        "I thought I'd add you here. I'm a Lead .NET developer and I work with Azure and Angular.",
+        "I decided to add you, just to be in touch. I'm a .NET developer, mostly C#, Azure and Angular.",
+        "I hope you don't mind me adding you here. I'm a Lead .NET developer.",
     ),
     "ai": (
-        "I build RAG and LLM features on Azure OpenAI and Azure AI Search, with .NET and Python services around them.",
-        "I am a Lead engineer running RAG pipelines, embeddings and Azure OpenAI in production.",
-        "My recent work is LLM integration and vector search on Azure, on top of .NET backends.",
-        "I ship AI features end to end: retrieval, prompts and evaluation on Azure OpenAI, plus the .NET services behind them.",
+        "I came across your profile and decided to add you. I'm a .NET developer and lately I work a lot with AI.",
+        "I thought I'd add you here. I'm a Lead .NET developer and I've done some LLM projects too.",
+        "I decided to add you, just to be in touch. I'm a .NET developer and I build RAG on Azure OpenAI.",
+        "I hope you don't mind me adding you here. I build .NET services, lately with AI in them.",
     ),
     "azure": (
-        "I am a Lead .NET engineer working mostly on Azure: Functions, Service Bus, Kubernetes and CI/CD.",
-        "I work with .NET, Azure and Terraform day to day, plus Angular on the front end.",
-        "I saw your hiring post; I am a Senior .NET engineer with Azure and DevOps experience.",
-        "I build and run .NET workloads on Azure, from Service Bus messaging to AKS deployments and pipelines.",
+        "I came across your profile and decided to add you. I'm a .NET developer and I work with Azure.",
+        "I thought I'd add you here. I'm a Lead .NET developer and I work a lot with Azure and Kubernetes.",
+        "I decided to add you, just to be in touch. I'm a .NET developer and I work with Azure and Terraform.",
+        "I hope you don't mind me adding you here. I build .NET services on Azure.",
     ),
     "generic": (
-        "I am a Lead .NET engineer with Azure, Angular and AI experience, looking for a fully remote role.",
-        "I am exploring fully remote engineering roles around .NET, Azure, Angular and RAG work.",
-        "I lead .NET teams on Azure and build Angular and AI features, and I am open to remote roles.",
-        "I am a hands-on .NET and Azure engineer with Angular and LLM experience, looking for my next remote team.",
+        "I came across your profile and decided to add you. I'm a Lead .NET developer.",
+        "I thought I'd add you here. I'm a Lead .NET developer and I work with Azure and Angular.",
+        "I decided to add you, just to be in touch. I'm a .NET developer, mostly Azure and Angular.",
+        "I hope you don't mind me adding you here. I'm a .NET developer.",
     ),
 }
 NOTE_CLOSINGS = (
-    "Would you be open to connecting?",
-    "Happy to connect if it fits what you are hiring for.",
-    "Would be glad to connect.",
-    "If you are hiring, I would be glad to connect.",
-    "Glad to connect and hear about the roles you are filling.",
+    "If you ever have something that fits, let's work together.",
+    "If you ever have a role like that, send me a message.",
+    "Maybe we'll work together some day.",
+    "If anything interesting turns up, message me and we'll talk.",
+    "If something remote turns up, let me know.",
 )
 # The same notes in Ukrainian, for recruiters in Ukraine (see note_language). Like the English ones
 # they describe the author, so they are used only where the English notes are the built-in ones too.
@@ -60,36 +60,36 @@ NOTE_CLOSINGS = (
 NOTE_GREETINGS_UK = ("Вітаю!", "Добрий день!", "Привіт!")
 NOTE_PITCHES_UK = {
     "dotnet": (
-        "Я Lead .NET-розробник, пишу на C# та Angular, працюю з Azure. Шукаю віддалену роботу.",
-        "Шукаю віддалену роботу як Senior або Lead .NET-розробник. Основний стек: C#, Azure, Angular.",
-        "Я .NET-розробник рівня Lead: мікросервіси, Azure, Angular. Зараз розглядаю віддалені пропозиції.",
-        "Останні роки розробляю .NET-сервіси в Azure і фронтенд на Angular. Шукаю нову віддалену роботу.",
+        "Вирішив додати вас у контакти. Я Lead .NET-розробник, здебільшого C# та Angular.",
+        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працюю з Azure та Angular.",
+        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з C#, Azure та Angular.",
+        "Додаю вас у контакти, якщо ви не проти. Я Lead .NET-розробник.",
     ),
     "ai": (
-        "Я Lead .NET-розробник, останнім часом роблю AI-функції: RAG і LLM на Azure OpenAI. Шукаю віддалену роботу.",
-        "Шукаю віддалену роботу з .NET та AI. Працюю з Azure OpenAI, RAG і векторним пошуком.",
-        "Розробляю на .NET і Python, підключаю LLM до продуктів через Azure OpenAI. Розглядаю віддалені пропозиції.",
-        "Я .NET-розробник рівня Lead з досвідом у RAG та Azure OpenAI. Відкритий до віддалених пропозицій.",
+        "Вирішив додати вас у контакти. Я .NET-розробник, останнім часом багато працюю з AI.",
+        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працював і з LLM.",
+        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, роблю RAG на Azure OpenAI.",
+        "Додаю вас у контакти, якщо ви не проти. Роблю сервіси на .NET, останнім часом і з AI.",
     ),
     "azure": (
-        "Я Lead .NET-розробник, працюю з Azure: Functions, Service Bus, Kubernetes. Шукаю віддалену роботу.",
-        "Шукаю віддалену роботу як Senior або Lead .NET-розробник. Щодня працюю з Azure і Terraform.",
-        "Розробляю .NET-сервіси в Azure, працюю з Kubernetes та CI/CD. Розглядаю віддалені пропозиції.",
-        "Я .NET-розробник рівня Lead, багато працюю з Azure та DevOps. Відкритий до віддалених пропозицій.",
+        "Вирішив додати вас у контакти. Я .NET-розробник, працюю з Azure.",
+        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, багато працюю з Azure та Kubernetes.",
+        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з Azure та Terraform.",
+        "Додаю вас у контакти, якщо ви не проти. Роблю сервіси на .NET під Azure.",
     ),
     "generic": (
-        "Я Lead .NET-розробник, працюю з Azure та Angular. Шукаю віддалену роботу.",
-        "Шукаю віддалену роботу як Senior або Lead .NET-розробник.",
-        "Я .NET-розробник рівня Lead, маю досвід з Azure, Angular та AI. Розглядаю віддалені пропозиції.",
-        "Останні роки розробляю на .NET та Azure. Шукаю нову віддалену роботу.",
+        "Вирішив додати вас у контакти. Я Lead .NET-розробник.",
+        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працюю з Azure та Angular.",
+        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з Azure та Angular.",
+        "Додаю вас у контакти, якщо ви не проти. Я .NET-розробник.",
     ),
 }
 NOTE_CLOSINGS_UK = (
-    "Буду радий знайомству.",
-    "Якщо маєте щось схоже, буду радий поспілкуватися.",
-    "Якщо є відповідні вакансії, напишіть, будь ласка.",
-    "Буду вдячний, якщо напишете, коли з'явиться щось відповідне.",
-    "Якщо з'явиться відповідна вакансія, буду радий поговорити.",
+    "Якщо що, давайте співпрацювати.",
+    "Якщо буде щось для мене, пишіть.",
+    "Може, колись і попрацюємо разом.",
+    "Якщо з'явиться щось цікаве, пишіть, поспілкуємося.",
+    "Якщо буде щось віддалене, дайте знати.",
 )
 ENGLISH = "en"
 UKRAINIAN = "uk"

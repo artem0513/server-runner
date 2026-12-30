@@ -56,7 +56,7 @@ class HiringSignalTests(IsolatedConfig):
 class NoteTests(IsolatedConfig):
     def test_note_is_personal_and_within_the_limit(self):
         note = build_note(person("Olena Kovalenko"))
-        self.assertTrue(note.startswith(("Hi Olena,", "Hello Olena,", "Olena, hi.")), note)
+        self.assertTrue(note.startswith(("Hi Olena,", "Hello Olena,", "Hey Olena,")), note)
         self.assertNotIn("{name}", note)
         self.assertLessEqual(len(note), NOTE_LIMIT)
 
@@ -87,7 +87,7 @@ class NoteTests(IsolatedConfig):
             with self.subTest(tier=tier):
                 note = build_note(person("Олена Коваленко", tier=tier))
                 self.assertEqual(note.startswith(NOTE_GREETINGS_UK), ukrainian, note)
-                self.assertEqual(note.startswith(("Hi Олена,", "Hello Олена,", "Олена, hi.")), not ukrainian, note)
+                self.assertEqual(note.startswith(("Hi Олена,", "Hello Олена,", "Hey Олена,")), not ukrainian, note)
                 # Ukrainian would need the vocative (Олено), which no template can form: no name at all.
                 if ukrainian:
                     self.assertNotIn("Олена", note)
@@ -99,7 +99,7 @@ class NoteTests(IsolatedConfig):
             self.assertGreaterEqual(len(set(notes)), 60)
             for note in notes:
                 self.assertLessEqual(len(note.replace("{name}", "Oleksandra")), NOTE_LIMIT, note)
-                self.assertNotRegex(note.replace("{name}", ""), r"\b(I am|Hi|Hello|connect)\b")
+                self.assertNotRegex(note.replace("{name}", ""), r"\b(I'm|Hi|Hello|Hey|add you)\b")
         variants = composed_notes("dotnet", UKRAINIAN)
         note = build_note(person("Olena Kovalenko", tier=1), avoid=set(variants[:-1]))
         self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
