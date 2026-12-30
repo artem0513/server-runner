@@ -8,12 +8,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner.scout.candidates import (  # noqa: E402
-    NOTE_LIMIT, build_note, is_hiring_for_stack, note_focus,
+    NOTE_LIMIT, build_note, is_hiring_for_stack,
 )
 
 
-def person(name="Olena Kovalenko", focus="dotnet", tier=5):
-    return {"name": name, "focus": focus, "tier": tier}
+def person(name="Olena Kovalenko", tier=5):
+    return {"name": name, "tier": tier}
 
 
 class IsolatedConfig(unittest.TestCase):
@@ -46,12 +46,6 @@ class HiringSignalTests(IsolatedConfig):
         self.assertFalse(is_hiring_for_stack("Hiring sales managers in Kyiv"))
         self.assertFalse(is_hiring_for_stack("Senior .NET engineer with Azure experience"))
 
-    def test_note_focus_follows_the_stack(self):
-        self.assertEqual(note_focus("hiring RAG and LLM engineers"), "ai")
-        self.assertEqual(note_focus("hiring Azure DevOps"), "azure")
-        self.assertEqual(note_focus("hiring .NET developers"), "dotnet")
-        self.assertEqual(note_focus("hiring people"), "generic")
-
 
 class NoteTests(IsolatedConfig):
     def test_note_is_personal_and_within_the_limit(self):
@@ -60,24 +54,30 @@ class NoteTests(IsolatedConfig):
         self.assertNotIn("{name}", note)
         self.assertLessEqual(len(note), NOTE_LIMIT)
 
-    def test_every_composed_note_fits_and_each_focus_has_many(self):
+    def test_every_composed_note_fits_and_there_are_many(self):
         from runner.scout.candidates import composed_notes
-        for focus in ("dotnet", "ai", "azure", "generic"):
-            notes = composed_notes(focus)
-            self.assertGreaterEqual(len(set(notes)), 60)
-            for note in notes:
-                self.assertLessEqual(len(note.replace("{name}", "Maximilian")), NOTE_LIMIT, note)
+        notes = composed_notes()
+        self.assertGreaterEqual(len(set(notes)), 60)
+        for note in notes:
+            self.assertLessEqual(len(note.replace("{name}", "Maximilian")), NOTE_LIMIT, note)
+
+    def test_the_owners_own_text_is_among_the_notes_and_every_note_ends_with_the_smile(self):
+        from runner.scout.candidates import ENGLISH, UKRAINIAN, composed_notes
+        self.assertIn("Hi {name}, I came across your profile and decided to add you. I'm a Lead .NET developer. "
+                      "Let's stay in touch, maybe we'll work together some day \U0001F642", composed_notes())
+        for note in composed_notes(ENGLISH) + composed_notes(UKRAINIAN):
+            self.assertTrue(note.endswith(" \U0001F642"), note)
 
     def test_recently_sent_templates_are_avoided(self):
         from runner.scout.candidates import composed_notes, note_template_of
-        variants = composed_notes("dotnet")
+        variants = composed_notes()
         avoid = set(variants[:-1])
         note = build_note(person("Olena Kovalenko"), avoid=avoid)
         self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
 
     def test_all_templates_used_still_gives_a_note(self):
         from runner.scout.candidates import composed_notes
-        note = build_note(person("Olena Kovalenko"), avoid=set(composed_notes("dotnet")))
+        note = build_note(person("Olena Kovalenko"), avoid=set(composed_notes()))
         self.assertIn("Olena", note)
 
     def test_recruiters_in_ukraine_get_the_note_in_ukrainian(self):
@@ -94,13 +94,12 @@ class NoteTests(IsolatedConfig):
 
     def test_every_ukrainian_note_fits_is_varied_and_is_recognised_when_sent(self):
         from runner.scout.candidates import UKRAINIAN, composed_notes, note_template_of
-        for focus in ("dotnet", "ai", "azure", "generic", "unknown"):
-            notes = composed_notes(focus, UKRAINIAN)
-            self.assertGreaterEqual(len(set(notes)), 60)
-            for note in notes:
-                self.assertLessEqual(len(note.replace("{name}", "Oleksandra")), NOTE_LIMIT, note)
-                self.assertNotRegex(note.replace("{name}", ""), r"\b(I'm|Hi|Hello|Hey|add you)\b")
-        variants = composed_notes("dotnet", UKRAINIAN)
+        notes = composed_notes(UKRAINIAN)
+        self.assertGreaterEqual(len(set(notes)), 60)
+        for note in notes:
+            self.assertLessEqual(len(note.replace("{name}", "Oleksandra")), NOTE_LIMIT, note)
+            self.assertNotRegex(note.replace("{name}", ""), r"\b(I'm|Hi|Hello|Hey|add you)\b")
+        variants = composed_notes(UKRAINIAN)
         note = build_note(person("Olena Kovalenko", tier=1), avoid=set(variants[:-1]))
         self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
         self.assertEqual(note_template_of(note, "Вітаю Привіт"), variants[-1])
@@ -109,10 +108,6 @@ class NoteTests(IsolatedConfig):
         generator = random.Random(3)
         notes = {build_note(person("Olena"), rng=generator) for _ in range(20)}
         self.assertGreater(len(notes), 1)
-
-    def test_focus_selects_matching_wording(self):
-        ai_note = build_note(person(focus="ai"), rng=random.Random(1))
-        self.assertTrue("RAG" in ai_note or "LLM" in ai_note or "AI" in ai_note)
 
     def test_explicit_template_still_works(self):
         note = build_note(person("Denys"), template="Hi {name}, quick question about remote roles.")

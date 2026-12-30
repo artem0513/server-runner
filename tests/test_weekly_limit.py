@@ -200,12 +200,12 @@ class WeeklyRunTest(unittest.TestCase):
             time.tzset()
 
     def hiring(self, start, count, tier=1):
-        return [dict(person(index), hiring=True, focus="dotnet", tier=tier) for index in range(start, start + count)]
+        return [dict(person(index), hiring=True, tier=tier) for index in range(start, start + count)]
 
     def run_avoiding_recent_notes(self, tier, language):
         from runner.scout.candidates import composed_notes, note_template_of
         with patch.dict(os.environ, ISOLATED_NOTES):
-            variants = composed_notes("dotnet", language)
+            variants = composed_notes(language)
         recent = variants[:50]
         for index, template in enumerate(recent):
             entry = dict(person(500 + index), tier=tier, note=template.replace("{name}", "Person"))
@@ -230,7 +230,7 @@ class WeeklyRunTest(unittest.TestCase):
 
     def test_failed_attempts_do_not_use_up_a_template(self):
         from runner.scout.candidates import composed_notes
-        template = composed_notes("dotnet")[0]
+        template = composed_notes()[0]
         entry = dict(person(600), note=template.replace("{name}", "Person"))
         self.store.record(entry, "no_dialog", entry["note"])
         self.assertEqual(self.store.recent_notes(30), [])
@@ -239,17 +239,17 @@ class WeeklyRunTest(unittest.TestCase):
         from runner.scout.candidates import build_note, composed_notes, remember_note
         used = {}
         with patch.dict(os.environ, ISOLATED_NOTES):
-            variants = composed_notes("dotnet")
+            variants = composed_notes()
         for template in reversed(variants):
             remember_note(used, template)
         with patch.dict(os.environ, ISOLATED_NOTES):
-            note = build_note({"name": "Ann", "focus": "dotnet"}, avoid=used)
+            note = build_note({"name": "Ann"}, avoid=used)
         self.assertEqual(note, variants[-1].replace("{name}", "Ann"))
 
     def test_a_name_that_looks_like_the_greeting_maps_back_to_its_template(self):
         from runner.scout.candidates import composed_notes, note_template_of
         with patch.dict(os.environ, ISOLATED_NOTES):
-            for template in composed_notes("dotnet")[:20]:
+            for template in composed_notes()[:20]:
                 for name in ("Hi", "He", "Hello", "hi"):
                     self.assertEqual(note_template_of(template.replace("{name}", name), name), template)
 

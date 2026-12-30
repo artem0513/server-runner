@@ -201,7 +201,7 @@ class ScoutConfigDefaultsTest(unittest.TestCase):
                 self.assertEqual(candidates.excluded_companies(), ("example staffing",))
                 self.assertEqual(candidates.search_queries("", 1), ["example recruiter query"])
                 self.assertEqual(candidates.stack_terms(), {"cobol": 9})
-                self.assertEqual(candidates.note_variants("ai"), ("Hi {name}, example note.",))
+                self.assertEqual(candidates.note_variants(), ("Hi {name}, example note.",))
         for name in ("exclusions.txt", "queries.txt", "stack.txt", "notes.txt"):
             self.assertIn(name, MIGRATION.read_text(encoding="utf-8"))
 

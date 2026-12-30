@@ -72,7 +72,7 @@ class SearchProfileTest(Isolated):
 
     def test_notes_use_the_derived_pitches_and_stay_varied(self):
         self.ensure()
-        notes = candidates.composed_notes("dotnet")
+        notes = candidates.composed_notes()
         self.assertGreaterEqual(len(notes), 2 * len(candidates.NOTE_GREETINGS) * len(candidates.NOTE_CLOSINGS))
         self.assertTrue(all(".NET" not in note for note in notes))
         self.assertTrue(all(len(note.replace("{name}", "Maximilian")) <= candidates.NOTE_LIMIT for note in notes))
@@ -151,7 +151,7 @@ class SearchProfileTest(Isolated):
         with patch.dict(os.environ, {"SERVER_RUNNER_SCOUT_QUERIES": str(queries)}):
             status, call = self.ensure()
             self.assertEqual(status, "configured")
-            self.assertIn(".NET", candidates.composed_notes("dotnet")[0])
+            self.assertIn(".NET", candidates.composed_notes()[0])
             self.assertEqual(scout_harvest.locations(), scout_harvest.GEOS)
             self.assertIn("Ukraine", scout_harvest.recruiter_queries("Lead .NET engineer")[0])
         call.assert_not_called()

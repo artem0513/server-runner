@@ -30,7 +30,7 @@ class ConfigFileTests(unittest.TestCase):
         path = self.root / "notes.txt"
         path.write_text("# мои тексты\nHi {name}, short note one.\nHi {name}, short note two.\n", encoding="utf-8")
         os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(path)
-        self.assertEqual(candidates.note_variants("ai"), ("Hi {name}, short note one.",
+        self.assertEqual(candidates.note_variants(), ("Hi {name}, short note one.",
                                                               "Hi {name}, short note two."))
         self.assertIn(candidates.build_note({"name": "Denys"}),
                       ("Hi Denys, short note one.", "Hi Denys, short note two."))
@@ -42,7 +42,7 @@ class ConfigFileTests(unittest.TestCase):
         path.write_text("Вітаю, пані {name}! Мій власний текст.\n", encoding="utf-8")
         os.environ["SERVER_RUNNER_SCOUT_NOTES_UK"] = str(path)
         self.assertEqual(candidates.build_note({"name": "Olena", "tier": 1}), "Вітаю, пані Olena! Мій власний текст.")
-        self.assertTrue(candidates.build_note({"name": "Anna", "tier": 5}).startswith(("Hi Anna,", "Hello Anna,", "Anna, hi.")))
+        self.assertTrue(candidates.build_note({"name": "Anna", "tier": 5}).startswith(("Hi Anna,", "Hello Anna,", "Hey Anna,")))
 
     def test_own_english_texts_are_not_replaced_by_the_authors_ukrainian_ones(self):
         os.environ["SERVER_RUNNER_SCOUT_NOTES_UK"] = str(self.root / "missing.txt")
@@ -75,7 +75,7 @@ class ConfigFileTests(unittest.TestCase):
 
     def test_missing_notes_file_keeps_builtin_variants(self):
         os.environ["SERVER_RUNNER_SCOUT_NOTES"] = str(self.root / "missing.txt")
-        self.assertIn("RAG", " ".join(candidates.note_variants("ai")))
+        self.assertIn(".NET", " ".join(candidates.note_variants()))
 
     def test_queries_file_overrides_the_plan(self):
         path = self.root / "queries.txt"

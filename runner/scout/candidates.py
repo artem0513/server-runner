@@ -13,83 +13,39 @@ HIRING_WORDS = re.compile(
     r"|\bvacanc(?:y|ies)\b|\bнайма\w*|\bшука\w*|\bв поиске\b|\bищем\b|\bпідбір\b",
     re.IGNORECASE,
 )
-AI_WORDS = re.compile(r"\bai\b|\bllm\b|\brag\b|openai|machine learning|generative", re.IGNORECASE)
-AZURE_WORDS = re.compile(r"azure|devops|kubernetes|terraform", re.IGNORECASE)
-DOTNET_WORDS = re.compile(r"\.net|c#|csharp|asp\.net|angular|react|full[- ]?stack", re.IGNORECASE)
 
 # Invitation notes are put together from parts, so recruiters do not get the same text:
-# 3 greetings x 4 pitches x 5 closings = 60 notes per focus, and recently sent ones are avoided.
 NOTE_GREETINGS = ("Hi {name},", "Hello {name},", "Hey {name},")
-NOTE_PITCHES = {
-    "dotnet": (
-        "I came across your profile and decided to add you. I'm a Lead .NET developer, mostly C# and Angular.",
-        "I thought I'd add you here. I'm a Lead .NET developer and I work with Azure and Angular.",
-        "I decided to add you, just to be in touch. I'm a .NET developer, mostly C#, Azure and Angular.",
-        "I hope you don't mind me adding you here. I'm a Lead .NET developer.",
-    ),
-    "ai": (
-        "I came across your profile and decided to add you. I'm a .NET developer and lately I work a lot with AI.",
-        "I thought I'd add you here. I'm a Lead .NET developer and I've done some LLM projects too.",
-        "I decided to add you, just to be in touch. I'm a .NET developer and I build RAG on Azure OpenAI.",
-        "I hope you don't mind me adding you here. I build .NET services, lately with AI in them.",
-    ),
-    "azure": (
-        "I came across your profile and decided to add you. I'm a .NET developer and I work with Azure.",
-        "I thought I'd add you here. I'm a Lead .NET developer and I work a lot with Azure and Kubernetes.",
-        "I decided to add you, just to be in touch. I'm a .NET developer and I work with Azure and Terraform.",
-        "I hope you don't mind me adding you here. I build .NET services on Azure.",
-    ),
-    "generic": (
-        "I came across your profile and decided to add you. I'm a Lead .NET developer.",
-        "I thought I'd add you here. I'm a Lead .NET developer and I work with Azure and Angular.",
-        "I decided to add you, just to be in touch. I'm a .NET developer, mostly Azure and Angular.",
-        "I hope you don't mind me adding you here. I'm a .NET developer.",
-    ),
-}
+NOTE_PITCHES = (
+    "I came across your profile and decided to add you. I'm a Lead .NET developer.",
+    "I came across your profile and thought I'd add you. I'm a Lead .NET developer.",
+    "I saw your profile and decided to add you. I'm a Lead .NET developer.",
+    "I found your profile and decided to add you here. I'm a Lead .NET developer.",
+)
 NOTE_CLOSINGS = (
-    "If you ever have something that fits, let's work together.",
-    "If you ever have a role like that, send me a message.",
-    "Maybe we'll work together some day.",
-    "If anything interesting turns up, message me and we'll talk.",
-    "If something remote turns up, let me know.",
+    "Let's stay in touch, maybe we'll work together some day 🙂",
+    "Let's keep in touch, maybe we'll work together some day 🙂",
+    "Let's stay in touch, maybe one day we'll work together 🙂",
+    "Let's keep in touch, maybe we'll get to work together one day 🙂",
+    "Let's stay in touch, who knows, maybe we'll work together some day 🙂",
 )
 # The same notes in Ukrainian, for recruiters in Ukraine (see note_language). Like the English ones
 # they describe the author, so they are used only where the English notes are the built-in ones too.
 # Ukrainian addresses a person in the vocative case (Олено, not Олена), which a template cannot form
 # from any name, so the greeting goes without the name.
 NOTE_GREETINGS_UK = ("Вітаю!", "Добрий день!", "Привіт!")
-NOTE_PITCHES_UK = {
-    "dotnet": (
-        "Вирішив додати вас у контакти. Я Lead .NET-розробник, здебільшого C# та Angular.",
-        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працюю з Azure та Angular.",
-        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з C#, Azure та Angular.",
-        "Додаю вас у контакти, якщо ви не проти. Я Lead .NET-розробник.",
-    ),
-    "ai": (
-        "Вирішив додати вас у контакти. Я .NET-розробник, останнім часом багато працюю з AI.",
-        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працював і з LLM.",
-        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, роблю RAG на Azure OpenAI.",
-        "Додаю вас у контакти, якщо ви не проти. Роблю сервіси на .NET, останнім часом і з AI.",
-    ),
-    "azure": (
-        "Вирішив додати вас у контакти. Я .NET-розробник, працюю з Azure.",
-        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, багато працюю з Azure та Kubernetes.",
-        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з Azure та Terraform.",
-        "Додаю вас у контакти, якщо ви не проти. Роблю сервіси на .NET під Azure.",
-    ),
-    "generic": (
-        "Вирішив додати вас у контакти. Я Lead .NET-розробник.",
-        "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник, працюю з Azure та Angular.",
-        "Додаюся, щоб бути на зв'язку. Я .NET-розробник, працюю з Azure та Angular.",
-        "Додаю вас у контакти, якщо ви не проти. Я .NET-розробник.",
-    ),
-}
+NOTE_PITCHES_UK = (
+    "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник.",
+    "Побачив ваш профіль і вирішив додатися. Я Lead .NET-розробник.",
+    "Натрапив на ваш профіль і вирішив додати вас у контакти. Я Lead .NET-розробник.",
+    "Побачив ваш профіль і вирішив додати вас у контакти. Я Lead .NET-розробник.",
+)
 NOTE_CLOSINGS_UK = (
-    "Якщо що, давайте співпрацювати.",
-    "Якщо буде щось для мене, пишіть.",
-    "Може, колись і попрацюємо разом.",
-    "Якщо з'явиться щось цікаве, пишіть, поспілкуємося.",
-    "Якщо буде щось віддалене, дайте знати.",
+    "Будьмо на зв'язку, може, колись попрацюємо разом 🙂",
+    "Будемо на зв'язку, може, колись попрацюємо разом 🙂",
+    "Будьмо на зв'язку, можливо, колись і попрацюємо разом 🙂",
+    "Будемо на зв'язку, можливо, ще попрацюємо разом 🙂",
+    "Будьмо на зв'язку, хтозна, може, колись попрацюємо разом 🙂",
 )
 ENGLISH = "en"
 UKRAINIAN = "uk"
@@ -101,17 +57,15 @@ NOTE_REPEAT_DAYS = 30
 
 
 def own_pitches() -> list[str] | None:
-    """Pitches from config or derived from the profile; they replace the author's ones for every focus."""
+    """Pitches from config or derived from the profile; they replace the author's ones."""
     return setting_lines("SERVER_RUNNER_SCOUT_PITCHES", "pitches.txt")
 
 
-def composed_notes(focus: str, language: str = ENGLISH) -> tuple[str, ...]:
+def composed_notes(language: str = ENGLISH) -> tuple[str, ...]:
     if language == UKRAINIAN:
-        greetings, closings = NOTE_GREETINGS_UK, NOTE_CLOSINGS_UK
-        pitches = NOTE_PITCHES_UK.get(focus) or NOTE_PITCHES_UK["generic"]
+        greetings, pitches, closings = NOTE_GREETINGS_UK, NOTE_PITCHES_UK, NOTE_CLOSINGS_UK
     else:
-        greetings, closings = NOTE_GREETINGS, NOTE_CLOSINGS
-        pitches = own_pitches() or NOTE_PITCHES.get(focus) or NOTE_PITCHES["generic"]
+        greetings, pitches, closings = NOTE_GREETINGS, own_pitches() or NOTE_PITCHES, NOTE_CLOSINGS
     return tuple(f"{greeting} {pitch} {closing}"
                  for greeting in greetings for pitch in pitches for closing in closings)
 
@@ -127,11 +81,10 @@ def note_template_of(note: str, name: str) -> str:
     for the greeting; otherwise the first occurrence of the first name is put back as {name}.
     """
     first = (name or "there").split()[0]
-    for focus in NOTE_PITCHES:
-        for language in (ENGLISH, UKRAINIAN):
-            for variant in note_variants(focus, language):
-                if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
-                    return variant
+    for language in (ENGLISH, UKRAINIAN):
+        for variant in note_variants(language):
+            if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
+                return variant
     return note.replace(first, "{name}", 1)
 
 
@@ -337,16 +290,6 @@ def is_hiring_for_stack(text: str, terms: dict[str, int] | None = None) -> bool:
     return any(term_pattern(term).search(lowered) for term in (terms or stack_terms()))
 
 
-def note_focus(text: str) -> str:
-    if AI_WORDS.search(text):
-        return "ai"
-    if AZURE_WORDS.search(text):
-        return "azure"
-    if DOTNET_WORDS.search(text):
-        return "dotnet"
-    return "generic"
-
-
 # Search settings derived from the user's profile by runner/scout/search_profile.py: file -> key.
 DERIVED_FILES = {"queries.txt": "queries", "stack.txt": "stack", "harvest.txt": "harvest",
                  "locations.txt": "locations", "pitches.txt": "pitches"}
@@ -381,8 +324,8 @@ def read_lines(path: Path) -> list[str] | None:
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def note_variants(focus: str, language: str = ENGLISH) -> tuple[str, ...]:
-    """The note templates for this focus and language.
+def note_variants(language: str = ENGLISH) -> tuple[str, ...]:
+    """The note templates for this language.
 
     Ukrainian ones come from notes-uk.txt, else from the built-in parts; an install with its own
     English notes or pitches but no notes-uk.txt keeps its own English texts for everyone.
@@ -393,10 +336,10 @@ def note_variants(focus: str, language: str = ENGLISH) -> tuple[str, ...]:
         if custom_uk:
             return tuple(custom_uk)
         if not custom and not own_pitches():
-            return composed_notes(focus, UKRAINIAN)
+            return composed_notes(UKRAINIAN)
     if custom:
         return tuple(custom)
-    return composed_notes(focus)
+    return composed_notes()
 
 
 def build_note(person: dict, template: str = "", rng: random.Random | None = None,
@@ -409,7 +352,7 @@ def build_note(person: dict, template: str = "", rng: random.Random | None = Non
     name = (person.get("name") or "there").split()[0]
     if template:
         return template.replace("{name}", name)[:NOTE_LIMIT]
-    variants = note_variants(person.get("focus") or "generic", note_language(person))
+    variants = note_variants(note_language(person))
     fresh = [variant for variant in variants if variant not in avoid]
     if fresh:
         chosen = generator.choice(fresh)
@@ -479,7 +422,6 @@ def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None,
         "tier": tier,
         "stack": stack_score(text, terms),
         "hiring": is_hiring_for_stack(text, terms),
-        "focus": note_focus(text),
     }
 
 
