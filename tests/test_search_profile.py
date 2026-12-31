@@ -1,9 +1,8 @@
-"""Search settings derived from the user's profile when the install has no queries.txt of its own."""
-
 import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -99,6 +98,9 @@ class SearchProfileTest(Isolated):
 
     def test_own_files_for_the_whole_search_skip_the_derivation(self):
         self.own_files(queries="IT recruiter Rust", stack="3 rust", harvest="Rust", locations="Norway remote")
+        self.assertEqual(self.ensure()[0], "derived")
+        shutil.rmtree(self.derived)
+        self.own_files(notes="Hi {name}, I write Rust.")
         status, call = self.ensure()
         self.assertEqual(status, "configured")
         call.assert_not_called()
@@ -112,9 +114,21 @@ class SearchProfileTest(Isolated):
         self.assertEqual((candidates.search_queries(), candidates.stack_terms()), (["IT recruiter Rust"], {"rust": 3}))
         self.assertTrue(all("Poland" in query or "remote Europe" in query for query in scout_harvest.recruiter_queries()))
 
+    def test_each_derived_file_that_is_gone_is_derived_again(self):
+        for name in candidates.DERIVED_FILES:
+            with self.subTest(name=name):
+                self.ensure()
+                (self.derived / name).unlink()
+                self.assertEqual(self.ensure()[0], "derived")
+                self.assertTrue((self.derived / name).is_file())
+
+    def test_without_own_files_nothing_of_another_profession_is_searched(self):
+        self.assertEqual(scout_harvest.recruiter_queries(), [])
+        self.assertEqual((candidates.search_queries(), candidates.stack_terms()), ([], {}))
+
     def test_a_failed_derivation_names_the_files_to_write(self):
         self.own_files(queries="IT recruiter Rust", stack="3 rust")
-        with self.assertRaisesRegex(RuntimeError, "write harvest.txt, locations.txt in"):
+        with self.assertRaisesRegex(RuntimeError, "write harvest.txt, locations.txt, pitches.txt in"):
             self.ensure(answer=dict(ANSWER, locations=[]))
 
     def test_a_config_file_wins_over_a_derived_one(self):

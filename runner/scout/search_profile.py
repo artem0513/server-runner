@@ -115,9 +115,13 @@ def write(directory: Path, settings: dict[str, list[str]], digest: str) -> None:
     (directory / PROFILE_HASH_FILE).write_text(digest + "\n", encoding="utf-8")
 
 
+def has_own_file(name: str) -> bool:
+    return bool(candidates.config_lines(f"SERVER_RUNNER_SCOUT_{Path(name).stem.upper()}", candidates.CONFIG_DIR / name))
+
+
 def ensure(profile: str, key_file: Path | None, directory: Path | None = None) -> str:
-    missing = [name for name in candidates.DERIVED_FILES if name != "pitches.txt" and not candidates.config_lines(
-        f"SERVER_RUNNER_SCOUT_{Path(name).stem.upper()}", candidates.CONFIG_DIR / name)]
+    missing = [name for name in candidates.DERIVED_FILES
+               if not has_own_file(name) and not (name == "pitches.txt" and has_own_file("notes.txt"))]
     if not missing:
         return "configured"
     directory = directory or candidates.derived_dir()
@@ -128,12 +132,13 @@ def ensure(profile: str, key_file: Path | None, directory: Path | None = None) -
         cached = (directory / PROFILE_HASH_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         cached = ""
-    if cached == digest and (directory / "queries.txt").is_file():
+    derived = all((directory / name).is_file() for name in missing)
+    if cached == digest and derived:
         return "cached"
     try:
         settings = derive(read_api_key(key_file), profile)
     except (RuntimeError, ValueError, OSError) as error:
-        if (directory / "queries.txt").is_file():
+        if derived:
             print(f"server-runner scout: kept the earlier derived search settings ({error})", file=sys.stderr)
             return "cached"
         raise RuntimeError(

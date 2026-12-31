@@ -97,7 +97,7 @@ CONFIG_DIR = Path("/etc/server-runner/scout")
 EXCLUDED_COMPANIES: tuple[str, ...] = ()
 
 RECRUITER_WORDS = re.compile(
-    r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
+    r"recruit|recrut|reclut|rekrut|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
     re.IGNORECASE,
 )
 COUNTRY_ALIASES = {

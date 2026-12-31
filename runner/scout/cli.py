@@ -28,10 +28,6 @@ DERIVED_ENV = "SERVER_RUNNER_SCOUT_DERIVED"
 
 @contextlib.contextmanager
 def own_search(database: Path, profile: str, key_file: Path | None):
-    """Search by the user's profile, not by the author's built-in queries (runner/scout/search_profile.py).
-
-    The derived settings sit next to the database; the variable is restored afterwards.
-    """
     saved = os.environ.get(DERIVED_ENV)
     if not saved:
         os.environ[DERIVED_ENV] = str(database.parent / "derived")
@@ -65,7 +61,7 @@ def main(argv=None):
     invite.add_argument("--no-pause", action="store_true", help="Skip the random pause between invitations")
     invite.add_argument("--force", action="store_true", help="Run even when the previous run is too recent")
     invite.add_argument("--deepseek-key-file", type=Path,
-                        help="DeepSeek API key, used to derive the search from the profile without queries.txt")
+                        help="DeepSeek API key, used to derive missing search settings from the profile")
     invite.add_argument("--weekly-limit", type=int, default=WEEKLY_LIMIT,
                         help="Maximum invitations per calendar week from Monday, also with --force (default: %(default)s)")
     commands.add_parser("demo-seed", help="Save a batch of synthetic profiles")

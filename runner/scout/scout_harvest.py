@@ -20,7 +20,7 @@ from runner.scout.scout_store import BATCH_LIMIT, Candidate, canonical_profile
 
 
 RECRUITER_WORDS = re.compile(
-    r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор",
+    r"recruit|recrut|reclut|rekrut|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор",
     re.IGNORECASE,
 )
 TEMPLATES = (

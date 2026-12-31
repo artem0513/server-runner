@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner.scout.candidates import (  # noqa: E402
-    COUNTRY_ALIASES, NATIONALITIES, candidate_from_card, country_of, parse_card, rank, report_once, tier_of,
+    COUNTRY_ALIASES, NATIONALITIES, candidate_from_card, country_of, is_recruiter, parse_card, rank, report_once, tier_of,
 )
 
 
@@ -176,6 +176,12 @@ class TierTests(IsolatedConfig):
 
     def test_other_countries_come_last(self):
         self.assertEqual(tier_of("Munich, Germany", "Senior Recruiter", "automotive", "Klaus Weber"), 5)
+
+    def test_recruiters_are_recognised_in_other_languages(self):
+        for headline in ("Rekruterka IT", "Recrutadora de TI", "Reclutador tecnico", "IT-Recruiterin", "Рекрутер"):
+            with self.subTest(headline=headline):
+                self.assertTrue(is_recruiter(headline))
+        self.assertFalse(is_recruiter("Senior engineer"))
 
     def test_recruiter_filter_rejects_engineers(self):
         card = {"slug": "petro", "text": CARD_NOT_RECRUITER}
