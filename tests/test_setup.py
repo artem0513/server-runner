@@ -412,6 +412,7 @@ done
                     str(Path(directory) / "scout.sqlite3") if item.endswith("scout.sqlite3") else item for item in argv]
             from unittest.mock import patch
             with patch("runner.scout.cli.run_invites", return_value={"status": "ok", "sent": 0}) as run_call, \
+                    patch("runner.scout.cli.ensure_search_profile", return_value="configured"), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(server_runner.main(argv), 0)
         self.assertTrue(run_call.call_args.kwargs["dry_run"])
