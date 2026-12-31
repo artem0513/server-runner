@@ -12,6 +12,7 @@ With --dry-run the browser goes up to the send button and nothing is recorded.
 """
 
 import contextlib
+import itertools
 import json
 import random
 import sys
@@ -117,7 +118,7 @@ def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[di
 
 def leave_unread(session: cdp.Session, name: str) -> None:
     try:
-        marked = linkedin_engage.mark_unread(session)
+        marked = linkedin_engage.mark_unread(session, name)
     except (cdp.BrowserError, OSError) as error:
         log(f"the browser broke while a conversation was marked unread: {error}")
         marked = False
@@ -169,7 +170,9 @@ def plan_chats(chats: list[dict], engaged: EngagementLog, api_key: str, resume: 
         if kind != "stop" and not (kind == "courtesy" and chat["thanked"]):
             if kind == "vacancy" and not resume:
                 kind = "other"
-            language = answer_language([message["text"] for message in reversed(chat["messages"])])
+            received = itertools.takewhile(lambda message: not message["own"], reversed(chat["messages"]))
+            language = answer_language(" ".join(message["text"] for message in received),
+                                       " ".join(message["text"] for message in chat["messages"]))
             step.update(kind="message", url=chat["url"], text=ANSWERS[kind][language], unread=chat["unread"],
                         for_owner=kind != "courtesy", file=resume if kind == "vacancy" else "")
             left -= 1

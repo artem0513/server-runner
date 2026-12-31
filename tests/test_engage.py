@@ -176,8 +176,9 @@ class EngageJobTest(unittest.TestCase):
         self.opened = name
         return {"name": name, "url": f"https://example.invalid/chat/{name}", "messages": list(self.chats[name])}
 
-    def fake_mark_unread(self, session):
-        self.unread.add(self.opened)
+    def fake_mark_unread(self, session, name):
+        self.assertEqual(name, self.opened)
+        self.unread.add(name)
         return True
 
     def fake_answer_chat(self, session, url, urn, text, *, file="", dry_run=False, on_send=None):
@@ -260,6 +261,13 @@ class EngageJobTest(unittest.TestCase):
         self.assertEqual(self.run_job()["done"], [{"kind": "skip", "author": "Kim"}])
         self.assertEqual(len(self.answers()), 1)
         self.assertEqual(self.unread, {"Dana", "Kim"})
+
+    def test_every_message_since_the_last_answer_decides_the_language(self):
+        self.only_chats()
+        self.kind = "vacancy"
+        self.recruiter("Dana", "Маємо вакансію", "Senior .NET Developer")
+        self.run_job()
+        self.assertEqual(self.answers()[0][1], ANSWERS["vacancy"][UKRAINIAN])
 
     def test_without_a_cv_file_a_vacancy_is_answered_as_a_question(self):
         self.only_chats()
@@ -651,19 +659,22 @@ class ConversationTextTest(unittest.TestCase):
             for text in texts.values():
                 self.assertEqual(text, " ".join(text.split()))
 
-    def test_the_answer_is_in_the_language_of_the_latest_words(self):
+    def test_the_answer_is_in_the_language_the_recruiter_wrote_in(self):
         english = "Hi Dana, I decided to add you."
         cases = (
-            (("Дякую!", english), UKRAINIAN),
-            (("Її нема, є інша", english), UKRAINIAN),
-            (("👍", NOTE), UKRAINIAN),
-            (("🙂", english), ENGLISH),
-            (("Thanks, nice to meet you", NOTE), ENGLISH),
-            ((), ENGLISH),
+            ("Дякую!", english, UKRAINIAN),
+            ("Її нема, є", english, UKRAINIAN),
+            ("https://jobs.example/1 Маємо вакансію", english, UKRAINIAN),
+            ("Senior .NET Developer Є вакансія", english, UKRAINIAN),
+            ("https://jobs.example/1", NOTE, UKRAINIAN),
+            ("👍", NOTE, UKRAINIAN),
+            ("🙂", english, ENGLISH),
+            ("Thanks, nice to meet you", NOTE, ENGLISH),
+            ("", english, ENGLISH),
         )
-        for texts, language in cases:
-            with self.subTest(texts=texts):
-                self.assertEqual(answer_language(list(texts)), language)
+        for received, note, language in cases:
+            with self.subTest(received=received):
+                self.assertEqual(answer_language(received, f"{note} {received}"), language)
 
     def ask(self, answer, *messages):
         with patch.object(content, "complete", return_value=json.dumps(answer)) as call:

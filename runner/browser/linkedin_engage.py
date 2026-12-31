@@ -381,6 +381,14 @@ def chat_messages(session: cdp.Session) -> list[dict]:
     """)) or []
 
 
+def _open_chat_js(name: str) -> str:
+    return _js(f"""
+      const title = document.querySelector(C.CHAT_TITLE);
+      return !!title && short(title.innerText, {MESSAGE_TEXT_LIMIT}) === {json.dumps(name)}
+        && !!document.querySelector(C.MESSAGE_NODE);
+    """)
+
+
 def open_chat(session: cdp.Session, index: int, name: str) -> dict:
     row = _chat_row(session, index)
     if not row or row["name"] != name:
@@ -391,11 +399,7 @@ def open_chat(session: cdp.Session, index: int, name: str) -> dict:
     if not link:
         raise EngageError("the conversation cannot be clicked")
     session.click_xy(link["x"], link["y"])
-    if not session.wait_for(_js(f"""
-      const title = document.querySelector(C.CHAT_TITLE);
-      return !!title && short(title.innerText, {MESSAGE_TEXT_LIMIT}) === {json.dumps(name)}
-        && !!document.querySelector(C.MESSAGE_NODE);
-    """), timeout=CHAT_OPEN_SECONDS):
+    if not session.wait_for(_open_chat_js(name), timeout=CHAT_OPEN_SECONDS):
         raise EngageError("the conversation did not open")
     time.sleep(2.0)
     messages = chat_messages(session)
@@ -404,7 +408,9 @@ def open_chat(session: cdp.Session, index: int, name: str) -> dict:
     return {"name": name, "url": str(session.evaluate("location.href")), "messages": messages}
 
 
-def mark_unread(session: cdp.Session) -> bool:
+def mark_unread(session: cdp.Session, name: str) -> bool:
+    if not session.evaluate(_open_chat_js(name)):
+        return False
     for control in ("document.querySelector(C.CHAT_MENU_BUTTON)",
                     "Array.from(document.querySelectorAll(C.CHAT_MENU_ITEM))"
                     ".find(item => (item.innerText || '').trim() === C.MARK_UNREAD_TEXT)"):
@@ -440,8 +446,8 @@ def answer_chat(session: cdp.Session, url: str, message_urn: str, text: str, *, 
           return ((document.querySelector(C.MESSAGE_FILES) || {}).innerText || '').includes(C.FILE_READY_TEXT);
         """), timeout=FILE_UPLOAD_SECONDS):
             raise EngageError("the file was not attached")
-    sent = _send_typed(session, "document.querySelector(C.MESSAGE_SEND_BUTTON)", "C.MESSAGE_SENT_NODE", text,
-                       dry_run, on_send)
+    sent = _send_typed(session, "document.activeElement.innerText.trim() && document.querySelector(C.MESSAGE_SEND_BUTTON)",
+                       "C.MESSAGE_SENT_NODE", text, dry_run, on_send)
     if file and dry_run:
         session.evaluate(_js("document.querySelector(C.MESSAGE_FILE_REMOVE).click();"))
     return sent

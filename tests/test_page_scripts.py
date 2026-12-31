@@ -720,11 +720,13 @@ class PageScriptTest(unittest.TestCase):
     def test_an_opened_conversation_can_be_marked_unread_again(self):
         self.open_first_chat()
         self.assertFalse(linkedin_engage._chat_row(self.session, 0)["unread"])
-        self.assertTrue(linkedin_engage.mark_unread(self.session))
+        self.assertFalse(linkedin_engage.mark_unread(self.session, "Kim Lee"))
+        self.assertFalse(linkedin_engage._chat_row(self.session, 0)["unread"])
+        self.assertTrue(linkedin_engage.mark_unread(self.session, "Dana Reed 🇺🇦"))
         self.assertTrue(linkedin_engage._chat_row(self.session, 0)["unread"])
         self.open_first_chat("?nomenu")
         with patch.object(linkedin_engage, "MENU_OPEN_SECONDS", 1):
-            self.assertFalse(linkedin_engage.mark_unread(self.session))
+            self.assertFalse(linkedin_engage.mark_unread(self.session, "Dana Reed 🇺🇦"))
 
     def test_a_message_is_sent_only_under_the_message_it_answers_and_confirmed(self):
         text = "Thanks for your reply! Let's stay in touch 🙂"

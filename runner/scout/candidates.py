@@ -88,9 +88,10 @@ def note_language(person: dict) -> str:
     return UKRAINIAN if person.get("tier") in UKRAINIAN_TIERS else ENGLISH
 
 
-def answer_language(texts: list[str]) -> str:
-    latest = next((text for text in texts if re.search(r"[^\W\d_]", text)), "")
-    return UKRAINIAN if re.search("[а-яіїєґ]", latest, re.IGNORECASE) else ENGLISH
+def answer_language(received: str, chat: str) -> str:
+    words = re.sub(r"https?://\S+", "", received)
+    sample = words if re.search(r"[^\W\d_]", words) else chat
+    return UKRAINIAN if re.search("[а-яіїєґ]", sample, re.IGNORECASE) else ENGLISH
 
 
 def note_template_of(note: str, name: str) -> str:
