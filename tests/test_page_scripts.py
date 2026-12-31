@@ -377,7 +377,7 @@ function drawThread() {
     '<div class="msg-form__contenteditable" contenteditable="true" style="min-height:30px"></div>' +
     '<input type="file" accept="image/*"><input id="files" type="file" accept="image/*,.pdf,.doc"><button class="msg-form__send-button" disabled>Send</button></form>';
   thread.querySelector('h2').innerText = chat.name;
-  chat.messages.forEach(message => drawMessage(...message));
+  if (!option('late')) chat.messages.forEach(message => drawMessage(...message));
   thread.querySelector('.msg-thread-actions__control').onclick = () => {
     menu.innerHTML = (option('nomenu') ? [] : ['Star', 'Mark as unread']).map(text => '<div class="msg-thread-actions__dropdown-option" role="button">' + text + '</div>').join('');
     if (menu.children[1]) menu.children[1].onclick = () => { chat.unread = true; menu.innerHTML = '';
@@ -388,7 +388,8 @@ function drawThread() {
   const added = thread.querySelector('.msg-form__attachment-list');
   files.onchange = () => { added.innerHTML = files.files[0].name + '<p>Uploading</p><button>x</button>';
     added.querySelector('button').onclick = () => { added.innerHTML = ''; files.value = ''; };
-    if (!option('slow')) setTimeout(() => { added.querySelector('p').innerText = 'Attached'; }, 200); };
+    if (option('blur')) { editor.blur(); getSelection().removeAllRanges(); }
+    if (!option('slow')) setTimeout(() => { added.querySelector('p').innerText = 'Attached'; send.disabled = false; }, 200); };
   if (option('draft')) editor.innerText = 'My own unsent words';
   if (option('mine')) editor.innerText = "Thanks for your reply! Let's stay in touch 🙂";
   send.onclick = () => { window.__sent.push(editor.innerText.trim() + (added.innerText ? ' + ' + added.firstChild.data : ''));
@@ -720,13 +721,21 @@ class PageScriptTest(unittest.TestCase):
     def test_an_opened_conversation_can_be_marked_unread_again(self):
         self.open_first_chat()
         self.assertFalse(linkedin_engage._chat_row(self.session, 0)["unread"])
-        self.assertFalse(linkedin_engage.mark_unread(self.session, "Kim Lee"))
+        with patch.object(linkedin_engage, "MENU_OPEN_SECONDS", 1):
+            self.assertFalse(linkedin_engage.mark_unread(self.session, "Kim Lee"))
         self.assertFalse(linkedin_engage._chat_row(self.session, 0)["unread"])
         self.assertTrue(linkedin_engage.mark_unread(self.session, "Dana Reed 🇺🇦"))
         self.assertTrue(linkedin_engage._chat_row(self.session, 0)["unread"])
         self.open_first_chat("?nomenu")
         with patch.object(linkedin_engage, "MENU_OPEN_SECONDS", 1):
             self.assertFalse(linkedin_engage.mark_unread(self.session, "Dana Reed 🇺🇦"))
+
+    def test_a_conversation_whose_messages_do_not_load_can_still_be_marked_unread(self):
+        with patch.object(linkedin_engage, "CHAT_OPEN_SECONDS", 1), \
+                self.assertRaisesRegex(linkedin_engage.EngageError, "did not open"):
+            self.open_first_chat("?late")
+        self.assertTrue(linkedin_engage.mark_unread(self.session, "Dana Reed 🇺🇦"))
+        self.assertTrue(linkedin_engage._chat_row(self.session, 0)["unread"])
 
     def test_a_message_is_sent_only_under_the_message_it_answers_and_confirmed(self):
         text = "Thanks for your reply! Let's stay in touch 🙂"
@@ -763,6 +772,10 @@ class PageScriptTest(unittest.TestCase):
         self.assertEqual(self.session.evaluate("document.querySelector('.msg-form__attachment-list').innerText"), "")
         self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", "Here is my CV", file=file))
         self.assertEqual(self.session.evaluate("window.__sent"), ["Here is my CV + image.jpg"])
+        _, chat = self.open_first_chat("?blur")
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "send button"):
+            linkedin_engage.answer_chat(self.session, chat["url"], "u2", "Here is my CV", file=file)
+        self.assertEqual(self.session.evaluate("window.__sent"), [])
         _, chat = self.open_first_chat("?slow")
         with patch.object(linkedin_engage, "FILE_UPLOAD_SECONDS", 1), \
                 self.assertRaisesRegex(linkedin_engage.EngageError, "not attached"):

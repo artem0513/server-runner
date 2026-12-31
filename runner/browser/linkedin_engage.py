@@ -381,12 +381,11 @@ def chat_messages(session: cdp.Session) -> list[dict]:
     """)) or []
 
 
-def _open_chat_js(name: str) -> str:
-    return _js(f"""
+def _has_title(session: cdp.Session, name: str, timeout: float) -> bool:
+    return session.wait_for(_js(f"""
       const title = document.querySelector(C.CHAT_TITLE);
-      return !!title && short(title.innerText, {MESSAGE_TEXT_LIMIT}) === {json.dumps(name)}
-        && !!document.querySelector(C.MESSAGE_NODE);
-    """)
+      return !!title && short(title.innerText, {MESSAGE_TEXT_LIMIT}) === {json.dumps(name)};
+    """), timeout=timeout)
 
 
 def open_chat(session: cdp.Session, index: int, name: str) -> dict:
@@ -399,7 +398,8 @@ def open_chat(session: cdp.Session, index: int, name: str) -> dict:
     if not link:
         raise EngageError("the conversation cannot be clicked")
     session.click_xy(link["x"], link["y"])
-    if not session.wait_for(_open_chat_js(name), timeout=CHAT_OPEN_SECONDS):
+    if not _has_title(session, name, CHAT_OPEN_SECONDS) or not session.wait_for(
+            _js("return !!document.querySelector(C.MESSAGE_NODE);"), timeout=CHAT_OPEN_SECONDS):
         raise EngageError("the conversation did not open")
     time.sleep(2.0)
     messages = chat_messages(session)
@@ -409,7 +409,7 @@ def open_chat(session: cdp.Session, index: int, name: str) -> dict:
 
 
 def mark_unread(session: cdp.Session, name: str) -> bool:
-    if not session.evaluate(_open_chat_js(name)):
+    if not _has_title(session, name, MENU_OPEN_SECONDS):
         return False
     for control in ("document.querySelector(C.CHAT_MENU_BUTTON)",
                     "Array.from(document.querySelectorAll(C.CHAT_MENU_ITEM))"
@@ -446,8 +446,9 @@ def answer_chat(session: cdp.Session, url: str, message_urn: str, text: str, *, 
           return ((document.querySelector(C.MESSAGE_FILES) || {}).innerText || '').includes(C.FILE_READY_TEXT);
         """), timeout=FILE_UPLOAD_SECONDS):
             raise EngageError("the file was not attached")
-    sent = _send_typed(session, "document.activeElement.innerText.trim() && document.querySelector(C.MESSAGE_SEND_BUTTON)",
-                       "C.MESSAGE_SENT_NODE", text, dry_run, on_send)
+    button_js = ("document.querySelector(C.MESSAGE_EDITOR).innerText.trim() "
+                 "&& document.querySelector(C.MESSAGE_SEND_BUTTON)")
+    sent = _send_typed(session, button_js, "C.MESSAGE_SENT_NODE", text, dry_run, on_send)
     if file and dry_run:
         session.evaluate(_js("document.querySelector(C.MESSAGE_FILE_REMOVE).click();"))
     return sent
