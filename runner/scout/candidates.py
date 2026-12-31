@@ -49,6 +49,28 @@ NOTE_CLOSINGS_UK = (
 )
 ENGLISH = "en"
 UKRAINIAN = "uk"
+ANSWERS_POLITE = {
+    ENGLISH: (
+        "Thanks for your reply! Let's stay in touch 🙂",
+        "Thank you for the reply! Let's keep in touch 🙂",
+        "Thanks for getting back to me! Let's stay in touch 🙂",
+    ),
+    UKRAINIAN: (
+        "Дякую за відповідь! Будемо на зв'язку 🙂",
+        "Дякую, що відповіли! Будемо на зв'язку 🙂",
+        "Дякую за відповідь! Будьмо на зв'язку 🙂",
+    ),
+}
+ANSWERS_LATER = {
+    ENGLISH: (
+        "Thanks for your message! I'll write back in more detail a bit later 🙂",
+        "Thank you for writing! I'll get back to you with details a bit later 🙂",
+    ),
+    UKRAINIAN: (
+        "Дякую, що написали! Трохи згодом відпишу детальніше 🙂",
+        "Дякую за повідомлення! Трохи згодом відпишу детальніше 🙂",
+    ),
+}
 # Recruiters located in Ukraine (tier 1 of tier_of) get the note in Ukrainian. A Ukrainian abroad is told
 # apart only by weak signs (a first name common elsewhere too, the word Ukraine), and reads English anyway.
 UKRAINIAN_TIERS = (1,)
@@ -72,6 +94,13 @@ def composed_notes(language: str = ENGLISH) -> tuple[str, ...]:
 
 def note_language(person: dict) -> str:
     return UKRAINIAN if person.get("tier") in UKRAINIAN_TIERS else ENGLISH
+
+
+def answer_language(texts: list[str]) -> str:
+    latest = next((text for text in texts if re.search(r"[^\W\d_]", text)), "")
+    if re.search("[а-я]", latest, re.IGNORECASE) and re.search("[іїєґ]", " ".join(texts), re.IGNORECASE):
+        return UKRAINIAN
+    return ENGLISH
 
 
 def note_template_of(note: str, name: str) -> str:

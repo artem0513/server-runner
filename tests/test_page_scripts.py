@@ -331,6 +331,64 @@ for (const node of document.querySelectorAll('[id^="replaceableComment_"]')) {
 </script></body></html>"""
 
 
+CHATS = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<ul id="list" style="height:90px;overflow:auto;margin:0;padding:0"></ul><div id="thread"></div>
+<script>
+window.__sent = [];
+const option = (name) => location.search.includes(name);
+const chats = [
+  {name: 'Dana Reed 🇺🇦', last: 'Dana: No roles\\nnow', unread: true, messages: [['u1', 0, 'Hi  Dana, I decided\\nto add you 🙂'], ['u2', 1, 'No roles\\n\\nnow']]},
+  {name: 'Kim Lee', last: 'You: Hi Kim', messages: [['k1', 0, 'Hi Kim']]},
+  {name: 'Youssef Ali', last: 'Youssef: see the file', messages: [['y1', 0, 'Hi'], ['y2', 1, null]]}];
+const drawRow = (item, chat) => {
+  item.innerHTML = '<div class="msg-conversation-listitem__link"><h3 class="msg-conversation-listitem__participant-names"></h3>' +
+    '<p class="msg-conversation-card__message-snippet"></p></div>';
+  item.querySelector('h3').innerText = chat.name;
+  const last = item.querySelector('p');
+  last.innerText = chat.last;
+  last.classList.toggle('msg-conversation-card__message-snippet--unread', !!chat.unread);
+  item.firstChild.onclick = () => { chat.unread = false; drawRow(item, chat); location.hash = chats.indexOf(chat); };
+};
+const watcher = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting && !e.target.children.length)
+  .forEach(e => drawRow(e.target, chats[Number(e.target.dataset.index)])), {root: list});
+if (!option('empty')) chats.forEach((chat, index) => {
+  const item = document.createElement('li');
+  item.className = 'msg-conversation-listitem';
+  item.style.height = '80px';
+  item.dataset.index = index;
+  list.appendChild(item);
+  watcher.observe(item);
+});
+const drawMessage = (urn, received, text) => {
+  const node = document.createElement('div');
+  node.className = 'msg-s-event-listitem' + (received ? ' msg-s-event-listitem--other' : '');
+  node.dataset.eventUrn = urn;
+  if (text !== null) { const body = document.createElement('p'); body.className = 'msg-s-event-listitem__body'; body.innerText = text; node.appendChild(body); }
+  document.getElementById('messages').appendChild(node);
+};
+function drawThread() {
+  if (!location.hash) return;
+  const chat = chats[Number(location.hash.slice(1))];
+  thread.innerHTML = '<div class="msg-title-bar"><h2 class="msg-entity-lockup__entity-title"></h2><button class="msg-thread-actions__control">...</button><div id="menu"></div></div>' +
+    '<div id="messages"></div><div class="msg-form__contenteditable" contenteditable="true" style="min-height:30px"></div><button class="msg-form__send-button" disabled>Send</button>';
+  thread.querySelector('h2').innerText = chat.name;
+  chat.messages.forEach(message => drawMessage(...message));
+  thread.querySelector('.msg-thread-actions__control').onclick = () => {
+    menu.innerHTML = (option('nomenu') ? [] : ['Star', 'Mark as unread']).map(text => '<div class="msg-thread-actions__dropdown-option" role="button">' + text + '</div>').join('');
+    if (menu.children[1]) menu.children[1].onclick = () => { chat.unread = true; menu.innerHTML = '';
+      drawRow(document.querySelector('[data-index="' + chats.indexOf(chat) + '"]'), chat); };
+  };
+  const editor = thread.querySelector('.msg-form__contenteditable'), send = thread.querySelector('.msg-form__send-button');
+  editor.oninput = () => { send.disabled = !editor.innerText.trim(); };
+  if (option('draft')) editor.innerText = 'My own unsent words';
+  send.onclick = () => { window.__sent.push(editor.innerText.trim());
+    if (!option('stuck')) { drawMessage('sent', false, editor.innerText.trim()); editor.innerText = ''; } };
+}
+addEventListener('hashchange', drawThread);
+drawThread();
+</script></body></html>"""
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -382,6 +440,7 @@ class PageScriptTest(unittest.TestCase):
         for name, text in (("composer.html", COMPOSER), ("metrics.html", METRICS), ("metrics-short.html", METRICS_SHORT), ("activity.html", ACTIVITY), ("activity-cards.html", ACTIVITY_CARDS),
                            ("search.html", SEARCH), ("search-buttons.html", SEARCH_BUTTONS), ("invite.html", INVITE), ("engage-feed.html", ENGAGE_FEED),
                            ("engage-post.html", ENGAGE_POST), ("form.html", FORM), ("engage-target.html", ENGAGE_TARGET),
+                           ("chats.html", CHATS),
                            ("post-111.html", POST_PAGE.format(text="An older post about caching")),
                            ("post-222.html", POST_PAGE.format(text="Queues decouple producers from consumers."))):
             (cls.pages / name).write_text(text, encoding="utf-8")
@@ -621,6 +680,56 @@ class PageScriptTest(unittest.TestCase):
         linkedin_engage.read_comments(self.session, self.url("engage-post.html", "?stuck"))
         with patch.object(linkedin_engage, "CONFIRM_SECONDS", 2):
             self.assertFalse(linkedin_engage.reply(self.session, "urn:li:comment:(activity:5,1)", self.ANSWER))
+
+    def open_first_chat(self, query=""):
+        self.use(MESSAGES_URL=self.url("chats.html", query))
+        rows = linkedin_engage.chat_rows(self.session)
+        return rows, linkedin_engage.open_chat(self.session, 0, "Dana Reed 🇺🇦")
+
+    def test_conversations_are_listed_unopened_and_read_with_who_wrote_what(self):
+        self.use(MESSAGES_URL=self.url("chats.html"))
+        rows = linkedin_engage.chat_rows(self.session)
+        self.assertEqual(rows, [{"name": "Dana Reed 🇺🇦", "own": False, "unread": True},
+                                {"name": "Kim Lee", "own": True, "unread": False},
+                                {"name": "Youssef Ali", "own": False, "unread": False}])
+        self.assertEqual(self.session.evaluate("location.hash"), "")
+        chat = linkedin_engage.open_chat(self.session, 0, "Dana Reed 🇺🇦")
+        self.assertTrue(chat["url"].endswith("#0"))
+        self.assertEqual(chat["messages"], [{"urn": "u1", "own": True, "text": "Hi Dana, I decided to add you 🙂"},
+                                            {"urn": "u2", "own": False, "text": "No roles now"}])
+        self.assertEqual(linkedin_engage.open_chat(self.session, 2, "Youssef Ali")["messages"][-1],
+                         {"urn": "y2", "own": False, "text": ""})
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "has changed"):
+            linkedin_engage.open_chat(self.session, 1, "Dana Reed 🇺🇦")
+        self.use(MESSAGES_URL=self.url("chats.html", "?empty"))
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "no conversations"):
+            linkedin_engage.chat_rows(self.session)
+
+    def test_an_opened_conversation_can_be_marked_unread_again(self):
+        self.open_first_chat()
+        self.assertFalse(linkedin_engage._chat_row(self.session, 0)["unread"])
+        self.assertTrue(linkedin_engage.mark_unread(self.session))
+        self.assertTrue(linkedin_engage._chat_row(self.session, 0)["unread"])
+        self.open_first_chat("?nomenu")
+        self.assertFalse(linkedin_engage.mark_unread(self.session))
+
+    def test_a_message_is_sent_only_under_the_message_it_answers_and_confirmed(self):
+        text = "Thanks for your reply! Let's stay in touch 🙂"
+        _, chat = self.open_first_chat()
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "gone on"):
+            linkedin_engage.answer_chat(self.session, chat["url"], "u1", text)
+        self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", text, dry_run=True))
+        self.assertEqual(self.session.evaluate("document.querySelector('.msg-form__contenteditable').innerText.trim()"), "")
+        self.assertEqual(self.session.evaluate("window.__sent"), [])
+        pressed = []
+        self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", text, on_send=lambda: pressed.append(1)))
+        self.assertEqual((self.session.evaluate("window.__sent"), pressed), ([text], [1]))
+        _, chat = self.open_first_chat("?draft")
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "unsent draft"):
+            linkedin_engage.answer_chat(self.session, chat["url"], "u2", text)
+        _, chat = self.open_first_chat("?stuck")
+        with patch.object(linkedin_engage, "CONFIRM_SECONDS", 1):
+            self.assertFalse(linkedin_engage.answer_chat(self.session, chat["url"], "u2", text))
 
     # --- invitations --------------------------------------------------------------------------
     def test_search_cards_are_read_from_invite_links(self):

@@ -30,6 +30,7 @@ from runner.browser import linkedin_trends
 from runner.browser import linkedin_ui
 from runner.poster import inspire
 from runner.poster.store import Store
+from runner.scout.invite_store import InviteStore
 
 CONFIG_DIR = Path(os.environ.get("POSTER_CONFIG", "/etc/server-runner"))
 DATA_DIR = Path(os.environ.get("POSTER_DATA", "/var/lib/server-runner"))
@@ -39,6 +40,7 @@ TOPICS_FILE = CONFIG_DIR / "topics.txt"
 TREND_QUERIES_FILE = CONFIG_DIR / "trend-queries.txt"
 KEY_FILE = CONFIG_DIR / "deepseek-api-key"
 DB_FILE = DATA_DIR / "posts.sqlite3"
+INVITES_FILE = DATA_DIR / "scout" / "invites.sqlite3"
 IMAGE_DIR = DATA_DIR / "images"
 DRAFT_DIR = DATA_DIR / "drafts"
 DIAGNOSTICS_DIR = DATA_DIR / "diagnostics"
@@ -577,8 +579,8 @@ def insights(args) -> None:
 def engage(args) -> None:
     from runner.poster import engage as engage_job
 
-    engage_job.run(args, store=Store(DB_FILE), api_key=content.read_api_key(key_file()), style=load_style(),
-                   diagnostics_dir=DIAGNOSTICS_DIR)
+    engage_job.run(args, store=Store(DB_FILE), invites=InviteStore(INVITES_FILE),
+                   api_key=content.read_api_key(key_file()), style=load_style(), diagnostics_dir=DIAGNOSTICS_DIR)
 
 
 def status(args) -> None:
@@ -625,7 +627,7 @@ def main(argv=None) -> None:
     met.set_defaults(func=metrics)
     ins = commands.add_parser("insights", help="Rebuild the learned pattern note")
     ins.set_defaults(func=insights)
-    eng = commands.add_parser("engage", help="Reply to comments on own posts, like or comment on feed posts")
+    eng = commands.add_parser("engage", help="Answer recruiters' messages and comments on own posts, like or comment on feed posts")
     eng.add_argument("--dry-run", action="store_true", help="go up to the send button, send and record nothing")
     eng.set_defaults(func=engage)
     sta = commands.add_parser("status", help="Show the latest posts")

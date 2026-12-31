@@ -18,6 +18,10 @@ FEED_SCROLLS = 4
 # How long a sent reply or comment may take to appear on the page.
 CONFIRM_SECONDS = 20.0
 TEXT_HEAD = 80
+CHATS_LOOKED_AT = 20
+CHAT_ROW_READS = 8
+CHAT_OPEN_SECONDS = 15.0
+MESSAGE_TEXT_LIMIT = 2000
 # A post address carries its activity id: /feed/update/urn:li:activity:123..., /posts/name-share-123...
 POST_ID = re.compile(r"(?:activity[:-]|share-|ugcPost[:-])(\d{15,})")
 
@@ -87,7 +91,9 @@ const submitNear = (editor) => {
 CONSTANTS = json.dumps({name: getattr(page, name) for name in (
     "FEED_ITEM", "POST_AUTHOR_PREFIX", "POST_UNLIKED", "COMMENT_LABEL", "REPLY_LABEL", "COMMENT_EDITOR",
     "COMMENT_SUBMIT_TEXTS", "COMMENT_NODE", "COMMENT_ID_PREFIX", "COMMENT_AUTHOR_PREFIX", "COMMENT_AUTHOR_SUFFIX",
-    "PROMOTED_TEXT", "MENU_ITEM", "POST_COPY_LINK_TEXT")})
+    "PROMOTED_TEXT", "MENU_ITEM", "POST_COPY_LINK_TEXT", "CHAT_ITEM", "CHAT_NAME", "CHAT_LAST", "CHAT_UNREAD",
+    "CHAT_OWN_PATTERN", "CHAT_LINK", "CHAT_TITLE", "CHAT_MENU_BUTTON", "CHAT_MENU_ITEM", "MARK_UNREAD_TEXT",
+    "MESSAGE_NODE", "MESSAGE_SENT_NODE", "MESSAGE_BODY", "MESSAGE_EDITOR", "MESSAGE_SEND_BUTTON")})
 
 
 class EngageError(RuntimeError):
@@ -155,9 +161,13 @@ def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: boo
         focused = session.evaluate(_js(f"return focusEditorNear({anchor_js});")) is True
     if focused is not True:
         raise EngageError("no comment editor took the focus")
+    return _send_typed(session, "submitNear(document.activeElement)", "C.COMMENT_NODE", text, dry_run, on_send)
+
+
+def _send_typed(session: cdp.Session, button_js: str, sent_js: str, text: str, dry_run: bool, on_send) -> bool:
     session.insert_text(text)
     time.sleep(1.5)
-    button = session.evaluate(_js("return center(submitNear(document.activeElement));"))
+    button = session.evaluate(_js(f"return center({button_js});"))
     if not button:
         raise EngageError("the send button did not appear next to the editor")
     if dry_run:
@@ -172,7 +182,7 @@ def _type_and_send(session: cdp.Session, anchor_js: str, text: str, dry_run: boo
         time.sleep(1.5)
         # The reply editor can sit inside the comment node: text still in an editor does not count.
         shown = session.evaluate(_js(f"""
-          return Array.from(document.querySelectorAll(C.COMMENT_NODE)).some(node => {{
+          return Array.from(document.querySelectorAll({sent_js})).some(node => {{
             const copy = node.cloneNode(true);
             copy.querySelectorAll('[contenteditable="true"]').forEach(editor => editor.remove());
             return short(copy.textContent, 4000).includes({probe});
@@ -316,3 +326,98 @@ def back_to_feed(session: cdp.Session) -> None:
     for _ in range(FEED_SCROLLS):
         session.evaluate("window.scrollBy(0, 1400)")
         time.sleep(2.0)
+
+
+def _chat_row(session: cdp.Session, index: int) -> dict | None:
+    row = None
+    for _ in range(CHAT_ROW_READS):
+        row = session.evaluate(_js(f"""
+          const item = document.querySelectorAll(C.CHAT_ITEM)[{index}];
+          if (!item) return null;
+          item.scrollIntoView({{block: 'center'}});
+          const textOf = (selector) => short((item.querySelector(selector) || {{}}).innerText, {MESSAGE_TEXT_LIMIT});
+          return {{
+            name: textOf(C.CHAT_NAME),
+            own: new RegExp(C.CHAT_OWN_PATTERN).test(textOf(C.CHAT_LAST)),
+            unread: !!item.querySelector(C.CHAT_UNREAD),
+          }};
+        """))
+        if not row or row["name"]:
+            break
+        time.sleep(0.5)
+    return row
+
+
+def chat_rows(session: cdp.Session) -> list[dict]:
+    session.navigate(page.MESSAGES_URL)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    rows = []
+    for index in range(CHATS_LOOKED_AT):
+        row = _chat_row(session, index)
+        if not row:
+            break
+        rows.append(row)
+    if not rows:
+        raise EngageError("no conversations on the messages page")
+    return rows
+
+
+def chat_messages(session: cdp.Session) -> list[dict]:
+    return session.evaluate(_js(f"""
+      return Array.from(document.querySelectorAll(C.MESSAGE_NODE)).map(node => ({{
+        urn: node.dataset.eventUrn || '',
+        own: node.matches(C.MESSAGE_SENT_NODE),
+        text: short((node.querySelector(C.MESSAGE_BODY) || {{}}).innerText, {MESSAGE_TEXT_LIMIT}),
+      }}));
+    """)) or []
+
+
+def open_chat(session: cdp.Session, index: int, name: str) -> dict:
+    row = _chat_row(session, index)
+    if not row or row["name"] != name:
+        raise EngageError("the list of conversations has changed")
+    link = session.evaluate(_js(f"""
+      return center(document.querySelectorAll(C.CHAT_ITEM)[{index}].querySelector(C.CHAT_LINK));
+    """))
+    if not link:
+        raise EngageError("the conversation cannot be clicked")
+    session.click_xy(link["x"], link["y"])
+    if not session.wait_for(_js(f"""
+      const title = document.querySelector(C.CHAT_TITLE);
+      return !!title && short(title.innerText, {MESSAGE_TEXT_LIMIT}) === {json.dumps(name)}
+        && !!document.querySelector(C.MESSAGE_NODE);
+    """), timeout=CHAT_OPEN_SECONDS):
+        raise EngageError("the conversation did not open")
+    time.sleep(2.0)
+    return {"name": name, "url": str(session.evaluate("location.href")), "messages": chat_messages(session)}
+
+
+def mark_unread(session: cdp.Session) -> bool:
+    for control in ("document.querySelector(C.CHAT_MENU_BUTTON)",
+                    "Array.from(document.querySelectorAll(C.CHAT_MENU_ITEM))"
+                    ".find(item => (item.innerText || '').trim() === C.MARK_UNREAD_TEXT)"):
+        point = session.evaluate(_js(f"return center({control});"))
+        if not point:
+            return False
+        session.click_xy(point["x"], point["y"])
+        time.sleep(1.5)
+    return True
+
+
+def answer_chat(session: cdp.Session, url: str, message_urn: str, text: str, *, dry_run: bool = False,
+                on_send=None) -> bool:
+    session.navigate(url)
+    time.sleep(PAGE_SETTLE_SECONDS)
+    messages = chat_messages(session)
+    if not messages or messages[-1]["urn"] != message_urn:
+        raise EngageError("the conversation has gone on since it was read")
+    ready = session.evaluate(_js("""
+      const editor = document.querySelector(C.MESSAGE_EDITOR);
+      if (!editor || editor.innerText.trim()) return false;
+      editor.focus();
+      return document.activeElement === editor;
+    """))
+    if ready is not True:
+        raise EngageError("the message editor is missing or holds an unsent draft")
+    return _send_typed(session, "document.querySelector(C.MESSAGE_SEND_BUTTON)", "C.MESSAGE_SENT_NODE", text,
+                       dry_run, on_send)
