@@ -113,7 +113,7 @@ elif (( ! ask_job_search )); then
     printf 'The job-search questions are skipped (--skip-job-search); ask them later with %s\n' "$QUESTIONS"
 elif { : < /dev/tty; } 2> /dev/null; then
     bash "$SOURCE/deploy/job-search-questions.sh" --into "$WORK/apply" --shown-as "$ANSWERS_DIR"
-    asked=$WORK/apply
+    asked=$WORK
 else
     printf 'No terminal: the job-search questions are skipped; ask them later with %s\n' "$QUESTIONS"
 fi
@@ -203,9 +203,9 @@ copy_example "$SOURCE/deploy/examples/topics.example.txt" "$CONFIG_DIR/topics.tx
 copy_example "$SOURCE/deploy/examples/style.example.md" "$CONFIG_DIR/style.md" 0644
 install -d -m 0755 "$ANSWERS_DIR"
 if [[ -n $asked ]]; then
-    for name in answers.md dou-searches.txt company-search.txt; do
+    for name in apply/answers.md apply/dou-searches.txt apply/company-search.txt scout/recruiters.txt; do
         [[ -e $asked/$name ]] || continue
-        target=$ANSWERS_DIR/$name
+        target=$CONFIG_DIR/$name
         if [[ -e $target ]]; then
             cp -p "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
         fi
@@ -250,9 +250,10 @@ Next steps:
    The recruiter search, stack weights and invitation notes are derived from profile.local.md
    with your DeepSeek key on the first run, so write the profile first (role, stack, locations).
    Optional, see README "Кому не пишем" and "Приоритет рекрутеров": exclusions.txt, queries.txt,
-   stack.txt, pitches.txt and notes.txt in $CONFIG_DIR/scout/ override the derived settings.
-   With your own queries.txt nothing is derived: then also write pitches.txt or notes.txt, since the
-   built-in invitation notes describe the original author's profile.
+   stack.txt, harvest.txt, locations.txt, pitches.txt and notes.txt in $CONFIG_DIR/scout/ override the
+   derived settings.
+   recruiters.txt there names the countries whose recruiters go first and the languages of the notes;
+   texts in those languages go to notes-<code>.txt and answers.txt.
    Job applications: add your salary expectations and notice period to $ANSWERS_FILE
    (where and how to look for jobs: $QUESTIONS) and put your CV at $DATA_DIR/apply/resume.pdf
    (mode 0644, see README "apply").

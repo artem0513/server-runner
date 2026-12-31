@@ -1,8 +1,10 @@
 """Pure recruiter-candidate logic: parse search cards, rank people and write invitation notes."""
 
+import functools
 import os
 import random
 import re
+import sys
 from pathlib import Path
 
 from runner.browser import linkedin_page as page
@@ -17,10 +19,10 @@ HIRING_WORDS = re.compile(
 # Invitation notes are put together from parts, so recruiters do not get the same text:
 NOTE_GREETINGS = ("Hi {name},", "Hello {name},", "Hey {name},")
 NOTE_PITCHES = (
-    "I came across your profile and decided to add you. I'm a Lead .NET developer.",
-    "I came across your profile and thought I'd add you. I'm a Lead .NET developer.",
-    "I saw your profile and decided to add you. I'm a Lead .NET developer.",
-    "I found your profile and decided to add you here. I'm a Lead .NET developer.",
+    "I came across your profile and decided to add you.",
+    "I came across your profile and thought I'd add you.",
+    "I saw your profile and decided to add you.",
+    "I found your profile and decided to add you here.",
 )
 NOTE_CLOSINGS = (
     "Let's stay in touch, maybe we'll work together some day 🙂",
@@ -29,69 +31,43 @@ NOTE_CLOSINGS = (
     "Let's keep in touch, maybe we'll get to work together one day 🙂",
     "Let's stay in touch, who knows, maybe we'll work together some day 🙂",
 )
-# The same notes in Ukrainian, for recruiters in Ukraine (see note_language). Like the English ones
-# they describe the author, so they are used only where the English notes are the built-in ones too.
-# Ukrainian addresses a person in the vocative case (Олено, not Олена), which a template cannot form
-# from any name, so the greeting goes without the name.
-NOTE_GREETINGS_UK = ("Вітаю!", "Добрий день!", "Привіт!")
-NOTE_PITCHES_UK = (
-    "Натрапив на ваш профіль і вирішив додатися. Я Lead .NET-розробник.",
-    "Побачив ваш профіль і вирішив додатися. Я Lead .NET-розробник.",
-    "Натрапив на ваш профіль і вирішив додати вас у контакти. Я Lead .NET-розробник.",
-    "Побачив ваш профіль і вирішив додати вас у контакти. Я Lead .NET-розробник.",
-)
-NOTE_CLOSINGS_UK = (
-    "Будьмо на зв'язку, може, колись попрацюємо разом 🙂",
-    "Будемо на зв'язку, може, колись попрацюємо разом 🙂",
-    "Будьмо на зв'язку, можливо, колись і попрацюємо разом 🙂",
-    "Будемо на зв'язку, можливо, ще попрацюємо разом 🙂",
-    "Будьмо на зв'язку, хтозна, може, колись попрацюємо разом 🙂",
-)
 ENGLISH = "en"
-UKRAINIAN = "uk"
+LANGUAGE_CODE = re.compile(r"[a-z]{2}")
 ANSWERS = {
-    "courtesy": {
-        ENGLISH: "Thanks for your reply! Let's stay in touch 🙂",
-        UKRAINIAN: "Дякую за відповідь! Будемо на зв'язку 🙂",
-    },
-    "vacancy": {
-        ENGLISH: "Thanks for your message! Here is my CV, I'll write back in more detail a bit later 🙂",
-        UKRAINIAN: "Дякую, що написали! Надсилаю своє резюме, трохи згодом відпишу детальніше 🙂",
-    },
-    "other": {
-        ENGLISH: "Thanks for your message! I'll write back in more detail a bit later.",
-        UKRAINIAN: "Дякую за повідомлення! Трохи згодом відпишу детальніше.",
-    },
+    "courtesy": "Thanks for your reply! Let's stay in touch 🙂",
+    "vacancy": "Thanks for your message! Here is my CV, I'll write back in more detail a bit later 🙂",
+    "other": "Thanks for your message! I'll write back in more detail a bit later.",
 }
-# Recruiters located in Ukraine (tier 1 of tier_of) get the note in Ukrainian. A Ukrainian abroad is told
-# apart only by weak signs (a first name common elsewhere too, the word Ukraine), and reads English anyway.
-UKRAINIAN_TIERS = (1,)
 # How far back sent notes count as used when choosing a new one.
 NOTE_REPEAT_DAYS = 30
 
 
 def own_pitches() -> list[str] | None:
-    """Pitches from config or derived from the profile; they replace the author's ones."""
     return setting_lines("SERVER_RUNNER_SCOUT_PITCHES", "pitches.txt")
 
 
-def composed_notes(language: str = ENGLISH) -> tuple[str, ...]:
-    if language == UKRAINIAN:
-        greetings, pitches, closings = NOTE_GREETINGS_UK, NOTE_PITCHES_UK, NOTE_CLOSINGS_UK
-    else:
-        greetings, pitches, closings = NOTE_GREETINGS, own_pitches() or NOTE_PITCHES, NOTE_CLOSINGS
+def composed_notes() -> tuple[str, ...]:
+    pitches = own_pitches() or NOTE_PITCHES
     return tuple(f"{greeting} {pitch} {closing}"
-                 for greeting in greetings for pitch in pitches for closing in closings)
+                 for greeting in NOTE_GREETINGS for pitch in pitches for closing in NOTE_CLOSINGS)
 
 
 def note_language(person: dict) -> str:
-    return UKRAINIAN if person.get("tier") in UKRAINIAN_TIERS else ENGLISH
+    country = country_of(person.get("location", "")) or country_of(person.get("headline", ""))
+    return note_languages().get(country, ENGLISH)
 
 
-def answer_language(received: str, chat: str) -> str:
-    words = re.sub(r"https?://\S+", "", received)
-    sample = words if re.search(r"[^\W\d_]", words) else chat
-    return UKRAINIAN if re.search("[а-яіїєґ]", sample, re.IGNORECASE) else ENGLISH
+def answer_texts() -> dict[str, dict[str, str]]:
+    texts = {kind: {ENGLISH: text} for kind, text in ANSWERS.items()}
+    for line in config_lines("SERVER_RUNNER_SCOUT_ANSWERS", CONFIG_DIR / "answers.txt") or []:
+        name, _, value = line.partition(":")
+        kind, _, language = " ".join(name.split()).casefold().partition(" ")
+        text = " ".join(value.split())
+        if kind in texts and LANGUAGE_CODE.fullmatch(language) and text:
+            texts[kind][language] = text
+        else:
+            report_once(f"skipped a line of answers.txt: {line[:80]}")
+    return texts
 
 
 def note_template_of(note: str, name: str) -> str:
@@ -101,7 +77,7 @@ def note_template_of(note: str, name: str) -> str:
     for the greeting; otherwise the first occurrence of the first name is put back as {name}.
     """
     first = (name or "there").split()[0]
-    for language in (ENGLISH, UKRAINIAN):
+    for language in (ENGLISH, *note_languages().values()):
         for variant in note_variants(language):
             if variant.replace("{name}", first)[:NOTE_LIMIT] == note:
                 return variant
@@ -124,24 +100,19 @@ RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор|найм",
     re.IGNORECASE,
 )
-STACK_TERMS = {
-    ".net": 3, "c#": 3, "csharp": 3, "asp.net": 3, "dotnet": 3,
-    "azure": 2, "angular": 2, "react": 2, "typescript": 2, "devops": 2,
-    "ai": 2, "llm": 2, "rag": 2, "openai": 2, "machine learning": 2, "ml": 1,
-    "python": 1, "fastapi": 1, "kubernetes": 1, "terraform": 1, "microservices": 1,
-    "full-stack": 1, "full stack": 1, "it": 1, "tech": 1,
-}
 COUNTRY_ALIASES = {
     "Ukraine": ("ukraine", "ukraina", "україна", "украина", "київ", "киев", "kyiv", "kiev", "lviv", "львів",
                 "odesa", "одеса", "kharkiv", "харків", "харьков", "dnipro", "дніпро", "днепр", "zaporizhzhia"),
     "Philippines": ("philippines", "pilipinas", "manila", "cebu", "davao", "quezon"),
     "United States": ("united states", "usa", "u.s.", "california", "new york", "texas", "florida",
                       "illinois", "washington", "boston", "chicago", "austin", "seattle", "atlanta", "denver"),
-    "Poland": ("poland", "polska", "warsaw", "krakow", "wroclaw", "poznan", "gdansk"),
-    "Romania": ("romania", "bucharest", "cluj", "timisoara", "iasi", "brasov"),
-    "Germany": ("germany", "deutschland", "berlin", "munich", "munchen", "hamburg", "frankfurt", "cologne"),
+    "Poland": ("poland", "polska", "warsaw", "krakow", "kraków", "wroclaw", "wrocław", "poznan", "poznań",
+               "gdansk", "gdańsk"),
+    "Romania": ("romania", "bucharest", "cluj", "timisoara", "timișoara", "iasi", "iași", "brasov", "brașov"),
+    "Germany": ("germany", "deutschland", "berlin", "munich", "munchen", "münchen", "hamburg", "frankfurt",
+                "cologne", "köln"),
     "Netherlands": ("netherlands", "amsterdam", "rotterdam", "utrecht", "eindhoven", "hague"),
-    "Spain": ("spain", "espana", "madrid", "barcelona", "valencia"),
+    "Spain": ("spain", "espana", "españa", "madrid", "barcelona", "valencia"),
     "Portugal": ("portugal", "lisbon", "lisboa", "porto"),
     "Czechia": ("czech", "prague", "brno"),
     "Bulgaria": ("bulgaria", "sofia", "plovdiv", "varna"),
@@ -150,7 +121,7 @@ COUNTRY_ALIASES = {
     "Lithuania": ("lithuania", "vilnius", "kaunas"),
     "Latvia": ("latvia", "riga"),
     "Estonia": ("estonia", "tallinn"),
-    "Turkey": ("turkey", "turkiye", "istanbul", "ankara", "izmir"),
+    "Turkey": ("turkey", "turkiye", "türkiye", "istanbul", "ankara", "izmir"),
     "Georgia": ("georgia", "tbilisi", "batumi"),
     "Armenia": ("armenia", "yerevan"),
     "Kazakhstan": ("kazakhstan", "almaty", "astana"),
@@ -158,34 +129,35 @@ COUNTRY_ALIASES = {
     "United Arab Emirates": ("united arab emirates", "uae", "dubai", "abu dhabi"),
     "United Kingdom": ("united kingdom", "uk ", "london", "manchester", "bristol", "edinburgh", "leeds"),
     "Ireland": ("ireland", "dublin", "cork"),
-    "Canada": ("canada", "toronto", "vancouver", "montreal", "ottawa"),
+    "Canada": ("canada", "toronto", "vancouver", "montreal", "montréal", "ottawa"),
     "India": ("india", "bangalore", "bengaluru", "hyderabad", "pune", "noida", "mumbai", "delhi"),
     "France": ("france", "paris", "lyon", "toulouse"),
     "Italy": ("italy", "milan", "rome", "turin"),
     "Austria": ("austria", "vienna", "wien"),
-    "Switzerland": ("switzerland", "zurich", "geneva"),
+    "Switzerland": ("switzerland", "zurich", "zürich", "geneva"),
     "Sweden": ("sweden", "stockholm", "gothenburg"),
     "Norway": ("norway", "oslo"),
     "Denmark": ("denmark", "copenhagen"),
     "Finland": ("finland", "helsinki"),
     "Belgium": ("belgium", "brussels", "antwerp"),
     "Nigeria": ("nigeria", "lagos", "abuja"),
-    "Brazil": ("brazil", "sao paulo", "rio de janeiro"),
+    "Brazil": ("brazil", "sao paulo", "são paulo", "rio de janeiro"),
     "Argentina": ("argentina", "buenos aires"),
-    "Mexico": ("mexico", "mexico city", "guadalajara"),
-    "Colombia": ("colombia", "bogota", "medellin"),
+    "Mexico": ("mexico", "méxico", "mexico city", "guadalajara"),
+    "Colombia": ("colombia", "bogota", "bogotá", "medellin", "medellín"),
 }
 EU_COUNTRIES = {
     "Poland", "Romania", "Germany", "Netherlands", "Spain", "Portugal", "Czechia", "Bulgaria",
     "Hungary", "Serbia", "Lithuania", "Latvia", "Estonia", "Ireland", "France", "Italy",
     "Austria", "Switzerland", "Sweden", "Norway", "Denmark", "Finland", "Belgium", "United Kingdom",
 }
-TIER_LABELS = {
-    1: "Украина, нанимает по профилю",
-    2: "украинец за границей",
-    3: "Филиппины",
-    4: "США",
-    5: "остальные",
+NATIONALITIES = {
+    "Ukraine": "Ukrain", "Philippines": "Filipin", "United States": "American", "Poland": "Polish",
+    "Germany": "German", "Netherlands": "Dutch", "Spain": "Spanish", "Portugal": "Portuguese", "Czechia": "Czech",
+    "Hungary": "Hungarian", "Turkey": "Turkish", "Kazakhstan": "Kazakh", "United Arab Emirates": "Emirati",
+    "United Kingdom": "British", "Ireland": "Irish", "Canada": "Canadian", "France": "French", "Italy": "Italian",
+    "Switzerland": "Swiss", "Sweden": "Swedish", "Norway": "Norwegian", "Denmark": "Danish", "Finland": "Finnish",
+    "Belgium": "Belgian", "Argentina": "Argentin", "Mexico": "Mexican",
 }
 UKRAINIAN_FIRST_NAMES = frozenset("""
 olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii andriy oleksii oleksiy
@@ -216,19 +188,21 @@ def looks_ukrainian(name: str) -> bool:
     return token in UKRAINIAN_FIRST_NAMES
 
 
+def comes_from(country: str, home: str, text: str, name: str) -> bool:
+    if any(word.casefold() in text.casefold() for word in (country, NATIONALITIES.get(country, country))):
+        return True
+    return country == "Ukraine" and home != "Philippines" and looks_ukrainian(name)
+
+
 def tier_of(location: str, headline: str, summary: str, name: str = "") -> int:
-    combined = f"{headline} {summary}"
-    country = country_of(location) or country_of(headline)
-    ukrainian = "ukrain" in combined.casefold() or looks_ukrainian(name)
-    if country == "Ukraine":
-        return 1
-    if country == "Philippines":
-        return 2 if "ukrain" in combined.casefold() else 3
-    if ukrainian and country:
-        return 2
-    if country == "United States":
-        return 4
-    return 5
+    home = country_of(location) or country_of(headline)
+    priority = country_priority()
+    for tier, (country, abroad) in enumerate(priority, start=1):
+        if abroad and home and home != country and comes_from(country, home, f"{headline} {summary}", name):
+            return tier
+        if not abroad and home == country:
+            return tier
+    return len(priority) + 1
 
 
 def card_lines(text: str) -> list[str]:
@@ -275,12 +249,8 @@ def parse_card(text: str) -> dict:
 
 
 def stack_terms() -> dict[str, int]:
-    """Stack keywords and weights; a config file replaces the built-in set."""
-    custom = setting_lines("SERVER_RUNNER_SCOUT_STACK", "stack.txt")
-    if not custom:
-        return dict(STACK_TERMS)
     terms: dict[str, int] = {}
-    for line in custom:
+    for line in setting_lines("SERVER_RUNNER_SCOUT_STACK", "stack.txt") or []:
         parts = line.split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
             terms[parts[1].strip().casefold()] = int(parts[0])
@@ -322,7 +292,7 @@ def derived_dir() -> Path | None:
 
 
 def setting_lines(env_name: str, name: str) -> list[str] | None:
-    """A config file of this name, else the one derived from the profile, else None (built-ins)."""
+    """A config file of this name, else the one derived from the profile, else None."""
     custom = config_lines(env_name, CONFIG_DIR / name)
     if custom:
         return custom
@@ -344,22 +314,58 @@ def read_lines(path: Path) -> list[str] | None:
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def note_variants(language: str = ENGLISH) -> tuple[str, ...]:
-    """The note templates for this language.
+@functools.lru_cache(maxsize=None)
+def report_once(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
-    Ukrainian ones come from notes-uk.txt, else from the built-in parts; an install with its own
-    English notes or pitches but no notes-uk.txt keeps its own English texts for everyone.
-    """
-    custom = config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
-    if language == UKRAINIAN:
-        custom_uk = config_lines("SERVER_RUNNER_SCOUT_NOTES_UK", CONFIG_DIR / "notes-uk.txt")
-        if custom_uk:
-            return tuple(custom_uk)
-        if not custom and not own_pitches():
-            return composed_notes(UKRAINIAN)
-    if custom:
-        return tuple(custom)
-    return composed_notes()
+
+def keyed_values(lines: list[str], names: tuple[str, ...], source: str) -> dict[str, list[str]]:
+    found = {name: [] for name in names}
+    for line in lines:
+        # A comment may follow the values; the "#" of "C#" has no space before it.
+        name, _, value = re.split(r"\s#\s", line)[0].partition(":")
+        name = " ".join(name.split()).casefold()
+        if name not in found:
+            report_once(f"skipped a line of {source}: {line[:80]}")
+            continue
+        found[name] = [part.strip() for part in value.split(",") if part.strip()]
+    return found
+
+
+def recruiter_settings() -> dict[str, list[str]]:
+    lines = config_lines("SERVER_RUNNER_SCOUT_RECRUITERS", CONFIG_DIR / "recruiters.txt")
+    return keyed_values(lines or [], ("priority", "notes"), "recruiters.txt")
+
+
+def country_priority() -> list[tuple[str, bool]]:
+    order = []
+    for entry in recruiter_settings()["priority"]:
+        country = country_of(entry)
+        if country:
+            order.append((country, entry.casefold().endswith(" abroad")))
+        else:
+            report_once(f"unknown country in the priority of recruiters.txt: {entry[:80]}")
+    return order
+
+
+def note_languages() -> dict[str, str]:
+    languages = {}
+    for entry in recruiter_settings()["notes"]:
+        place, _, language = entry.casefold().rpartition(" ")
+        country = country_of(place)
+        if country and LANGUAGE_CODE.fullmatch(language):
+            languages[country] = language
+        else:
+            report_once(f"no country with a language code in the notes of recruiters.txt: {entry[:80]}")
+    return languages
+
+
+def note_variants(language: str = ENGLISH) -> tuple[str, ...]:
+    custom = None
+    if language != ENGLISH:
+        custom = config_lines(f"SERVER_RUNNER_SCOUT_NOTES_{language.upper()}", CONFIG_DIR / f"notes-{language}.txt")
+    custom = custom or config_lines("SERVER_RUNNER_SCOUT_NOTES", CONFIG_DIR / "notes.txt")
+    return tuple(custom) if custom else composed_notes()
 
 
 def build_note(person: dict, template: str = "", rng: random.Random | None = None,
@@ -449,19 +455,5 @@ def rank(candidates: list[dict]) -> list[dict]:
     return sorted(candidates, key=lambda item: (item["tier"], -item["stack"], item["name"]))
 
 
-QUERY_PLAN = (
-    ("IT recruiter .NET Ukraine", "technical recruiter C# Kyiv", "IT recruiter Azure Ukraine",
-     "IT recruiter Angular Ukraine", "рекрутер .NET Україна"),
-    ("Ukrainian IT recruiter Europe", "Ukrainian recruiter .NET Germany", "Ukrainian recruiter USA",
-     "Ukrainian IT recruiter Poland"),
-    ("IT recruiter .NET Philippines",),
-    ("IT recruiter .NET United States",),
-)
-
-
 def search_queries(profile: str = "", limit: int = 14) -> list[str]:
-    custom = setting_lines("SERVER_RUNNER_SCOUT_QUERIES", "queries.txt")
-    if custom:
-        return custom[:limit]
-    queries = [query for group in QUERY_PLAN for query in group]
-    return queries[:limit]
+    return (setting_lines("SERVER_RUNNER_SCOUT_QUERIES", "queries.txt") or [])[:limit]

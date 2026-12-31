@@ -41,8 +41,11 @@ JOB_SEARCH_REPLIES = [
     (b"Other words of your stack", "AWS"),
     (b"job titles that never fit", "junior, QA"),
     (b"How many companies", "3"),
+    (b"recruiters go first", "Portugal, Portugal abroad"),
+    (b"Languages besides English", "Portugal pt"),
 ]
 EXPECTED_COMPANIES = ["regions: eu, ua", "main: Python, Django", "stack: AWS", "skip: junior, QA", "daily limit: 3"]
+EXPECTED_RECRUITERS = ["priority: Portugal, Portugal abroad", "notes: Portugal pt"]
 EXPECTED_ANSWERS = """# Answers for application forms (the model uses only these facts plus the CV)
 
 ## Work authorization
@@ -174,6 +177,9 @@ class SetupScriptTest(unittest.TestCase):
     def answers_dir(self):
         return self.prefix / "etc/server-runner/apply"
 
+    def recruiters(self):
+        return self.prefix / "etc/server-runner/scout/recruiters.txt"
+
     def calls(self):
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
@@ -275,6 +281,10 @@ done
         self.assertEqual(chosen.read_text(encoding="utf-8").splitlines()[1:], EXPECTED_COMPANIES)
         self.assertEqual(chosen.stat().st_mode & 0o777, 0o600)
         self.assertIn(f"chown server-runner:server-runner {chosen}", self.calls())
+        self.assertEqual(self.recruiters().read_text(encoding="utf-8").splitlines()[1:], EXPECTED_RECRUITERS)
+        self.assertEqual(self.recruiters().stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"chown server-runner:server-runner {self.recruiters()}", self.calls())
+        self.assertIn(f"Recruiters, for {self.recruiters()}", text)
         # The summary names the files where they are installed, never the setup's scratch folder.
         self.assertIn(f"Your answers for {answers}", text)
         self.assertNotIn("server-runner-setup.", text)
@@ -295,8 +305,11 @@ done
                "## Level\n- Senior.\n\n## Level of English\n- C1.\n\n## Priority (most wanted first)\n1. office\n")
         (self.answers_dir() / "answers.md").write_text(old, encoding="utf-8")
         (self.answers_dir() / "dou-searches.txt").write_text("Java\n", encoding="utf-8")
+        self.recruiters().parent.mkdir()
+        self.recruiters().write_text("priority: Spain\n", encoding="utf-8")
         replies = [(b"Where do you live?", "   "), (b"An answer is needed", "Lisbon, Portugal"),
-                   *JOB_SEARCH_REPLIES[1:]]
+                   *JOB_SEARCH_REPLIES[1:-1], (b"Languages besides English", "Portugal pt, Spanish"),
+                   (b"needs its two-letter language code", "Portugal pt")]
         code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh")], self.environment(),
                                      replies)
         self.assertEqual(code, 0, text[-3000:])
@@ -309,7 +322,12 @@ done
         self.assertEqual([path.read_text(encoding="utf-8") for path in backups], [old])
         self.assertEqual([path.read_text(encoding="utf-8") for path in self.answers_dir().glob("dou-searches.txt.bak-*")],
                          ["Java\n"])
-        self.assertEqual(sorted(path.name for path in self.answers_dir().iterdir() if path.name.startswith(".")), [])
+        self.assertEqual(self.recruiters().read_text(encoding="utf-8").splitlines()[1:], EXPECTED_RECRUITERS)
+        self.assertEqual(self.recruiters().stat().st_mode & 0o777, 0o600)
+        self.assertEqual([path.read_text(encoding="utf-8") for path in self.recruiters().parent.glob("recruiters.txt.bak-*")],
+                         ["priority: Spain\n"])
+        for folder in (self.answers_dir(), self.recruiters().parent):
+            self.assertEqual(sorted(path.name for path in folder.iterdir() if path.name.startswith(".")), [])
 
     def test_hand_written_answers_are_kept_as_the_backup_and_not_merged(self):
         # Their own location or work-permit lines could contradict the new answers.
@@ -335,9 +353,9 @@ done
         typed = {b"Where do you live?": 'Sao Paulo, "Brazil" 100% \\n -e $(id) `id`',
                  b"right to work": "Brazil", b"Priority": " ; ;", b"DOU searches": " , ,"}
         # A searches answer of separators only is asked again. No regions: the questions about companies end.
-        typed[b"straight to companies"] = "no"
-        asked = [(prompt, typed.get(prompt, "")) for prompt, _ in JOB_SEARCH_REPLIES[:9]]
-        replies = [*asked[:8], (b"An answer is needed", "-n, %s"), asked[8]]
+        typed[b"straight to companies"] = typed[b"recruiters go first"] = "no"
+        asked = [(prompt, typed.get(prompt, "")) for prompt, _ in JOB_SEARCH_REPLIES[:9] + JOB_SEARCH_REPLIES[-2:]]
+        replies = [*asked[:8], (b"An answer is needed", "-n, %s"), *asked[8:]]
         (self.base / "answers").mkdir()
         (self.base / "answers/company-search.txt").write_text("regions: ua\nmain: Java\n", encoding="utf-8")
         code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh"),
@@ -355,6 +373,20 @@ done
         # "No" to companies also takes the earlier settings away, so nothing goes out any more.
         self.assertFalse((self.base / "answers/company-search.txt").exists())
         self.assertEqual(len(list((self.base / "answers").glob("company-search.txt.bak-*"))), 1)
+        self.assertEqual((self.base / "scout/recruiters.txt").read_text(encoding="utf-8").splitlines()[1:],
+                         ["priority: ", "notes: "])
+
+    def test_enter_at_both_questions_about_recruiters_keeps_their_file(self):
+        (self.base / "scout").mkdir()
+        (self.base / "scout/recruiters.txt").write_text("priority: Spain\n", encoding="utf-8")
+        code, text = run_in_terminal([str(self.source / "deploy/job-search-questions.sh"),
+                                      "--into", str(self.base / "answers")], self.environment(),
+                                     [*JOB_SEARCH_REPLIES[:-2], (b"recruiters go first", ""), (b"Languages besides", "")])
+        self.assertEqual(code, 0, text[-3000:])
+        self.assertEqual([(path.name, path.read_text(encoding="utf-8")) for path in (self.base / "scout").iterdir()],
+                         [("recruiters.txt", "priority: Spain\n")])
+        self.assertIn("Your recruiters.txt stays as it is", text)
+        self.assertNotIn("Recruiters, for", text)
 
     def test_the_questions_need_a_terminal(self):
         result = subprocess.run(["bash", str(self.source / "deploy/job-search-questions.sh")],

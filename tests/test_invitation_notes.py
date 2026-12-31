@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import random
 import sys
@@ -8,12 +10,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner.scout.candidates import (  # noqa: E402
-    NOTE_LIMIT, build_note, is_hiring_for_stack,
+    NOTE_LIMIT, build_note, is_hiring_for_stack, report_once,
 )
 
 
-def person(name="Olena Kovalenko", tier=5):
-    return {"name": name, "tier": tier}
+def person(name="Olena Kovalenko", location=""):
+    return {"name": name, "location": location}
 
 
 class IsolatedConfig(unittest.TestCase):
@@ -23,7 +25,8 @@ class IsolatedConfig(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.saved = {}
         for name in ("SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_QUERIES",
-                     "SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_NOTES_UK", "SERVER_RUNNER_SCOUT_PITCHES"):
+                     "SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_NOTES_UK", "SERVER_RUNNER_SCOUT_PITCHES",
+                     "SERVER_RUNNER_SCOUT_NOTES_PL", "SERVER_RUNNER_SCOUT_RECRUITERS"):
             self.saved[name] = os.environ.get(name)
             os.environ[name] = str(Path(self.directory.name) / "missing.txt")
 
@@ -35,16 +38,23 @@ class IsolatedConfig(unittest.TestCase):
                 os.environ[name] = value
         self.directory.cleanup()
 
+    def config(self, name, text):
+        path = Path(self.directory.name) / name
+        path.write_text(text, encoding="utf-8")
+        os.environ[f"SERVER_RUNNER_SCOUT_{path.stem.upper().replace('-', '_')}"] = str(path)
+
 
 class HiringSignalTests(IsolatedConfig):
+    TERMS = {".net": 3, "c#": 3, "azure": 2}
+
     def test_hiring_text_with_stack_counts(self):
-        self.assertTrue(is_hiring_for_stack("Hiring .NET engineers for a remote team"))
-        self.assertTrue(is_hiring_for_stack("IT Recruiter, looking for C# devs"))
-        self.assertTrue(is_hiring_for_stack("We are hiring: Azure data engineers"))
+        self.assertTrue(is_hiring_for_stack("Hiring .NET engineers for a remote team", self.TERMS))
+        self.assertTrue(is_hiring_for_stack("IT Recruiter, looking for C# devs", self.TERMS))
+        self.assertTrue(is_hiring_for_stack("We are hiring: Azure data engineers", self.TERMS))
 
     def test_hiring_without_stack_is_not_enough(self):
-        self.assertFalse(is_hiring_for_stack("Hiring sales managers in Kyiv"))
-        self.assertFalse(is_hiring_for_stack("Senior .NET engineer with Azure experience"))
+        self.assertFalse(is_hiring_for_stack("Hiring sales managers in Kyiv", self.TERMS))
+        self.assertFalse(is_hiring_for_stack("Senior .NET engineer with Azure experience", self.TERMS))
 
 
 class NoteTests(IsolatedConfig):
@@ -61,11 +71,12 @@ class NoteTests(IsolatedConfig):
         for note in notes:
             self.assertLessEqual(len(note.replace("{name}", "Maximilian")), NOTE_LIMIT, note)
 
-    def test_the_owners_own_text_is_among_the_notes_and_every_note_ends_with_the_smile(self):
-        from runner.scout.candidates import ENGLISH, UKRAINIAN, composed_notes
-        self.assertIn("Hi {name}, I came across your profile and decided to add you. I'm a Lead .NET developer. "
+    def test_the_built_in_notes_say_nothing_about_the_author(self):
+        from runner.scout.candidates import composed_notes
+        self.assertIn("Hi {name}, I came across your profile and decided to add you. "
                       "Let's stay in touch, maybe we'll work together some day \U0001F642", composed_notes())
-        for note in composed_notes(ENGLISH) + composed_notes(UKRAINIAN):
+        for note in composed_notes():
+            self.assertNotRegex(note, r"\bI'm\b|\.NET|(?i:developer)")
             self.assertTrue(note.endswith(" \U0001F642"), note)
 
     def test_recently_sent_templates_are_avoided(self):
@@ -80,29 +91,29 @@ class NoteTests(IsolatedConfig):
         note = build_note(person("Olena Kovalenko"), avoid=set(composed_notes()))
         self.assertIn("Olena", note)
 
-    def test_recruiters_in_ukraine_get_the_note_in_ukrainian(self):
-        from runner.scout.candidates import NOTE_GREETINGS_UK
-        # A Ukrainian abroad (tier 2) is recognised only by weak signs and reads English too.
-        for tier, ukrainian in ((1, True), (2, False), (3, False), (4, False), (5, False), (None, False)):
-            with self.subTest(tier=tier):
-                note = build_note(person("Олена Коваленко", tier=tier))
-                self.assertEqual(note.startswith(NOTE_GREETINGS_UK), ukrainian, note)
-                self.assertEqual(note.startswith(("Hi Олена,", "Hello Олена,", "Hey Олена,")), not ukrainian, note)
-                # Ukrainian would need the vocative (Олено), which no template can form: no name at all.
-                if ukrainian:
-                    self.assertNotIn("Олена", note)
+    def test_a_country_gets_the_notes_of_its_language_and_the_rest_english_ones(self):
+        self.config("recruiters.txt", "notes: Ukraine uk, Poland pl, Spain Spanish, Germany\n")
+        self.config("notes-uk.txt", "Вітаю! Додаюся до вас.\n")
+        english = ("Hi Olena,", "Hello Olena,", "Hey Olena,")
+        report_once.cache_clear()
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            for location, start in (("Kyiv, Ukraine", "Вітаю!"), ("Warsaw, Poland", english), ("Madrid, Spain", english),
+                                    ("Berlin, Germany", english), ("", english)):
+                with self.subTest(location=location):
+                    self.assertTrue(build_note(person(location=location)).startswith(start))
+            self.assertTrue(build_note({"name": "Olena", "headline": "Recruiter in Kyiv"}).startswith("Вітаю!"))
+        self.assertEqual([line.rpartition(": ")[2] for line in log.getvalue().splitlines()], ["Spain Spanish", "Germany"])
 
-    def test_every_ukrainian_note_fits_is_varied_and_is_recognised_when_sent(self):
-        from runner.scout.candidates import UKRAINIAN, composed_notes, note_template_of
-        notes = composed_notes(UKRAINIAN)
-        self.assertGreaterEqual(len(set(notes)), 60)
-        for note in notes:
-            self.assertLessEqual(len(note.replace("{name}", "Oleksandra")), NOTE_LIMIT, note)
-            self.assertNotRegex(note.replace("{name}", ""), r"\b(I'm|Hi|Hello|Hey|add you)\b")
-        variants = composed_notes(UKRAINIAN)
-        note = build_note(person("Olena Kovalenko", tier=1), avoid=set(variants[:-1]))
-        self.assertEqual(note_template_of(note, "Olena Kovalenko"), variants[-1])
-        self.assertEqual(note_template_of(note, "Вітаю Привіт"), variants[-1])
+    def test_without_the_setting_everybody_gets_english_notes(self):
+        self.config("notes-uk.txt", "Вітаю! Додаюся до вас.\n")
+        self.assertIn("Olena", build_note(person(location="Kyiv, Ukraine")))
+
+    def test_a_sent_note_in_another_language_is_recognised(self):
+        from runner.scout.candidates import note_template_of
+        self.config("recruiters.txt", "notes: Poland pl\n")
+        self.config("notes-pl.txt", "Witam! Witam {name}.\nWitam!\n")
+        self.assertEqual(note_template_of("Witam! Witam Witam.", "Witam Nowak"), "Witam! Witam {name}.")
+        self.assertEqual(note_template_of("Witam!", "Witam Nowak"), "Witam!")
 
     def test_notes_vary_between_people(self):
         generator = random.Random(3)

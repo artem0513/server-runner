@@ -1,11 +1,3 @@
-"""Search settings derived from the user's own profile.
-
-The built-in queries, stack weights and note pitches describe the original author. An install without
-its own queries.txt derives them once from profile.local.md with DeepSeek and keeps them in DERIVED_DIR,
-next to a hash of the profile, so they are rebuilt only when the profile changes. A file in the config
-directory still wins over a derived one.
-"""
-
 import hashlib
 import json
 import os
@@ -100,7 +92,6 @@ def derive(api_key: str, profile: str) -> dict[str, list[str]]:
     except (KeyError, TypeError, ValueError):
         raise RuntimeError("DeepSeek did not return valid JSON search settings.") from None
     settings = clean(document if isinstance(document, dict) else {})
-    # Every part is required: a missing one would fall back to the author's built-in values.
     missing = [key for key in ("queries", "stack", "harvest", "locations") if not settings[key]]
     if len(settings["pitches"]) < MIN_PITCHES:
         missing.append("pitches")
@@ -125,11 +116,9 @@ def write(directory: Path, settings: dict[str, list[str]], digest: str) -> None:
 
 
 def ensure(profile: str, key_file: Path | None, directory: Path | None = None) -> str:
-    """Make sure the search does not fall back to the author's built-in queries.
-
-    Returns "configured" (own queries.txt), "cached" or "derived"; raises when nothing fits the profile.
-    """
-    if candidates.config_lines("SERVER_RUNNER_SCOUT_QUERIES", candidates.CONFIG_DIR / "queries.txt"):
+    missing = [name for name in candidates.DERIVED_FILES if name != "pitches.txt" and not candidates.config_lines(
+        f"SERVER_RUNNER_SCOUT_{Path(name).stem.upper()}", candidates.CONFIG_DIR / name)]
+    if not missing:
         return "configured"
     directory = directory or candidates.derived_dir()
     if directory is None:
@@ -148,8 +137,8 @@ def ensure(profile: str, key_file: Path | None, directory: Path | None = None) -
             print(f"server-runner scout: kept the earlier derived search settings ({error})", file=sys.stderr)
             return "cached"
         raise RuntimeError(
-            "No queries.txt and the search settings could not be derived from the profile: "
-            f"{error} Add a DeepSeek key or write /etc/server-runner/scout/queries.txt."
+            f"The search settings could not be derived from the profile: {error} "
+            f"Add a DeepSeek key or write {', '.join(missing)} in /etc/server-runner/scout/."
         ) from None
     write(directory, settings, digest)
     return "derived"

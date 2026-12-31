@@ -213,6 +213,11 @@ class SearchPhaseTest(unittest.TestCase):
             self.url = self.landing
             return self
 
+    def setUp(self):
+        patcher = patch.object(scout_linkedin, "search_queries", return_value=["recruiter"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_signed_out(self, landing):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

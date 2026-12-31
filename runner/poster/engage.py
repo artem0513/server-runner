@@ -12,7 +12,6 @@ With --dry-run the browser goes up to the send button and nothing is recorded.
 """
 
 import contextlib
-import itertools
 import json
 import random
 import sys
@@ -23,12 +22,11 @@ from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.poster import content, plain
 from runner.poster.store import EngagementLog, Store
-from runner.scout.candidates import ANSWERS, answer_language
+from runner.scout.candidates import ANSWERS, ENGLISH, answer_texts
 from runner.scout.invite_store import InviteStore
 
 MAX_MESSAGES_PER_DAY = 10
 INVITED_DAYS = 90
-COURTESY_TEXTS = set(ANSWERS["courtesy"].values())
 TEXT_KINDS = ("reply", "comment", "message")
 MAX_REPLIES_PER_DAY = 5
 MAX_COMMENTS_PER_DAY = 3
@@ -133,6 +131,7 @@ def look_at_chats(invites: InviteStore, engaged: EngagementLog) -> list[dict]:
     chats = []
     if not notes:
         return chats
+    courtesies = {ANSWERS["courtesy"], *answer_texts()["courtesy"].values()}
     with Browser() as session:
         for index, row in enumerate(linkedin_engage.chat_rows(session)):
             if row["own"] or row["name"] not in notes:
@@ -147,20 +146,21 @@ def look_at_chats(invites: InviteStore, engaged: EngagementLog) -> list[dict]:
                     leave_unread(session, row["name"])
             said = {message["text"] for message in chat["messages"] if message["own"]}
             last = chat["messages"][-1]
-            if (said & notes[row["name"]] and said <= notes[row["name"]] | COURTESY_TEXTS
+            if (said & notes[row["name"]] and said <= notes[row["name"]] | courtesies
                     and not last["own"] and not engaged.seen(last["urn"])):
-                chats.append(dict(chat, unread=row["unread"], thanked=bool(said & COURTESY_TEXTS)))
+                chats.append(dict(chat, unread=row["unread"], thanked=bool(said & courtesies)))
     return chats
 
 
 def plan_chats(chats: list[dict], engaged: EngagementLog, api_key: str, resume: str) -> list[dict]:
     left = MAX_MESSAGES_PER_DAY - engaged.count_today("message")
+    texts = answer_texts()
     steps = []
     for chat in chats:
         if left <= 0:
             break
         try:
-            kind = content.sort_chat(api_key, chat["messages"])
+            kind, language = content.sort_chat(api_key, chat["messages"])
         except content.APIError:
             raise
         except content.LLMError as error:
@@ -170,11 +170,8 @@ def plan_chats(chats: list[dict], engaged: EngagementLog, api_key: str, resume: 
         if kind != "stop" and not (kind == "courtesy" and chat["thanked"]):
             if kind == "vacancy" and not resume:
                 kind = "other"
-            received = itertools.takewhile(lambda message: not message["own"], reversed(chat["messages"]))
-            language = answer_language(" ".join(message["text"] for message in received),
-                                       " ".join(message["text"] for message in chat["messages"]))
-            step.update(kind="message", url=chat["url"], text=ANSWERS[kind][language], unread=chat["unread"],
-                        for_owner=kind != "courtesy", file=resume if kind == "vacancy" else "")
+            step.update(kind="message", url=chat["url"], text=texts[kind].get(language, texts[kind][ENGLISH]),
+                        unread=chat["unread"], for_owner=kind != "courtesy", file=resume if kind == "vacancy" else "")
             left -= 1
         steps.append(step)
     return steps

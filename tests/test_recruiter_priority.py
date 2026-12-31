@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -7,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner.scout.candidates import (  # noqa: E402
-    candidate_from_card, country_of, parse_card, rank, stack_score, tier_of,
+    COUNTRY_ALIASES, NATIONALITIES, candidate_from_card, country_of, parse_card, rank, report_once, tier_of,
 )
 
 
@@ -17,7 +19,7 @@ class IsolatedConfig(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.saved = {}
-        for name in ("SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_EXCLUSIONS"):
+        for name in ("SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_RECRUITERS"):
             self.saved[name] = os.environ.get(name)
             os.environ[name] = str(Path(self.directory.name) / "missing.txt")
 
@@ -28,6 +30,11 @@ class IsolatedConfig(unittest.TestCase):
             else:
                 os.environ[name] = value
         self.directory.cleanup()
+
+    def recruiters(self, text):
+        path = Path(self.directory.name) / "recruiters.txt"
+        path.write_text(text, encoding="utf-8")
+        os.environ["SERVER_RUNNER_SCOUT_RECRUITERS"] = str(path)
 
 CARD_UA = """София Дмитриева • 2nd
 
@@ -103,9 +110,54 @@ class ParseTests(IsolatedConfig):
         self.assertEqual(country_of("Kyiv, Kyiv City, Ukraine"), "Ukraine")
         self.assertEqual(country_of("Austin, Texas, United States"), "United States")
         self.assertEqual(country_of("Somewhere"), "")
+        for city, country in (("Kraków Metropolitan Area", "Poland"), ("Gdańsk", "Poland"), ("Greater München Area", "Germany"),
+                              ("Köln", "Germany"), ("Iași", "Romania"), ("Zürich", "Switzerland"), ("Türkiye", "Turkey"),
+                              ("São Paulo e Região", "Brazil"), ("Bogotá", "Colombia")):
+            with self.subTest(city=city):
+                self.assertEqual(country_of(city), country)
 
 
 class TierTests(IsolatedConfig):
+    def setUp(self):
+        super().setUp()
+        self.recruiters("priority: Ukraine, Ukraine abroad, Philippines, United States\n")
+
+    def test_without_a_file_or_a_priority_everybody_has_the_same_tier(self):
+        def tiers():
+            return {candidate_from_card({"slug": "x", "text": card})["tier"]
+                    for card in (CARD_UA, CARD_UA_ABROAD, CARD_PH, CARD_US, CARD_DE)}
+        self.assertEqual(tiers(), {1, 2, 3, 4, 5})
+        for text in ("", "priority:\n", "notes: Ukraine uk\n"):
+            with self.subTest(text=text):
+                self.recruiters(text)
+                self.assertEqual(tiers(), {1})
+        os.environ["SERVER_RUNNER_SCOUT_RECRUITERS"] = str(Path(self.directory.name) / "missing.txt")
+        self.assertEqual(tiers(), {1})
+
+    def test_a_friends_own_countries(self):
+        self.recruiters("# mine\nPriority: poland abroad, Poland,  Germany # and nobody else\n")
+        self.assertEqual(tier_of("Berlin, Germany", "Polish IT recruiter", ""), 1)
+        self.assertEqual(tier_of("London, United Kingdom", "IT recruiter", "hiring for teams in Poland"), 1)
+        self.assertEqual(tier_of("Warsaw, Poland", "Polish IT recruiter", ""), 2)
+        self.assertEqual(tier_of("Wrocław Metropolitan Area", "IT recruiter", ""), 2)
+        self.assertEqual(tier_of("Berlin, Germany", "IT recruiter", ""), 3)
+        self.assertEqual(tier_of("Berlin, Germany", "Ukrainian recruiter", "", "Mariia Arakelova"), 3)
+        self.assertEqual(tier_of("Kyiv, Ukraine", "IT recruiter", ""), 4)
+        self.assertEqual(tier_of("", "Polish IT recruiter", ""), 4)
+
+    def test_an_unknown_country_or_line_is_reported_once_and_the_rest_works(self):
+        self.recruiters("priority: Atlantis, Ukraine, , abroad\ncountries: Poland\nPoland\n")
+        report_once.cache_clear()
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual([tier_of("Kyiv, Ukraine", "IT recruiter", "") for _ in range(3)], [1, 1, 1])
+            self.assertEqual(tier_of("Warsaw, Poland", "IT recruiter", ""), 2)
+        self.assertEqual(sorted(line.rpartition(": ")[2] for line in log.getvalue().splitlines()),
+                         ["Atlantis", "Poland", "Poland", "abroad"])
+
+    def test_every_country_can_be_named_in_the_file(self):
+        self.assertEqual({name: country_of(name) for name in COUNTRY_ALIASES}, {name: name for name in COUNTRY_ALIASES})
+        self.assertLessEqual(set(NATIONALITIES), set(COUNTRY_ALIASES))
+
     def test_location_tiers(self):
         self.assertEqual(tier_of("Kyiv, Ukraine", "IT recruiter", ""), 1)
         self.assertEqual(tier_of("Manila, Philippines", "IT recruiter", ""), 3)
@@ -118,6 +170,10 @@ class TierTests(IsolatedConfig):
         self.assertEqual(tier_of("Berlin, Germany", "IT Recruitment Specialist", "", "Mariia Arakelova"), 2)
         self.assertEqual(tier_of("Chicago, Illinois, United States", "Senior Tech Recruiter", "", "Uliana Zarusinska"), 2)
 
+    def test_in_the_philippines_a_first_name_alone_does_not_make_a_ukrainian(self):
+        self.assertEqual(tier_of("Manila, Philippines", "IT recruiter", "", "Ivan Santos"), 3)
+        self.assertEqual(tier_of("Manila, Philippines", "Ukrainian recruiter", "", "Ivan Santos"), 2)
+
     def test_other_countries_come_last(self):
         self.assertEqual(tier_of("Munich, Germany", "Senior Recruiter", "automotive", "Klaus Weber"), 5)
 
@@ -126,14 +182,9 @@ class TierTests(IsolatedConfig):
         self.assertIsNone(candidate_from_card(card))
 
     def test_candidate_keeps_stack_score(self):
-        candidate = candidate_from_card({"slug": "sofiya", "text": CARD_UA})
-        self.assertEqual(candidate["tier"], 1)
-        self.assertGreater(candidate["stack"], 0)
+        candidate = candidate_from_card({"slug": "sofiya", "text": CARD_UA}, terms={".net": 3, "java": 2})
+        self.assertEqual((candidate["tier"], candidate["stack"]), (1, 3))
         self.assertEqual(candidate["profile_url"], "https://www.linkedin.com/in/sofiya")
-
-    def test_stack_score_prefers_dotnet_and_ai(self):
-        self.assertGreater(stack_score(".NET Azure AI RAG"), stack_score("Java"))
-        self.assertGreater(stack_score("angular react typescript"), 0)
 
 
 class RankTests(IsolatedConfig):

@@ -29,6 +29,8 @@ while (( $# )); do
     esac
 done
 shown=${shown:-$into}
+scout=$(dirname "$into")/scout
+shown_scout=$(dirname "$shown")/scout
 # The first line of every answers.md this script writes: only such a file has sections to carry over.
 TITLE='# Answers for application forms (the model uses only these facts plus the CV)'
 # The sections this script writes (compared in lower case); the other sections of its earlier file stay.
@@ -42,7 +44,8 @@ if (( ! into_given )) && ! id -u server-runner > /dev/null 2>&1; then
     fail "the user server-runner does not exist yet: run deploy/setup-new-server.sh, which asks these questions"
 fi
 # Checked before asking, so no answer is typed in vain.
-install -d -m 0755 "$into" 2> /dev/null && [[ -w $into ]] || fail "cannot write to $into (run it as root)"
+install -d -m 0755 "$into" "$scout" 2> /dev/null && [[ -w $into && -w $scout ]] \
+    || fail "cannot write to $into and $scout (run it as root)"
 
 trim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
 
@@ -113,6 +116,12 @@ write_companies() {
     printf 'daily limit: %s\n' "${limit:-5}"
 }
 
+write_recruiters() {
+    printf '# Recruiters (written by job-search-questions.sh, read by runner/scout/candidates.py)\n'
+    printf 'priority: %s\n' "$countries"
+    printf 'notes: %s\n' "$languages"
+}
+
 cat > /dev/tty <<'EOF'
 
 == Where and how to look for jobs
@@ -150,6 +159,20 @@ if ! declined "$regions"; then
     done
 fi
 
+if [[ -e $scout/recruiters.txt ]]; then
+    printf 'Your recruiters.txt stays as it is if you press Enter at both questions about recruiters.\n' > /dev/tty
+fi
+ask countries "Countries whose recruiters go first, most wanted first, for example: Portugal, Portugal abroad (from there, living elsewhere), Spain. Known names: COUNTRY_ALIASES in runner/scout/candidates.py [no order]:" optional
+while true; do
+    ask languages "Languages besides English for the invitation notes to recruiters, as country and two-letter code, for example: Portugal pt, Spain es. Their texts go to notes-<code>.txt, answers in any language to answers.txt, both in $shown_scout [English only]:" optional
+    declined "$languages" && break
+    items "$languages" ',' | grep -qvE '.[[:space:]][A-Za-z]{2}$' || break
+    printf 'Each country needs its two-letter language code here, for example: Portugal pt.\n' > /dev/tty
+done
+recruiters=$countries$languages
+if declined "$countries"; then countries=""; fi
+if declined "$languages"; then languages=""; fi
+
 # Sections of this script's earlier answers that these questions do not cover, such as salary, stay.
 # A hand-written file is not merged: its own location or work-permit lines could contradict the new ones.
 kept=""
@@ -164,8 +187,10 @@ fi
 stamp=$(date +%Y%m%d-%H%M%S)
 next=""
 trap 'rm -f "$next"' EXIT
-for name in answers.md dou-searches.txt company-search.txt; do
-    target=$into/$name
+for name in answers.md dou-searches.txt company-search.txt ${recruiters:+recruiters.txt}; do
+    folder=$into shown_in=$shown
+    if [[ $name == recruiters.txt ]]; then folder=$scout shown_in=$shown_scout; fi
+    target=$folder/$name
     if [[ $name == company-search.txt && -z $main ]]; then
         if [[ -e $target ]]; then
             mv "$target" "$target.bak-$stamp"
@@ -174,11 +199,12 @@ for name in answers.md dou-searches.txt company-search.txt; do
         continue
     fi
     # Written beside the target and moved over it, so the job never reads a half-written or unreadable file.
-    next=$(mktemp "$into/.$name.XXXXXX")
+    next=$(mktemp "$folder/.$name.XXXXXX")
     case $name in
         answers.md) write_answers > "$next" ;;
         dou-searches.txt) write_searches > "$next" ;;
         company-search.txt) write_companies > "$next" ;;
+        recruiters.txt) write_recruiters > "$next" ;;
     esac
     chmod 0600 "$next"
     if id -u server-runner > /dev/null 2>&1; then
@@ -186,7 +212,7 @@ for name in answers.md dou-searches.txt company-search.txt; do
     fi
     if [[ -e $target ]]; then
         cp -p "$target" "$target.bak-$stamp"
-        printf 'Kept the previous %s as %s\n' "$name" "$shown/$name.bak-$stamp"
+        printf 'Kept the previous %s as %s\n' "$name" "$shown_in/$name.bak-$stamp"
     fi
     mv -f "$next" "$target"
 done
@@ -197,6 +223,10 @@ grep -v '^#' "$into/dou-searches.txt" | sed 's/^/  /' || true
 if [[ -n $main ]]; then
     printf '\nApplications to companies, for %s:\n' "$shown/company-search.txt"
     grep -v '^#' "$into/company-search.txt" | sed 's/^/  /'
+fi
+if [[ -n $recruiters ]]; then
+    printf '\nRecruiters, for %s:\n' "$shown_scout/recruiters.txt"
+    grep -v '^#' "$scout/recruiters.txt" | sed 's/^/  /'
 fi
 if [[ -n $kept ]]; then
     printf '\nCarried over from your earlier answers: %s\n' \

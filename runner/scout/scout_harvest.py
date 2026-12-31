@@ -19,28 +19,14 @@ from runner.scout.candidates import setting_lines
 from runner.scout.scout_store import BATCH_LIMIT, Candidate, canonical_profile
 
 
-STACK_TERMS = (".NET", "C#", "ASP.NET", "Angular", "React", "TypeScript", "Azure", "Python", "AI", "LLM")
 RECRUITER_WORDS = re.compile(
     r"recruit|talent|sourcer|headhunt|hr manager|people partner|рекрут|підбір|подбор",
     re.IGNORECASE,
-)
-GEOS = (
-    "Ukraine", "Kyiv", "Львів", "remote Europe", "Poland remote", "Romania remote",
-    "Germany remote", "Netherlands remote", "Spain remote", "Portugal remote",
-    "Czech remote", "Bulgaria remote", "United States remote", "Philippines remote",
-    "worldwide remote", "European Union remote", "Serbia remote", "Hungary remote",
-    "Lithuania remote", "Turkey remote", "Georgia remote", "Israel remote",
-    "United Arab Emirates remote", "India remote",
 )
 TEMPLATES = (
     'site:linkedin.com/in recruiter {stack} {geo}',
     'site:linkedin.com/in "talent acquisition" {stack} {geo}',
     'site:linkedin.com/in "IT recruiter" {stack} {geo} remote',
-)
-EXTRA_QUERIES = (
-    'site:linkedin.com/in "рекрутер" .NET Україна',
-    'site:linkedin.com/in "технический рекрутер" .NET',
-    'site:linkedin.com/in "IT recruitment" .NET remote',
 )
 RESULT_LIMIT = 8
 SNIPPET_LIMIT = 700
@@ -52,37 +38,17 @@ def debug(message: str) -> None:
         print(f"server-runner scout: {message}", file=sys.stderr)
 
 
-def own_terms() -> list[str]:
-    """Skill names from harvest.txt (config or derived from the profile); empty means the built-ins."""
-    return setting_lines("SERVER_RUNNER_SCOUT_HARVEST", "harvest.txt") or []
-
-
-def locations() -> tuple[str, ...]:
-    """Places for web searches: locations.txt (config or derived from the profile), else the built-ins."""
-    return tuple(setting_lines("SERVER_RUNNER_SCOUT_LOCATIONS", "locations.txt") or GEOS)
-
-
-def stacks(profile: str) -> list[str]:
-    if own_terms():
-        return own_terms()
-    lowered = profile.casefold()
-    found = [term for term in STACK_TERMS if term.casefold() in lowered]
-    return found or [".NET"]
-
-
-def recruiter_queries(profile: str) -> list[str]:
-    terms = stacks(profile)
+def recruiter_queries() -> list[str]:
+    terms = setting_lines("SERVER_RUNNER_SCOUT_HARVEST", "harvest.txt") or []
+    locations = setting_lines("SERVER_RUNNER_SCOUT_LOCATIONS", "locations.txt") or []
     queries = []
-    for index, geo in enumerate(locations()):
+    for index, geo in enumerate(locations):
         for offset in range(3):
             stack = terms[(index + offset) % len(terms)]
             template = TEMPLATES[(index + offset) % len(TEMPLATES)]
             query = template.format(stack=stack, geo=geo)
             if len(query) <= MAX_QUERY_LENGTH:
                 queries.append(query)
-    if not own_terms():
-        # The extra queries are about the author's .NET stack.
-        queries.extend(query for query in EXTRA_QUERIES if len(query) <= MAX_QUERY_LENGTH)
     return list(dict.fromkeys(queries))[:MAX_HARVEST_QUERIES]
 
 
@@ -191,7 +157,7 @@ only inferred from a general IT recruiting remit. Return fewer entries when fewe
 
 def discover(key_file: Path | None, profile: str, seen_urls: list[str]) -> list[Candidate]:
     key = read_api_key(key_file)
-    queries = recruiter_queries(profile)
+    queries = recruiter_queries()
     pool = harvest(key, queries)
     debug(f"{len(queries)} queries harvested {len(pool)} profiles")
     known = set(seen_urls)

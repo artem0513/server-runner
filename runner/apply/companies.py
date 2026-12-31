@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from runner.apply import jobs, match, sites
 from runner.apply.store import APPLIED, NEEDS_OWNER, READY, READY_EXTERNAL, Store, role_key
 from runner.poster import content
+from runner.scout.candidates import keyed_values, read_lines
 
 SITE = jobs.COMPANIES_SITE
 # Applications a day when the owner names no limit; the timer starts a run every working hour.
@@ -120,22 +121,11 @@ def words(values) -> re.Pattern:
 
 def settings() -> dict | None:
     """The owner's choices; None, with the reason logged, when there are none to work with."""
-    try:
-        text = SETTINGS_FILE.read_text(encoding="utf-8")
-    except OSError:
+    lines = read_lines(SETTINGS_FILE)
+    if lines is None:
         jobs.log(f"{SETTINGS_FILE} is missing: run deploy/job-search-questions.sh or write it (see README)")
         return None
-    found = {name: [] for name in SETTINGS}
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        # A comment may follow the values; the "#" of "C#" has no space before it.
-        name, _, value = re.split(r"\s#\s", line)[0].partition(":")
-        name = " ".join(name.split()).casefold()
-        if name not in found:
-            jobs.log(f"skipped a line of {SETTINGS_FILE.name}: {line.strip()[:80]}")
-            continue
-        found[name] = [part.strip() for part in value.split(",") if part.strip()]
+    found = keyed_values(lines, SETTINGS, SETTINGS_FILE.name)
     if not found["regions"] or not found["main"]:
         jobs.log(f"{SETTINGS_FILE} names no regions or no main word of the stack; nothing is sent")
         return None

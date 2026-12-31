@@ -43,7 +43,7 @@ class Isolated(unittest.TestCase):
         environment = {name: missing for name in (
             "SERVER_RUNNER_SCOUT_NOTES", "SERVER_RUNNER_SCOUT_STACK", "SERVER_RUNNER_SCOUT_QUERIES",
             "SERVER_RUNNER_SCOUT_EXCLUSIONS", "SERVER_RUNNER_SCOUT_PITCHES", "SERVER_RUNNER_SCOUT_HARVEST",
-            "SERVER_RUNNER_SCOUT_LOCATIONS")}
+            "SERVER_RUNNER_SCOUT_LOCATIONS", "SERVER_RUNNER_SCOUT_RECRUITERS")}
         environment["SERVER_RUNNER_SCOUT_DERIVED"] = str(self.derived)
         patcher = patch.dict(os.environ, environment)
         patcher.start()
@@ -64,9 +64,9 @@ class SearchProfileTest(Isolated):
                                                        "talent acquisition Kotlin remote"])
         self.assertEqual(candidates.stack_terms(), {"java": 3, "kotlin": 3, "spring": 2, "kafka": 1})
         self.assertNotIn(".net", " ".join(candidates.search_queries()).casefold())
-        self.assertEqual(scout_harvest.stacks("anything"), ["Java", "Kotlin", "Spring"])
-        harvest = scout_harvest.recruiter_queries("anything")
-        self.assertTrue(harvest)
+        harvest = scout_harvest.recruiter_queries()
+        self.assertEqual(len(harvest), 6)
+        self.assertTrue(all(any(term in query for query in harvest) for term in ("Java", "Kotlin", "Spring")))
         self.assertFalse([query for query in harvest if ".NET" in query or "Ukraine" in query])
         self.assertTrue(all("Poland" in query or "remote Europe" in query for query in harvest))
 
@@ -91,14 +91,31 @@ class SearchProfileTest(Isolated):
         self.assertEqual(status, "derived")
         call.assert_called_once()
 
-    def test_own_queries_txt_skips_the_derivation(self):
-        queries = self.root / "queries.txt"
-        queries.write_text("IT recruiter Rust\n", encoding="utf-8")
-        with patch.dict(os.environ, {"SERVER_RUNNER_SCOUT_QUERIES": str(queries)}):
-            status, call = self.ensure()
-            self.assertEqual(candidates.search_queries(), ["IT recruiter Rust"])
+    def own_files(self, **texts):
+        for name, text in texts.items():
+            path = self.root / f"{name}.txt"
+            path.write_text(text + "\n", encoding="utf-8")
+            os.environ[f"SERVER_RUNNER_SCOUT_{name.upper()}"] = str(path)
+
+    def test_own_files_for_the_whole_search_skip_the_derivation(self):
+        self.own_files(queries="IT recruiter Rust", stack="3 rust", harvest="Rust", locations="Norway remote")
+        status, call = self.ensure()
         self.assertEqual(status, "configured")
         call.assert_not_called()
+        self.assertFalse(self.derived.exists())
+        self.assertEqual(candidates.search_queries(), ["IT recruiter Rust"])
+        self.assertTrue(all("Rust Norway" in query for query in scout_harvest.recruiter_queries()))
+
+    def test_what_own_files_leave_open_follows_the_profile(self):
+        self.own_files(queries="IT recruiter Rust", stack="3 rust")
+        self.assertEqual(self.ensure()[0], "derived")
+        self.assertEqual((candidates.search_queries(), candidates.stack_terms()), (["IT recruiter Rust"], {"rust": 3}))
+        self.assertTrue(all("Poland" in query or "remote Europe" in query for query in scout_harvest.recruiter_queries()))
+
+    def test_a_failed_derivation_names_the_files_to_write(self):
+        self.own_files(queries="IT recruiter Rust", stack="3 rust")
+        with self.assertRaisesRegex(RuntimeError, "write harvest.txt, locations.txt in"):
+            self.ensure(answer=dict(ANSWER, locations=[]))
 
     def test_a_config_file_wins_over_a_derived_one(self):
         self.ensure()
@@ -144,22 +161,6 @@ class SearchProfileTest(Isolated):
             status, _ = self.ensure(answer=dict(ANSWER, pitches=[]), profile="edited profile")
         self.assertEqual(status, "cached")
         self.assertTrue((self.derived / "pitches.txt").exists())
-
-    def test_the_authors_server_keeps_its_built_ins_beside_its_queries_txt(self):
-        queries = self.root / "queries.txt"
-        queries.write_text("IT recruiter .NET Ukraine\n", encoding="utf-8")
-        with patch.dict(os.environ, {"SERVER_RUNNER_SCOUT_QUERIES": str(queries)}):
-            status, call = self.ensure()
-            self.assertEqual(status, "configured")
-            self.assertIn(".NET", candidates.composed_notes()[0])
-            self.assertEqual(scout_harvest.locations(), scout_harvest.GEOS)
-            self.assertIn("Ukraine", scout_harvest.recruiter_queries("Lead .NET engineer")[0])
-        call.assert_not_called()
-        self.assertFalse(self.derived.exists())
-
-    def test_without_a_derived_directory_the_built_ins_stay(self):
-        with patch.dict(os.environ, {"SERVER_RUNNER_SCOUT_DERIVED": ""}):
-            self.assertIn("IT recruiter .NET Ukraine", candidates.search_queries())
 
 
 class CliTest(Isolated):
