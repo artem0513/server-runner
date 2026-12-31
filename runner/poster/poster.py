@@ -577,9 +577,11 @@ def insights(args) -> None:
 
 
 def engage(args) -> None:
+    from runner.apply.jobs import RESUME_FILE
     from runner.poster import engage as engage_job
 
     engage_job.run(args, store=Store(DB_FILE), invites=InviteStore(INVITES_FILE),
+                   resume=str(RESUME_FILE.resolve()) if RESUME_FILE.exists() else "",
                    api_key=content.read_api_key(key_file()), style=load_style(), diagnostics_dir=DIAGNOSTICS_DIR)
 
 

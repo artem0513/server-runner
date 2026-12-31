@@ -21,6 +21,8 @@ TEXT_HEAD = 80
 CHATS_LOOKED_AT = 20
 CHAT_ROW_READS = 8
 CHAT_OPEN_SECONDS = 15.0
+MENU_OPEN_SECONDS = 10.0
+FILE_UPLOAD_SECONDS = 60.0
 MESSAGE_TEXT_LIMIT = 2000
 # A post address carries its activity id: /feed/update/urn:li:activity:123..., /posts/name-share-123...
 POST_ID = re.compile(r"(?:activity[:-]|share-|ugcPost[:-])(\d{15,})")
@@ -93,7 +95,8 @@ CONSTANTS = json.dumps({name: getattr(page, name) for name in (
     "COMMENT_SUBMIT_TEXTS", "COMMENT_NODE", "COMMENT_ID_PREFIX", "COMMENT_AUTHOR_PREFIX", "COMMENT_AUTHOR_SUFFIX",
     "PROMOTED_TEXT", "MENU_ITEM", "POST_COPY_LINK_TEXT", "CHAT_ITEM", "CHAT_NAME", "CHAT_LAST", "CHAT_UNREAD",
     "CHAT_OWN_PATTERN", "CHAT_LINK", "CHAT_TITLE", "CHAT_MENU_BUTTON", "CHAT_MENU_ITEM", "MARK_UNREAD_TEXT",
-    "MESSAGE_NODE", "MESSAGE_SENT_NODE", "MESSAGE_BODY", "MESSAGE_EDITOR", "MESSAGE_SEND_BUTTON")})
+    "MESSAGE_NODE", "MESSAGE_SENT_NODE", "MESSAGE_BODY", "MESSAGE_EXTRAS", "MESSAGE_EDITOR", "MESSAGE_SEND_BUTTON",
+    "MESSAGE_FILES", "MESSAGE_FILE_REMOVE", "FILE_READY_TEXT")})
 
 
 class EngageError(RuntimeError):
@@ -168,10 +171,11 @@ def _send_typed(session: cdp.Session, button_js: str, sent_js: str, text: str, d
     session.insert_text(text)
     time.sleep(1.5)
     button = session.evaluate(_js(f"return center({button_js});"))
+    if dry_run or not button:
+        session.evaluate("(() => { document.execCommand('selectAll'); document.execCommand('delete'); })()")
     if not button:
         raise EngageError("the send button did not appear next to the editor")
     if dry_run:
-        session.evaluate("(() => { document.execCommand('selectAll'); document.execCommand('delete'); })()")
         return True
     if on_send is not None:
         on_send()  # from here on the text may be out, whatever happens next
@@ -364,11 +368,16 @@ def chat_rows(session: cdp.Session) -> list[dict]:
 
 def chat_messages(session: cdp.Session) -> list[dict]:
     return session.evaluate(_js(f"""
-      return Array.from(document.querySelectorAll(C.MESSAGE_NODE)).map(node => ({{
-        urn: node.dataset.eventUrn || '',
-        own: node.matches(C.MESSAGE_SENT_NODE),
-        text: short((node.querySelector(C.MESSAGE_BODY) || {{}}).innerText, {MESSAGE_TEXT_LIMIT}),
-      }}));
+      return Array.from(document.querySelectorAll(C.MESSAGE_NODE)).map(node => {{
+        const rest = node.cloneNode(true);
+        rest.querySelectorAll(C.MESSAGE_BODY + ', ' + C.MESSAGE_EXTRAS).forEach(part => part.remove());
+        return {{
+          urn: node.dataset.eventUrn || '',
+          own: node.matches(C.MESSAGE_SENT_NODE),
+          text: short((node.querySelector(C.MESSAGE_BODY) || {{}}).innerText, {MESSAGE_TEXT_LIMIT}),
+          attached: !!rest.textContent.trim() || !!rest.querySelector('img, video, audio, a[href]'),
+        }};
+      }});
     """)) or []
 
 
@@ -389,35 +398,50 @@ def open_chat(session: cdp.Session, index: int, name: str) -> dict:
     """), timeout=CHAT_OPEN_SECONDS):
         raise EngageError("the conversation did not open")
     time.sleep(2.0)
-    return {"name": name, "url": str(session.evaluate("location.href")), "messages": chat_messages(session)}
+    messages = chat_messages(session)
+    if not messages or not messages[-1]["urn"]:
+        raise EngageError("the messages of the conversation cannot be read")
+    return {"name": name, "url": str(session.evaluate("location.href")), "messages": messages}
 
 
 def mark_unread(session: cdp.Session) -> bool:
     for control in ("document.querySelector(C.CHAT_MENU_BUTTON)",
                     "Array.from(document.querySelectorAll(C.CHAT_MENU_ITEM))"
                     ".find(item => (item.innerText || '').trim() === C.MARK_UNREAD_TEXT)"):
-        point = session.evaluate(_js(f"return center({control});"))
-        if not point:
+        center_js = _js(f"return center({control});")
+        if not session.wait_for(center_js, timeout=MENU_OPEN_SECONDS):
             return False
+        point = session.evaluate(center_js)
         session.click_xy(point["x"], point["y"])
         time.sleep(1.5)
     return True
 
 
-def answer_chat(session: cdp.Session, url: str, message_urn: str, text: str, *, dry_run: bool = False,
-                on_send=None) -> bool:
+def answer_chat(session: cdp.Session, url: str, message_urn: str, text: str, *, file: str = "",
+                dry_run: bool = False, on_send=None) -> bool:
     session.navigate(url)
     time.sleep(PAGE_SETTLE_SECONDS)
     messages = chat_messages(session)
     if not messages or messages[-1]["urn"] != message_urn:
         raise EngageError("the conversation has gone on since it was read")
-    ready = session.evaluate(_js("""
+    ready = session.evaluate(_js(f"""
       const editor = document.querySelector(C.MESSAGE_EDITOR);
-      if (!editor || editor.innerText.trim()) return false;
+      const draft = editor && short(editor.innerText, {MESSAGE_TEXT_LIMIT});
+      if (!editor || document.querySelector(C.MESSAGE_FILE_REMOVE) || (draft && draft !== {json.dumps(text)})) return false;
       editor.focus();
+      document.execCommand('selectAll');
       return document.activeElement === editor;
     """))
     if ready is not True:
         raise EngageError("the message editor is missing or holds an unsent draft")
-    return _send_typed(session, "document.querySelector(C.MESSAGE_SEND_BUTTON)", "C.MESSAGE_SENT_NODE", text,
+    if file:
+        session.set_file_input(page.MESSAGE_FILE_INPUT, [file])
+        if not session.wait_for(_js("""
+          return ((document.querySelector(C.MESSAGE_FILES) || {}).innerText || '').includes(C.FILE_READY_TEXT);
+        """), timeout=FILE_UPLOAD_SECONDS):
+            raise EngageError("the file was not attached")
+    sent = _send_typed(session, "document.querySelector(C.MESSAGE_SEND_BUTTON)", "C.MESSAGE_SENT_NODE", text,
                        dry_run, on_send)
+    if file and dry_run:
+        session.evaluate(_js("document.querySelector(C.MESSAGE_FILE_REMOVE).click();"))
+    return sent

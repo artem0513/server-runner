@@ -339,7 +339,7 @@ const option = (name) => location.search.includes(name);
 const chats = [
   {name: 'Dana Reed 🇺🇦', last: 'Dana: No roles\\nnow', unread: true, messages: [['u1', 0, 'Hi  Dana, I decided\\nto add you 🙂'], ['u2', 1, 'No roles\\n\\nnow']]},
   {name: 'Kim Lee', last: 'You: Hi Kim', messages: [['k1', 0, 'Hi Kim']]},
-  {name: 'Youssef Ali', last: 'Youssef: see the file', messages: [['y1', 0, 'Hi'], ['y2', 1, null]]}];
+  {name: 'Youssef Ali', last: 'Youssef: see the file', messages: [['y1', 0, 'Hi'], ['y2', 1, null, 'job.pdf'], ['y3', 1, 'Nice to meet you', 'job.pdf']]}];
 const drawRow = (item, chat) => {
   item.innerHTML = '<div class="msg-conversation-listitem__link"><h3 class="msg-conversation-listitem__participant-names"></h3>' +
     '<p class="msg-conversation-card__message-snippet"></p></div>';
@@ -359,18 +359,23 @@ if (!option('empty')) chats.forEach((chat, index) => {
   list.appendChild(item);
   watcher.observe(item);
 });
-const drawMessage = (urn, received, text) => {
+const drawMessage = (urn, received, text, file) => {
   const node = document.createElement('div');
   node.className = 'msg-s-event-listitem' + (received ? ' msg-s-event-listitem--other' : '');
   node.dataset.eventUrn = urn;
+  node.innerHTML = '<a class="msg-s-event-listitem__link" href="#me">View profile</a><div class="msg-s-event-listitem__actions-container">React</div>' +
+    '<div class="msg-reactions-reaction-summary-presenter__container">1</div>';
   if (text !== null) { const body = document.createElement('p'); body.className = 'msg-s-event-listitem__body'; body.innerText = text; node.appendChild(body); }
+  if (file) { const link = document.createElement('div'); link.innerText = file; node.appendChild(link); }
   document.getElementById('messages').appendChild(node);
 };
 function drawThread() {
   if (!location.hash) return;
   const chat = chats[Number(location.hash.slice(1))];
   thread.innerHTML = '<div class="msg-title-bar"><h2 class="msg-entity-lockup__entity-title"></h2><button class="msg-thread-actions__control">...</button><div id="menu"></div></div>' +
-    '<div id="messages"></div><div class="msg-form__contenteditable" contenteditable="true" style="min-height:30px"></div><button class="msg-form__send-button" disabled>Send</button>';
+    '<div id="messages"></div><form class="msg-form" onsubmit="return false"><div class="msg-form__attachment-list"></div>' +
+    '<div class="msg-form__contenteditable" contenteditable="true" style="min-height:30px"></div>' +
+    '<input type="file" accept="image/*"><input id="files" type="file" accept="image/*,.pdf,.doc"><button class="msg-form__send-button" disabled>Send</button></form>';
   thread.querySelector('h2').innerText = chat.name;
   chat.messages.forEach(message => drawMessage(...message));
   thread.querySelector('.msg-thread-actions__control').onclick = () => {
@@ -379,9 +384,14 @@ function drawThread() {
       drawRow(document.querySelector('[data-index="' + chats.indexOf(chat) + '"]'), chat); };
   };
   const editor = thread.querySelector('.msg-form__contenteditable'), send = thread.querySelector('.msg-form__send-button');
-  editor.oninput = () => { send.disabled = !editor.innerText.trim(); };
+  editor.oninput = () => { send.disabled = option('nosend') || !editor.innerText.trim(); };
+  const added = thread.querySelector('.msg-form__attachment-list');
+  files.onchange = () => { added.innerHTML = files.files[0].name + '<p>Uploading</p><button>x</button>';
+    added.querySelector('button').onclick = () => { added.innerHTML = ''; files.value = ''; };
+    if (!option('slow')) setTimeout(() => { added.querySelector('p').innerText = 'Attached'; }, 200); };
   if (option('draft')) editor.innerText = 'My own unsent words';
-  send.onclick = () => { window.__sent.push(editor.innerText.trim());
+  if (option('mine')) editor.innerText = "Thanks for your reply! Let's stay in touch 🙂";
+  send.onclick = () => { window.__sent.push(editor.innerText.trim() + (added.innerText ? ' + ' + added.firstChild.data : ''));
     if (!option('stuck')) { drawMessage('sent', false, editor.innerText.trim()); editor.innerText = ''; } };
 }
 addEventListener('hashchange', drawThread);
@@ -695,10 +705,12 @@ class PageScriptTest(unittest.TestCase):
         self.assertEqual(self.session.evaluate("location.hash"), "")
         chat = linkedin_engage.open_chat(self.session, 0, "Dana Reed 🇺🇦")
         self.assertTrue(chat["url"].endswith("#0"))
-        self.assertEqual(chat["messages"], [{"urn": "u1", "own": True, "text": "Hi Dana, I decided to add you 🙂"},
-                                            {"urn": "u2", "own": False, "text": "No roles now"}])
-        self.assertEqual(linkedin_engage.open_chat(self.session, 2, "Youssef Ali")["messages"][-1],
-                         {"urn": "y2", "own": False, "text": ""})
+        self.assertEqual(chat["messages"], [
+            {"urn": "u1", "own": True, "text": "Hi Dana, I decided to add you 🙂", "attached": False},
+            {"urn": "u2", "own": False, "text": "No roles now", "attached": False}])
+        self.assertEqual(linkedin_engage.open_chat(self.session, 2, "Youssef Ali")["messages"][1:], [
+            {"urn": "y2", "own": False, "text": "", "attached": True},
+            {"urn": "y3", "own": False, "text": "Nice to meet you", "attached": True}])
         with self.assertRaisesRegex(linkedin_engage.EngageError, "has changed"):
             linkedin_engage.open_chat(self.session, 1, "Dana Reed 🇺🇦")
         self.use(MESSAGES_URL=self.url("chats.html", "?empty"))
@@ -711,7 +723,8 @@ class PageScriptTest(unittest.TestCase):
         self.assertTrue(linkedin_engage.mark_unread(self.session))
         self.assertTrue(linkedin_engage._chat_row(self.session, 0)["unread"])
         self.open_first_chat("?nomenu")
-        self.assertFalse(linkedin_engage.mark_unread(self.session))
+        with patch.object(linkedin_engage, "MENU_OPEN_SECONDS", 1):
+            self.assertFalse(linkedin_engage.mark_unread(self.session))
 
     def test_a_message_is_sent_only_under_the_message_it_answers_and_confirmed(self):
         text = "Thanks for your reply! Let's stay in touch 🙂"
@@ -727,9 +740,32 @@ class PageScriptTest(unittest.TestCase):
         _, chat = self.open_first_chat("?draft")
         with self.assertRaisesRegex(linkedin_engage.EngageError, "unsent draft"):
             linkedin_engage.answer_chat(self.session, chat["url"], "u2", text)
+        _, chat = self.open_first_chat("?nosend")
+        with self.assertRaisesRegex(linkedin_engage.EngageError, "send button"):
+            linkedin_engage.answer_chat(self.session, chat["url"], "u2", text)
+        self.assertEqual(self.session.evaluate("document.querySelector('.msg-form__contenteditable').innerText.trim()"), "")
         _, chat = self.open_first_chat("?stuck")
         with patch.object(linkedin_engage, "CONFIRM_SECONDS", 1):
             self.assertFalse(linkedin_engage.answer_chat(self.session, chat["url"], "u2", text))
+
+    def test_a_text_left_from_a_broken_attempt_is_replaced_not_doubled(self):
+        text = "Thanks for your reply! Let's stay in touch 🙂"
+        _, chat = self.open_first_chat("?mine")
+        self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", text))
+        self.assertEqual(self.session.evaluate("window.__sent"), [text])
+
+    def test_a_file_goes_with_the_message_only_once_it_is_attached(self):
+        file = str(self.pages / "image.jpg")
+        _, chat = self.open_first_chat()
+        self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", "Here is my CV", file=file, dry_run=True))
+        self.assertEqual(self.session.evaluate("document.querySelector('.msg-form__attachment-list').innerText"), "")
+        self.assertTrue(linkedin_engage.answer_chat(self.session, chat["url"], "u2", "Here is my CV", file=file))
+        self.assertEqual(self.session.evaluate("window.__sent"), ["Here is my CV + image.jpg"])
+        _, chat = self.open_first_chat("?slow")
+        with patch.object(linkedin_engage, "FILE_UPLOAD_SECONDS", 1), \
+                self.assertRaisesRegex(linkedin_engage.EngageError, "not attached"):
+            linkedin_engage.answer_chat(self.session, chat["url"], "u2", "Here is my CV", file=file)
+        self.assertEqual(self.session.evaluate("window.__sent"), [])
 
     # --- invitations --------------------------------------------------------------------------
     def test_search_cards_are_read_from_invite_links(self):

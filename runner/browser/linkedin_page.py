@@ -130,5 +130,11 @@ MARK_UNREAD_TEXT = "Mark as unread"
 MESSAGE_NODE = ".msg-s-event-listitem"
 MESSAGE_SENT_NODE = MESSAGE_NODE + ":not(.msg-s-event-listitem--other)"
 MESSAGE_BODY = ".msg-s-event-listitem__body"
+MESSAGE_EXTRAS = (".msg-s-event-listitem__actions-container, .msg-s-message-group__meta, .msg-s-event-listitem__link, "
+                  ".msg-s-event-listitem__seen-receipts, [class*='msg-reactions-']")
 MESSAGE_EDITOR = ".msg-form__contenteditable"
 MESSAGE_SEND_BUTTON = ".msg-form__send-button:not([disabled])"
+MESSAGE_FILE_INPUT = '.msg-form input[type="file"][accept*=".pdf"]'
+MESSAGE_FILES = ".msg-form__attachment-list"
+MESSAGE_FILE_REMOVE = MESSAGE_FILES + " button"
+FILE_READY_TEXT = "Attached"

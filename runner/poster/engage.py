@@ -22,13 +22,12 @@ from runner.browser.diagnostics import Recorder
 from runner.browser.lock import browser_lock
 from runner.poster import content, plain
 from runner.poster.store import EngagementLog, Store
-from runner.scout.candidates import ANSWERS_LATER, ANSWERS_POLITE, answer_language
+from runner.scout.candidates import ANSWERS, answer_language
 from runner.scout.invite_store import InviteStore
 
 MAX_MESSAGES_PER_DAY = 10
 INVITED_DAYS = 90
-POLITE_TEXTS = {text for texts in ANSWERS_POLITE.values() for text in texts}
-LATER_TEXTS = {text for texts in ANSWERS_LATER.values() for text in texts}
+COURTESY_TEXTS = set(ANSWERS["courtesy"].values())
 TEXT_KINDS = ("reply", "comment", "message")
 MAX_REPLIES_PER_DAY = 5
 MAX_COMMENTS_PER_DAY = 3
@@ -117,7 +116,12 @@ def look(store: Store, engaged: EngagementLog) -> tuple[str, list[dict], list[di
 
 
 def leave_unread(session: cdp.Session, name: str) -> None:
-    if not linkedin_engage.mark_unread(session):
+    try:
+        marked = linkedin_engage.mark_unread(session)
+    except (cdp.BrowserError, OSError) as error:
+        log(f"the browser broke while a conversation was marked unread: {error}")
+        marked = False
+    if not marked:
         log(f"the conversation with {name} could not be marked unread")
 
 
@@ -137,36 +141,38 @@ def look_at_chats(invites: InviteStore, engaged: EngagementLog) -> list[dict]:
             except linkedin_engage.EngageError as error:
                 log(f"skipped the conversation with {row['name']}: {error}")
                 continue
-            if row["unread"]:
-                leave_unread(session, row["name"])
+            finally:
+                if row["unread"]:
+                    leave_unread(session, row["name"])
             said = {message["text"] for message in chat["messages"] if message["own"]}
-            by_owner = said - notes[row["name"]] - POLITE_TEXTS - LATER_TEXTS
             last = chat["messages"][-1]
-            if said & notes[row["name"]] and not by_owner and not last["own"] and not engaged.seen(last["urn"]):
-                chats.append(dict(chat, unread=row["unread"], said=said))
+            if (said & notes[row["name"]] and said <= notes[row["name"]] | COURTESY_TEXTS
+                    and not last["own"] and not engaged.seen(last["urn"])):
+                chats.append(dict(chat, unread=row["unread"], thanked=bool(said & COURTESY_TEXTS)))
     return chats
 
 
-def plan_chats(chats: list[dict], engaged: EngagementLog, api_key: str) -> list[dict]:
+def plan_chats(chats: list[dict], engaged: EngagementLog, api_key: str, resume: str) -> list[dict]:
     left = MAX_MESSAGES_PER_DAY - engaged.count_today("message")
     steps = []
     for chat in chats:
         if left <= 0:
             break
+        try:
+            kind = content.sort_chat(api_key, chat["messages"])
+        except content.APIError:
+            raise
+        except content.LLMError as error:
+            log(f"no usable answer for the conversation with {chat['name']}: {error}")
+            continue
         step = {"kind": "skip", "target": chat["messages"][-1]["urn"], "author": chat["name"]}
-        if not chat["said"] & LATER_TEXTS:
-            try:
-                later = content.needs_owner(api_key, chat["messages"])
-            except content.APIError:
-                raise
-            except content.LLMError as error:
-                log(f"no usable answer for the conversation with {chat['name']}: {error}")
-                continue
-            if later or not chat["said"] & POLITE_TEXTS:
-                language = answer_language([message["text"] for message in reversed(chat["messages"])])
-                step.update(kind="message", url=chat["url"], unread=chat["unread"], later=later,
-                            text=random.choice((ANSWERS_LATER if later else ANSWERS_POLITE)[language]))
-                left -= 1
+        if kind != "stop" and not (kind == "courtesy" and chat["thanked"]):
+            if kind == "vacancy" and not resume:
+                kind = "other"
+            language = answer_language([message["text"] for message in reversed(chat["messages"])])
+            step.update(kind="message", url=chat["url"], text=ANSWERS[kind][language], unread=chat["unread"],
+                        for_owner=kind != "courtesy", file=resume if kind == "vacancy" else "")
+            left -= 1
         steps.append(step)
     return steps
 
@@ -251,21 +257,20 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
                             ok = linkedin_engage.comment_here(session, step["text"], dry_run=dry_run,
                                                               on_send=lambda: (pressed(), clicked.append(True)))
                         elif step["kind"] == "message":
-                            try:
-                                ok = linkedin_engage.answer_chat(session, step["url"], step["target"], step["text"],
-                                                                 dry_run=dry_run,
-                                                                 on_send=lambda: (pressed(), clicked.append(True)))
-                            finally:
-                                if step["later"] or (step["unread"] and not clicked):
-                                    leave_unread(session, step["author"])
+                            ok = linkedin_engage.answer_chat(session, step["url"], step["target"], step["text"],
+                                                             file=step["file"], dry_run=dry_run,
+                                                             on_send=lambda: (pressed(), clicked.append(True)))
                         else:
                             linkedin_engage.open_post(session, step["url"])
                             ok = linkedin_engage.like_here(session, dry_run=dry_run)
+                        if not ok:
+                            recorder.capture(session, f"{step['kind']}-unconfirmed")
                     except linkedin_engage.EngageError:
                         recorder.capture(session, f"{step['kind']}-failed")
                         raise
-                    if not ok:
-                        recorder.capture(session, f"{step['kind']}-unconfirmed")
+                    finally:
+                        if step["kind"] == "message" and (step["for_owner"] if clicked else step["unread"]):
+                            leave_unread(session, step["author"])
             except linkedin_engage.EngageError as error:
                 # Raised before anything was sent (no button, no editor): try again another day.
                 log(f"{step['kind']} for {step['author']} failed: {error}")
@@ -299,15 +304,15 @@ def act(steps: list[dict], engaged: EngagementLog, diagnostics_dir, dry_run: boo
     return done
 
 
-def run(args, *, store: Store, invites: InviteStore, api_key: str, style: str, diagnostics_dir) -> dict:
+def run(args, *, store: Store, invites: InviteStore, resume: str, api_key: str, style: str, diagnostics_dir) -> dict:
     engaged = EngagementLog(store)
     owner, comments, posts = look(store, engaged)
     try:
         chats = look_at_chats(invites, engaged)
-    except linkedin_engage.EngageError as error:
+    except (linkedin_engage.EngageError, cdp.BrowserError, OSError) as error:
         log(f"no conversations read: {error}")
         chats = []
-    steps = plan_chats(chats, engaged, api_key) + plan(comments, posts, engaged, api_key, style)
+    steps = plan_chats(chats, engaged, api_key, resume) + plan(comments, posts, engaged, api_key, style)
     done = act(steps, engaged, diagnostics_dir, args.dry_run)
     result = {"status": "dry_run" if args.dry_run else "ok", "owner": owner, "done": done}
     print(json.dumps(result, ensure_ascii=False, indent=2))
