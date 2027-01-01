@@ -204,6 +204,12 @@ class TierTests(IsolatedConfig):
             with self.subTest(name=name):
                 self.assertEqual(note_language(candidate), "uk")
 
+    def test_the_flag_of_a_mutual_connection_says_nothing_about_the_person(self):
+        self.recruiters("priority: Ukraine abroad\nnotes: Ukraine abroad uk\n")
+        card = CARD_DE.replace("Recruiting automotive software engineers", "🇺🇦 Olena Koval and 12 other mutual connections")
+        candidate = candidate_from_card({"slug": "x", "text": card})
+        self.assertEqual((candidate["tier"], note_language(candidate)), (2, "en"))
+
 
 class RankTests(IsolatedConfig):
     def test_ukraine_first_then_ukrainians_abroad_then_philippines_then_us(self):

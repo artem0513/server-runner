@@ -108,19 +108,23 @@ class NoteTests(IsolatedConfig):
         self.config("notes-uk.txt", "Вітаю! Додаюся до вас.\n")
         self.config("notes-pl.txt", "Dzień dobry!\n")
         people = {
-            "first name": {"name": "Olha Demchenko", "headline": "IT Recruiter", "location": "Munich, Bavaria, Germany"},
-            "flag in the headline": {"name": "Alina Moroz", "headline": "Recruitment Lead 🇺🇦", "location": "Berlin, Germany"},
+            "first name": {"name": "Nataliia Demchenko", "headline": "IT Recruiter", "location": "Limassol, Cyprus"},
+            "Ukrainian letters": {"name": "Наталія Мороз", "headline": "Recruiter", "location": "Berlin, Germany"},
+            "Ukraine in Russian": {"name": "Алина Мороз", "headline": "Рекрутер, Украина", "location": "Berlin, Germany"},
+            "flag in the headline": {"name": "Alina Moroz", "headline": "Recruitment Lead 🇩🇪🇺🇦", "location": "Berlin, Germany"},
             "flag in the name": {"name": "🇺🇦 Alina Moroz", "headline": "Recruiter", "location": "Berlin, Germany"},
             "word in the description": {"name": "Alina Moroz", "headline": "Recruiter", "location": "Berlin, Germany",
                                         "summary": "Ukrainian IT recruiter in Berlin"},
         }
         others = {
             "no sign": {"name": "Klaus Weber", "headline": "Recruiter", "location": "Berlin, Germany"},
-            "another flag": {"name": "Klaus Weber", "headline": "Recruiter 🇩🇪", "location": "Berlin, Germany"},
+            "two other flags side by side": {"name": "Anna Weber", "headline": "Recruiter 🇪🇺🇦🇪", "location": "Dubai"},
+            "Cyrillic that is not Ukrainian": {"name": "Анна Петрова", "headline": "Рекрутер", "location": "Sofia, Bulgaria"},
             "place not known": {"name": "Olha Demchenko", "headline": "Recruiter", "location": ""},
             "a first name in the Philippines": {"name": "Ivan Santos", "headline": "Recruiter", "location": "Manila, Philippines"},
         }
-        for setting, abroad_start in (("notes: Ukraine uk\n", "H"), ("notes: Ukraine uk, Ukraine abroad uk\n", "Вітаю!")):
+        for setting, abroad_start in (("notes: Ukraine uk\n", "H"), ("notes: Ukraine uk, Ukraine abroad  uk\n", "Вітаю!"),
+                                      ("notes: Ukraine uk, Poland abroad pl\n", "H")):
             self.config("recruiters.txt", setting)
             for sign, somebody in people.items():
                 with self.subTest(setting=setting, sign=sign):

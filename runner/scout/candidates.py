@@ -150,6 +150,13 @@ COUNTRY_ALIASES = {
     "Argentina": ("argentina", "buenos aires"),
     "Mexico": ("mexico", "méxico", "mexico city", "guadalajara"),
     "Colombia": ("colombia", "bogota", "bogotá", "medellin", "medellín"),
+    "Slovakia": ("slovakia", "bratislava"),
+    "Moldova": ("moldova", "chisinau", "chișinău"),
+    "Croatia": ("croatia", "zagreb"),
+    "Slovenia": ("slovenia", "ljubljana"),
+    "Greece": ("greece", "athens", "thessaloniki"),
+    "Cyprus": ("cyprus", "limassol", "nicosia"),
+    "Australia": ("australia", "sydney", "melbourne"),
 }
 EU_COUNTRIES = {
     "Poland", "Romania", "Germany", "Netherlands", "Spain", "Portugal", "Czechia", "Bulgaria",
@@ -162,8 +169,11 @@ NATIONALITIES = {
     "Hungary": "Hungarian", "Turkey": "Turkish", "Kazakhstan": "Kazakh", "United Arab Emirates": "Emirati",
     "United Kingdom": "British", "Ireland": "Irish", "Canada": "Canadian", "France": "French", "Italy": "Italian",
     "Switzerland": "Swiss", "Sweden": "Swedish", "Norway": "Norwegian", "Denmark": "Danish", "Finland": "Finnish",
-    "Belgium": "Belgian", "Argentina": "Argentin", "Mexico": "Mexican",
+    "Belgium": "Belgian", "Argentina": "Argentin", "Mexico": "Mexican", "Slovakia": "Slovak", "Greece": "Greek",
+    "Cyprus": "Cypriot",
 }
+FLAG = re.compile("[\U0001F1E6-\U0001F1FF]{2}")
+UKRAINIAN_WRITING = re.compile("[іїєґ]|украин", re.IGNORECASE)
 UKRAINIAN_FIRST_NAMES = frozenset("""
 olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii andriy oleksii oleksiy
 dmytro serhii serhiy nadiia nadia svitlana halyna tetiana tetyana maksym bohdan vitalii artem uliana liliia
@@ -197,7 +207,12 @@ def looks_ukrainian(name: str) -> bool:
 def comes_from(country: str, home: str, text: str, name: str) -> bool:
     if any(word.casefold() in text.casefold() for word in (country, NATIONALITIES.get(country, country))):
         return True
-    return country == "Ukraine" and ("🇺🇦" in f"{name} {text}" or home != "Philippines" and looks_ukrainian(name))
+    if country != "Ukraine":
+        return False
+    profile = f"{name} {text}"
+    if "🇺🇦" in FLAG.findall(profile) or UKRAINIAN_WRITING.search(profile):
+        return True
+    return home != "Philippines" and looks_ukrainian(name)
 
 
 def is_from(country: str, abroad: bool, home: str, text: str, name: str) -> bool:
@@ -252,7 +267,7 @@ def parse_card(text: str) -> dict:
                     location = line
                     break
         for line in rest[1:]:
-            if line != location and len(line) > 40:
+            if line != location and len(line) > 40 and "mutual connection" not in line:
                 summary = line
                 break
     return {"name": name, "degree": degree, "headline": headline, "location": location, "summary": summary}
@@ -338,7 +353,7 @@ def keyed_values(lines: list[str], names: tuple[str, ...], source: str) -> dict[
         if name not in found:
             report_once(f"skipped a line of {source}: {line[:80]}")
             continue
-        found[name] = [part.strip() for part in value.split(",") if part.strip()]
+        found[name] = [" ".join(part.split()) for part in value.split(",") if part.strip()]
     return found
 
 
