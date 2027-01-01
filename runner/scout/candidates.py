@@ -53,8 +53,13 @@ def composed_notes() -> tuple[str, ...]:
 
 
 def note_language(person: dict) -> str:
-    country = country_of(person.get("location", "")) or country_of(person.get("headline", ""))
-    return note_languages().get(country, ENGLISH)
+    headline = person.get("headline", "")
+    home = country_of(person.get("location", "")) or country_of(headline)
+    text = f'{headline} {person.get("summary", "")}'
+    for (country, abroad), language in note_languages().items():
+        if is_from(country, abroad, home, text, person.get("name", "")):
+            return language
+    return ENGLISH
 
 
 def answer_texts() -> dict[str, dict[str, str]]:
@@ -164,6 +169,7 @@ olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii a
 dmytro serhii serhiy nadiia nadia svitlana halyna tetiana tetyana maksym bohdan vitalii artem uliana liliia
 mykola pavlo roman taras yana khrystyna lesya ruslana solomiia zoryana ostap yaroslav
 ivan petro vasyl volodymyr denys kyrylo nazar orest myroslava liubov valeriia kseniia
+nataliia yevheniia yevhen oleksandr oleksandra oleh ihor yurii liudmyla daryna vladyslav vladyslava mykhailo
 """.split())
 
 
@@ -191,16 +197,20 @@ def looks_ukrainian(name: str) -> bool:
 def comes_from(country: str, home: str, text: str, name: str) -> bool:
     if any(word.casefold() in text.casefold() for word in (country, NATIONALITIES.get(country, country))):
         return True
-    return country == "Ukraine" and home != "Philippines" and looks_ukrainian(name)
+    return country == "Ukraine" and ("🇺🇦" in f"{name} {text}" or home != "Philippines" and looks_ukrainian(name))
+
+
+def is_from(country: str, abroad: bool, home: str, text: str, name: str) -> bool:
+    if not abroad:
+        return home == country
+    return bool(home) and home != country and comes_from(country, home, text, name)
 
 
 def tier_of(location: str, headline: str, summary: str, name: str = "") -> int:
     home = country_of(location) or country_of(headline)
     priority = country_priority()
     for tier, (country, abroad) in enumerate(priority, start=1):
-        if abroad and home and home != country and comes_from(country, home, f"{headline} {summary}", name):
-            return tier
-        if not abroad and home == country:
+        if is_from(country, abroad, home, f"{headline} {summary}", name):
             return tier
     return len(priority) + 1
 
@@ -348,13 +358,13 @@ def country_priority() -> list[tuple[str, bool]]:
     return order
 
 
-def note_languages() -> dict[str, str]:
+def note_languages() -> dict[tuple[str, bool], str]:
     languages = {}
     for entry in recruiter_settings()["notes"]:
         place, _, language = entry.casefold().rpartition(" ")
         country = country_of(place)
         if country and LANGUAGE_CODE.fullmatch(language):
-            languages[country] = language
+            languages[country, place.endswith(" abroad")] = language
         else:
             report_once(f"no country with a language code in the notes of recruiters.txt: {entry[:80]}")
     return languages
@@ -445,6 +455,7 @@ def candidate_from_card(card: dict, companies: tuple[str, ...] | None = None,
         "name": parsed["name"],
         "headline": parsed["headline"],
         "location": parsed["location"],
+        "summary": parsed["summary"],
         "tier": tier,
         "stack": stack_score(text, terms),
         "hiring": is_hiring_for_stack(text, terms),

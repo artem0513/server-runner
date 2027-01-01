@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner.scout.candidates import (  # noqa: E402
-    COUNTRY_ALIASES, NATIONALITIES, candidate_from_card, country_of, is_recruiter, parse_card, rank, report_once, tier_of,
+    COUNTRY_ALIASES, NATIONALITIES, candidate_from_card, country_of, is_recruiter, note_language, parse_card, rank, report_once,
+    tier_of,
 )
 
 
@@ -170,6 +171,10 @@ class TierTests(IsolatedConfig):
         self.assertEqual(tier_of("Berlin, Germany", "IT Recruitment Specialist", "", "Mariia Arakelova"), 2)
         self.assertEqual(tier_of("Chicago, Illinois, United States", "Senior Tech Recruiter", "", "Uliana Zarusinska"), 2)
 
+    def test_a_ukrainian_flag_abroad_counts_as_second_tier(self):
+        self.assertEqual(tier_of("Warsaw, Poland", "Recruitment Lead 🇺🇦", "", "Alina Moroz"), 2)
+        self.assertEqual(tier_of("Manila, Philippines", "Recruiter", "", "🇺🇦 Ivan Santos"), 2)
+
     def test_in_the_philippines_a_first_name_alone_does_not_make_a_ukrainian(self):
         self.assertEqual(tier_of("Manila, Philippines", "IT recruiter", "", "Ivan Santos"), 3)
         self.assertEqual(tier_of("Manila, Philippines", "Ukrainian recruiter", "", "Ivan Santos"), 2)
@@ -191,6 +196,13 @@ class TierTests(IsolatedConfig):
         candidate = candidate_from_card({"slug": "sofiya", "text": CARD_UA}, terms={".net": 3, "java": 2})
         self.assertEqual((candidate["tier"], candidate["stack"]), (1, 3))
         self.assertEqual(candidate["profile_url"], "https://www.linkedin.com/in/sofiya")
+
+    def test_the_language_of_the_note_sees_the_description_of_the_card(self):
+        self.recruiters("notes: Ukraine abroad uk\n")
+        for name in ("Olena Koval", "Alina Moroz"):
+            candidate = candidate_from_card({"slug": "x", "text": CARD_UA_ABROAD.replace("Olena Koval", name)})
+            with self.subTest(name=name):
+                self.assertEqual(note_language(candidate), "uk")
 
 
 class RankTests(IsolatedConfig):

@@ -104,6 +104,38 @@ class NoteTests(IsolatedConfig):
             self.assertTrue(build_note({"name": "Olena", "headline": "Recruiter in Kyiv"}).startswith("Вітаю!"))
         self.assertEqual([line.rpartition(": ")[2] for line in log.getvalue().splitlines()], ["Spain Spanish", "Germany"])
 
+    def test_people_from_a_country_living_abroad_get_its_language_when_the_setting_says_so(self):
+        self.config("notes-uk.txt", "Вітаю! Додаюся до вас.\n")
+        self.config("notes-pl.txt", "Dzień dobry!\n")
+        people = {
+            "first name": {"name": "Olha Demchenko", "headline": "IT Recruiter", "location": "Munich, Bavaria, Germany"},
+            "flag in the headline": {"name": "Alina Moroz", "headline": "Recruitment Lead 🇺🇦", "location": "Berlin, Germany"},
+            "flag in the name": {"name": "🇺🇦 Alina Moroz", "headline": "Recruiter", "location": "Berlin, Germany"},
+            "word in the description": {"name": "Alina Moroz", "headline": "Recruiter", "location": "Berlin, Germany",
+                                        "summary": "Ukrainian IT recruiter in Berlin"},
+        }
+        others = {
+            "no sign": {"name": "Klaus Weber", "headline": "Recruiter", "location": "Berlin, Germany"},
+            "another flag": {"name": "Klaus Weber", "headline": "Recruiter 🇩🇪", "location": "Berlin, Germany"},
+            "place not known": {"name": "Olha Demchenko", "headline": "Recruiter", "location": ""},
+            "a first name in the Philippines": {"name": "Ivan Santos", "headline": "Recruiter", "location": "Manila, Philippines"},
+        }
+        for setting, abroad_start in (("notes: Ukraine uk\n", "H"), ("notes: Ukraine uk, Ukraine abroad uk\n", "Вітаю!")):
+            self.config("recruiters.txt", setting)
+            for sign, somebody in people.items():
+                with self.subTest(setting=setting, sign=sign):
+                    self.assertTrue(build_note(somebody).startswith(abroad_start))
+            for sign, somebody in others.items():
+                with self.subTest(setting=setting, sign=sign):
+                    self.assertTrue(build_note(somebody).startswith("H"))
+            self.assertTrue(build_note(person(location="Kyiv, Ukraine")).startswith("Вітаю!"))
+        self.config("recruiters.txt", "notes: Ukraine abroad uk\n")
+        self.assertTrue(build_note(person(location="Kyiv, Ukraine")).startswith("H"))
+        for setting, start in (("Poland pl, Ukraine abroad uk", "Dzień"), ("Ukraine abroad uk, Poland pl", "Вітаю!")):
+            self.config("recruiters.txt", f"notes: {setting}\n")
+            with self.subTest(setting=setting):
+                self.assertTrue(build_note(person(location="Warsaw, Poland")).startswith(start))
+
     def test_without_the_setting_everybody_gets_english_notes(self):
         self.config("notes-uk.txt", "Вітаю! Додаюся до вас.\n")
         self.assertIn("Olena", build_note(person(location="Kyiv, Ukraine")))

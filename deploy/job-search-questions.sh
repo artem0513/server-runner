@@ -164,7 +164,7 @@ if [[ -e $scout/recruiters.txt ]]; then
 fi
 ask countries "Countries whose recruiters go first, most wanted first, for example: Portugal, Portugal abroad (from there, living elsewhere), Spain. Known names: COUNTRY_ALIASES in runner/scout/candidates.py [no order]:" optional
 while true; do
-    ask languages "Languages besides English for the invitation notes to recruiters, as country and two-letter code, for example: Portugal pt, Spain es. Their texts go to notes-<code>.txt, answers in any language to answers.txt, both in $shown_scout [English only]:" optional
+    ask languages "Languages besides English for the invitation notes to recruiters, as country and two-letter code, for example: Portugal pt, Portugal abroad pt (from there, living elsewhere), Spain es. Their texts go to notes-<code>.txt, answers in any language to answers.txt, both in $shown_scout [English only]:" optional
     declined "$languages" && break
     items "$languages" ',' | grep -qvE '.[[:space:]][A-Za-z]{2}$' || break
     printf 'Each country needs its two-letter language code here, for example: Portugal pt.\n' > /dev/tty
