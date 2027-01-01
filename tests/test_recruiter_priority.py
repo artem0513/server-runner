@@ -113,7 +113,8 @@ class ParseTests(IsolatedConfig):
         self.assertEqual(country_of("Somewhere"), "")
         for city, country in (("Kraków Metropolitan Area", "Poland"), ("Gdańsk", "Poland"), ("Greater München Area", "Germany"),
                               ("Köln", "Germany"), ("Iași", "Romania"), ("Zürich", "Switzerland"), ("Türkiye", "Turkey"),
-                              ("São Paulo e Região", "Brazil"), ("Bogotá", "Colombia")):
+                              ("São Paulo e Região", "Brazil"), ("Bogotá", "Colombia"), ("Chișinău", "Moldova"), ("Zagreb", "Croatia"),
+                              ("Ljubljana", "Slovenia"), ("Sydney", "Australia")):
             with self.subTest(city=city):
                 self.assertEqual(country_of(city), country)
 

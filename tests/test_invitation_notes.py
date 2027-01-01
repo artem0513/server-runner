@@ -109,7 +109,8 @@ class NoteTests(IsolatedConfig):
         self.config("notes-pl.txt", "Dzień dobry!\n")
         people = {
             "first name": {"name": "Nataliia Demchenko", "headline": "IT Recruiter", "location": "Limassol, Cyprus"},
-            "Ukrainian letters": {"name": "Наталія Мороз", "headline": "Recruiter", "location": "Berlin, Germany"},
+            "first name in Ukrainian": {"name": "Олена Мороз", "headline": "Recruiter", "location": "Berlin, Germany"},
+            "Ukrainian letters": {"name": "Alina Moroz", "headline": "Рекрутерка з України", "location": "Berlin, Germany"},
             "Ukraine in Russian": {"name": "Алина Мороз", "headline": "Рекрутер, Украина", "location": "Berlin, Germany"},
             "flag in the headline": {"name": "Alina Moroz", "headline": "Recruitment Lead 🇩🇪🇺🇦", "location": "Berlin, Germany"},
             "flag in the name": {"name": "🇺🇦 Alina Moroz", "headline": "Recruiter", "location": "Berlin, Germany"},
@@ -120,6 +121,7 @@ class NoteTests(IsolatedConfig):
             "no sign": {"name": "Klaus Weber", "headline": "Recruiter", "location": "Berlin, Germany"},
             "two other flags side by side": {"name": "Anna Weber", "headline": "Recruiter 🇪🇺🇦🇪", "location": "Dubai"},
             "Cyrillic that is not Ukrainian": {"name": "Анна Петрова", "headline": "Рекрутер", "location": "Sofia, Bulgaria"},
+            "a letter shared with Kazakh": {"name": "Айгерім Нурланова", "headline": "IT рекрутер", "location": "Almaty, Kazakhstan"},
             "place not known": {"name": "Olha Demchenko", "headline": "Recruiter", "location": ""},
             "a first name in the Philippines": {"name": "Ivan Santos", "headline": "Recruiter", "location": "Manila, Philippines"},
         }

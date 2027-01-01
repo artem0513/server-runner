@@ -173,13 +173,16 @@ NATIONALITIES = {
     "Cyprus": "Cypriot",
 }
 FLAG = re.compile("[\U0001F1E6-\U0001F1FF]{2}")
-UKRAINIAN_WRITING = re.compile("[іїєґ]|украин", re.IGNORECASE)
+UKRAINIAN_WRITING = re.compile("[їєґ]|украин", re.IGNORECASE)
 UKRAINIAN_FIRST_NAMES = frozenset("""
 olena olha mariia kateryna iryna oksana yuliia yulia viktoriia viktoria andrii andriy oleksii oleksiy
 dmytro serhii serhiy nadiia nadia svitlana halyna tetiana tetyana maksym bohdan vitalii artem uliana liliia
 mykola pavlo roman taras yana khrystyna lesya ruslana solomiia zoryana ostap yaroslav
 ivan petro vasyl volodymyr denys kyrylo nazar orest myroslava liubov valeriia kseniia
 nataliia yevheniia yevhen oleksandr oleksandra oleh ihor yurii liudmyla daryna vladyslav vladyslava mykhailo
+олена марія катерина ірина оксана юлія вікторія світлана тетяна наталія анастасія олександра дарина надія лілія
+валерія ксенія соломія зоряна андрій олексій олександр дмитро сергій віталій микола павло петро тарас василь
+володимир ігор юрій михайло
 """.split())
 
 
